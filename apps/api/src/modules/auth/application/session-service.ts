@@ -102,7 +102,7 @@ export class SessionService {
     const now = this.runtime.now();
     const principal = await this.tokens.verify(accessToken, now);
     return this.transactions.run(async ({ sessions, accounts }) => {
-      await this.authorized(sessions, accounts, principal);
+      await this.authorizeAndTouchSession(sessions, accounts, principal);
       return principal;
     });
   }
@@ -159,7 +159,7 @@ export class SessionService {
     const now = this.runtime.now();
     const principal = await this.tokens.verify(accessToken, now);
     return this.transactions.run(async ({ sessions, accounts }) => {
-      const checkedAt = await this.authorized(sessions, accounts, principal);
+      const checkedAt = await this.authorizeAndTouchSession(sessions, accounts, principal);
       return (await sessions.list(principal.userId, limit, after)).map((session) => ({
         id: session.id,
         deviceLabel: session.deviceLabel,
@@ -188,7 +188,7 @@ export class SessionService {
     return this.transactions.run(async ({ sessions, accounts }) => {
       // Consistent user -> session lock order avoids deadlocks for two devices revoking each other.
       await sessions.lockUser(principal.userId);
-      const now = await this.authorized(sessions, accounts, principal);
+      const now = await this.authorizeAndTouchSession(sessions, accounts, principal);
       if (sessionId === null) {
         await sessions.revokeAll(principal.userId, now.toISOString());
         return true;
@@ -200,7 +200,11 @@ export class SessionService {
     });
   }
 
-  private async authorized(sessions: SessionRepository, accounts: SessionAccounts, principal: SessionPrincipal) {
+  private async authorizeAndTouchSession(
+    sessions: SessionRepository,
+    accounts: SessionAccounts,
+    principal: SessionPrincipal,
+  ) {
     const session = await sessions.find(principal.sessionId, principal.userId);
     const now = this.runtime.now();
     if (!session || !active(session, now) || !(await accounts.isEnabled(principal.userId))) throw this.denied();
