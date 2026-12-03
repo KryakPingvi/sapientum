@@ -70,3 +70,19 @@
 **Реализация.** `tournamentRating`, `pointsInDominoOrder` и `dominoTieBreak` в `src/rating/rating.ts`.
 
 **Проверка.** `equal tournament ratings are split by domino points from 0-0 down to 1-0`, `the domino tie-break compares tiles in order, not the sum of domino points`.
+
+### 6. Игра целиком на стенде
+
+**Контекст.** Правила проверены тестами пакета, но игра должна пройти и через приём фото, обе реплики турнира, очередь жюри и таблицу (issue #16: «Сквозная проверка проходит игру целиком»). Разведение равных сумм по доминошкам видно только в итогах турнира. Турнир `check-game` копит завершённые активности всех прошлых прогонов, поэтому равных сумм в нём не получить.
+
+**Решение.** Стенд заводит Домино с заполненными задачами в турнирах `game` и `check-game` рядом с Бонусами. `npm run dev:process-check` передаёт процессам турнира `DEMO_CHECK_RUN=check-run-<8 hex>`, и стенд заводит этот турнир так же, как `game`: три команды, оргкомитет, запущенные Бонусы, Домино и Крестики. Сценарий Домино играет в нём. Телефон берёт коды бланков и доминошек из `/dev/context`, куда стенд кладёт `blankCodes` и `taskCodes` пакета правил, и показывает выбор вместо ввода текстом. Жюри видит на карточке «Доминошка 6-5» и «Попытка 2».
+
+**Решили сами.** Третья попытка на стенде получает 409 `BLANK_TAKEN`, а не `no_attempts_left`: оба бланка доминошки уже сданы, и приём отказывает раньше правил. Смысл отказа тот же, телефон пишет «Эта попытка уже сдана… Третьей попытки нет».
+
+**Обоснование.** Свой турнир на прогон даёт известные начальные суммы и не мешает ручной проверке в `game`. Коды на телефоне не расходятся с правилами: список один, в пакете.
+
+**Альтернативы.** Сравнивать прирост сумм в `check-game`: равенство сумм зависит от всех прежних прогонов, в том числе упавших. Список попыток и доминошек прямо на странице: второй источник правды рядом с пакетом.
+
+**Реализация.** `seedActivity` в `scripts/stand/tournament-service.mjs`, `DEMO_CHECK_RUN` в `scripts/dev-service.mjs`, `FIXED_SHEET_GAMES` в `scripts/stand/tournament-http.mjs`, `scripts/phone.html`, `scripts/jury.html`.
+
+**Проверка.** Сценарий `domino through intake and jury on both replicas: attempts, refusals, X-0 without penalty, finish, equal tournament ratings split by domino` в `scripts/process-check.mjs`. Тест стенда `two tournament replicas starting together on an empty database both come up with one open demo tournament, one committee and running Bonuses, Domino and Crosses with filled tasks`.
