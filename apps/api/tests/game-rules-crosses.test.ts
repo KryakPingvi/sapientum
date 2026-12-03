@@ -90,10 +90,23 @@ test('crosses points do not depend on the order of submissions or verdicts', () 
     let checked = final.map((item) => ({ ...item, verdict: null as Sheet['verdict'] }));
     for (const index of order) {
       checked = checked.map((item, position) => (position === index ? (final[index] as Sheet) : item));
+      assert.deepEqual(pointsOf(checked), byDistance(checked));
     }
-    assert.deepEqual(pointsOf(checked), expected);
   }
 });
+
+function byDistance(sheets: readonly Sheet[]): Record<string, number> {
+  const position = (cell: string): [number, number] => ['ABCDE'.indexOf(cell.slice(0, 1)), Number(cell.slice(1))];
+  const correct = sheets.filter((item) => item.verdict === 'correct').map((item) => position(item.taskCode));
+  return Object.fromEntries(
+    sheets.map((item) => {
+      if (item.verdict !== 'correct') return [item.taskCode, 0];
+      const [row, column] = position(item.taskCode);
+      const touching = correct.filter(([r, c]) => Math.abs(r - row) + Math.abs(c - column) === 1);
+      return [item.taskCode, 1 + touching.length];
+    }),
+  );
+}
 
 function permutations(size: number): number[][] {
   if (size === 0) return [[]];

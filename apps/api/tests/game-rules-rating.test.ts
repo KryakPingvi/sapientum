@@ -47,6 +47,37 @@ test('activity rating drops by two per place and never goes below zero, negative
   );
 });
 
+test('three teams sharing a place keep it and the next team takes the place after all of them', () => {
+  assert.deepEqual(
+    activityRating([
+      { teamId: 'A', points: 90 },
+      { teamId: 'B', points: 90 },
+      { teamId: 'C', points: 90 },
+      { teamId: 'D', points: 80 },
+    ]).map(({ teamId, place, rating }) => [teamId, place, rating]),
+    [
+      ['A', 1, 100],
+      ['B', 1, 100],
+      ['C', 1, 100],
+      ['D', 4, 94],
+    ],
+  );
+  assert.deepEqual(
+    tournamentRating([
+      { teamId: 'A', ratings: [98] },
+      { teamId: 'B', ratings: [98] },
+      { teamId: 'C', ratings: [98] },
+      { teamId: 'D', ratings: [90] },
+    ]).map(({ teamId, place }) => [teamId, place]),
+    [
+      ['A', 1],
+      ['B', 1],
+      ['C', 1],
+      ['D', 4],
+    ],
+  );
+});
+
 test('tournament rating is the sum of activity ratings and equal sums share the upper place', () => {
   assert.deepEqual(
     tournamentRating([

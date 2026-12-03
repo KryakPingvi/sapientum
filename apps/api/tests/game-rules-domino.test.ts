@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  DEFAULT_BONUSES,
   DOMINO_ORDER,
   acceptSheet,
   blankCodes,
@@ -103,6 +104,43 @@ test('a second domino attempt while the first is unchecked is accepted and count
   assert.deepEqual(withSecond('wrong', 'correct'), { taskCode: '6-5', points: 6 });
   assert.deepEqual(withSecond('wrong', 'wrong'), { taskCode: '6-5', points: -5 });
   assert.deepEqual(withSecond('wrong', null), { taskCode: '6-5', points: 0 });
+});
+
+test('the domino tie-break compares tiles in order, not the sum of domino points', () => {
+  const places = tournamentRating([
+    {
+      teamId: 'sixes',
+      ratings: [98],
+      domino: [
+        { taskCode: '6-6', points: 12 },
+        { taskCode: '6-5', points: 11 },
+      ],
+    },
+    { teamId: 'double-blank', ratings: [98], domino: [{ taskCode: '0-0', points: 10 }] },
+  ]);
+  assert.deepEqual(
+    places.map(({ teamId, place }) => [teamId, place]),
+    [
+      ['double-blank', 1],
+      ['sixes', 2],
+    ],
+  );
+});
+
+test('rule tables handed to callers are frozen, so no caller changes them for the whole process', () => {
+  const tables = [
+    DOMINO_ORDER,
+    DEFAULT_BONUSES,
+    ...DEFAULT_BONUSES,
+    taskCodes('bonuses'),
+    taskCodes('domino'),
+    taskCodes('crosses'),
+    blankCodes('domino', none),
+  ];
+  for (const table of tables) assert.ok(Object.isFrozen(table));
+  assert.throws(() => (taskCodes('domino') as string[]).reverse(), TypeError);
+  assert.throws(() => (taskCodes('crosses') as string[]).push('F1'), TypeError);
+  assert.equal(taskCodes('domino')[0], '0-0');
 });
 
 test('equal tournament ratings are split by domino points from 0-0 down to 1-0', () => {

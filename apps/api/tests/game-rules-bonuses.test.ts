@@ -62,6 +62,29 @@ test('a correct bonus sheet earns the task cost with its bonus, a wrong or unche
   assert.deepEqual(score('bonuses', defaults, []), { tasks: [], total: 0 });
 });
 
+test('a bonus of two digits is read whole from the blank code', () => {
+  const twoDigits = {
+    bonuses: [
+      { operation: 'add', value: 12, count: 1 },
+      { operation: 'multiply', value: 10, count: 1 },
+    ],
+  } as const;
+  assert.deepEqual(blankCodes('bonuses', twoDigits), ['+12/1', 'x10/1']);
+  assert.deepEqual(
+    score('bonuses', twoDigits, [
+      { blankCode: '+12/1', taskCode: '3-1', verdict: 'correct' },
+      { blankCode: 'x10/1', taskCode: '4-1', verdict: 'correct' },
+    ]),
+    {
+      tasks: [
+        { taskCode: '3-1', points: 15 },
+        { taskCode: '4-1', points: 40 },
+      ],
+      total: 55,
+    },
+  );
+});
+
 test('every bonus card and every bonus task is accepted once', () => {
   const previous: Sheet[] = [{ blankCode: '+2/1', taskCode: '3-1', verdict: null }];
   assert.deepEqual(acceptSheet('bonuses', defaults, previous, { blankCode: '+2/2', taskCode: '3-2' }), { ok: true });
