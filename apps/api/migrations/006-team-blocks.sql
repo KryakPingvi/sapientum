@@ -5,10 +5,13 @@ CREATE TABLE IF NOT EXISTS team_blocks (
   blocked_at TIMESTAMPTZ NOT NULL,
   blocked_by TEXT NOT NULL,
   unblocked_at TIMESTAMPTZ,
-  unblocked_by TEXT,
-  CHECK ((unblocked_at IS NULL AND unblocked_by IS NULL)
-    OR (unblocked_at IS NOT NULL AND unblocked_by IS NOT NULL AND unblocked_at >= blocked_at))
+  unblocked_by TEXT
 );
+
+ALTER TABLE team_blocks DROP CONSTRAINT IF EXISTS team_blocks_check;
+ALTER TABLE team_blocks DROP CONSTRAINT IF EXISTS team_blocks_release;
+ALTER TABLE team_blocks ADD CONSTRAINT team_blocks_release
+  CHECK ((unblocked_at IS NULL) = (unblocked_by IS NULL));
 
 CREATE UNIQUE INDEX IF NOT EXISTS team_blocks_active ON team_blocks (team_id) WHERE unblocked_at IS NULL;
 CREATE INDEX IF NOT EXISTS team_blocks_history ON team_blocks (team_id, blocked_at);

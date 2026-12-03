@@ -204,16 +204,38 @@
           await tournamentStatus();
         });
     }
+    const BLOCK_REASONS = { violation: 'нарушение', gadget: 'гаджет вне сумки' };
+    async function blockReasons() {
+      const reasons = new Map();
+      if (!token) return reasons;
+      let after = '';
+      for (;;) {
+        const response = await fetch('/tournaments/demo/teams/blocks?limit=100' + after, {
+          headers: { Authorization: 'Bearer ' + token },
+        });
+        if (!response.ok) return reasons;
+        const page = await response.json();
+        for (const item of page.items) reasons.set(item.teamId, item);
+        if (!page.nextCursor) return reasons;
+        after = '&after=' + encodeURIComponent(page.nextCursor);
+      }
+    }
     async function teamList(after = null) {
       const page = await call(
         '/tournaments/demo/teams?status=' + $('filter').value + (after ? '&after=' + encodeURIComponent(after) : ''),
       );
       const teams = page.items;
+      const reasons = await blockReasons();
       $('teams').replaceChildren();
       for (const team of teams) {
+        const reason = reasons.get(team.id);
         const element = row(
           $('teams'),
-          `${team.name} · ${team.organization} · ${team.status}${team.blocked ? ' · заблокирована' : ''}`,
+          `${team.name} · ${team.organization} · ${team.status}${team.blocked ? ' · заблокирована' : ''}${
+            reason
+              ? `: ${BLOCK_REASONS[reason.reason]}, ${reason.blockedBy}, ${new Date(reason.blockedAt).toLocaleString('ru-RU')}`
+              : ''
+          }`,
         );
         const path = `/tournaments/demo/teams/${encodeURIComponent(team.id)}`;
         if (team.status === 'pending')

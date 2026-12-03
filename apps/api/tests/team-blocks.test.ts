@@ -33,7 +33,10 @@ const forbidden = (error: unknown) => error instanceof StaffError && error.code 
 
 async function fixture(t: TestContext) {
   const { database, open } = await testSchema(t, ...migrations);
-  const dependencies = () => ({ accounts, tournaments: { registration: async () => ({ open: true }) } });
+  const dependencies = () => ({
+    accounts,
+    tournaments: { registration: async () => ({ open: true, finished: false }), exists: async () => true },
+  });
   const store = new PostgresTeamStore(database, dependencies);
   const service = new TeamService(store, runtime);
   const staff = new StaffService(new PostgresStaffStore(database), accounts, runtime);
@@ -282,4 +285,70 @@ test('HTTP block and unblock trust only the session principal and map errors', a
     (await routes({ ...block, url: `/tournaments/${t1}/teams/${team.id}/other`, principal: null })).status,
     404,
   );
+});
+
+test('only an organizer of this tournament reads active blocks with reason, author and time, page by page', async (t) => {
+  const { service, staff, confirmed } = await fixture(t);
+  const routes = createTeamRoutes(service);
+  const teams = [];
+  for (const name of ['Альфа', 'Бета', 'Гамма']) teams.push(await confirmed(name));
+  await confirmed('Без блокировки');
+  for (const [index, team] of teams.entries()) {
+    await service.block({
+      actorId: 'admin',
+      tournamentId: t1,
+      teamId: team.id,
+      reason: index ? 'violation' : 'gadget',
+    });
+  }
+  await service.unblock({ actorId: 'admin', tournamentId: t1, teamId: teams[2]!.id });
+  const url = `/tournaments/${t1}/teams/blocks`;
+  const first = await routes({ method: 'GET', url: `${url}?limit=1`, principal: { userId: 'admin' } });
+  assert.equal(first.status, 200);
+  const page = first.body as {
+    items: { teamId: string; teamName: string; reason: string; blockedBy: string }[];
+    nextCursor: string;
+  };
+  const expected = teams.slice(0, 2).sort((a, b) => (a.id < b.id ? -1 : 1));
+  assert.equal(page.items[0]!.teamId, expected[0]!.id);
+  assert.equal(page.items[0]!.blockedBy, 'admin');
+  const rest = await routes({
+    method: 'GET',
+    url: `${url}?limit=1&after=${encodeURIComponent(page.nextCursor)}`,
+    principal: { userId: 'admin' },
+  });
+  assert.deepEqual(
+    (rest.body as { items: { teamId: string }[]; nextCursor: string | null }).items.map((item) => item.teamId),
+    [expected[1]!.id],
+  );
+  assert.equal((rest.body as { nextCursor: string | null }).nextCursor, null);
+  const all = (await service.activeBlocks({ actorId: 'admin', tournamentId: t1, limit: null, after: null })).items;
+  assert.deepEqual(all.map(({ teamName, reason }) => [teamName, reason]).sort(), [
+    ['Альфа', 'gadget'],
+    ['Бета', 'violation'],
+  ]);
+  await staff.add({ actorId: 'admin', tournamentId: t1, userId: 'alice', roles: ['jury'] });
+  for (const userId of ['leader', 'alice', 'bob']) {
+    assert.equal((await routes({ method: 'GET', url, principal: { userId } })).status, 403);
+  }
+  assert.equal((await routes({ method: 'GET', url, principal: null })).status, 401);
+  assert.equal((await routes({ method: 'POST', url, principal: { userId: 'admin' } })).status, 405);
+  for (const query of ['?limit=0', '?limit=101', '?after=%20']) {
+    assert.equal((await routes({ method: 'GET', url: url + query, principal: { userId: 'admin' } })).status, 400);
+  }
+});
+
+test('an unblock stamped earlier than the block by a lagging replica clock is still recorded', async (t) => {
+  const { database, store, confirmed } = await fixture(t);
+  const team = await confirmed('Сапиенты');
+  const ahead = new TeamService(store, { newId: randomUUID, now: () => new Date(Date.now() + 60000).toISOString() });
+  const behind = new TeamService(store, { newId: randomUUID, now: () => new Date(Date.now() - 60000).toISOString() });
+  await ahead.block({ actorId: 'admin', tournamentId: t1, teamId: team.id, reason: 'gadget' });
+  assert.equal((await behind.unblock({ actorId: 'admin', tournamentId: t1, teamId: team.id })).block, null);
+  const { rows } = await database.transaction((sql) =>
+    sql.query<{ early: boolean }>('SELECT unblocked_at < blocked_at AS early FROM team_blocks WHERE team_id = $1', [
+      team.id,
+    ]),
+  );
+  assert.deepEqual(rows, [{ early: true }]);
 });

@@ -181,6 +181,18 @@ async function blockOnOneReplicaIsVisibleOnTheOther() {
   const publicTeam = await listed(0);
   assert.equal(publicTeam.blocked, true);
   assert.equal(JSON.stringify(publicTeam).includes('gadget'), false);
+  const reasons = async (replica) => {
+    let after = '';
+    for (;;) {
+      const page = (await call(replica, '/tournaments/demo/teams/blocks?limit=100' + after, 'GET', undefined, token))
+        .body;
+      const entry = page.items.find((item) => item.teamId === created.body.id);
+      if (entry || !page.nextCursor) return entry;
+      after = '&after=' + encodeURIComponent(page.nextCursor);
+    }
+  };
+  assert.equal((await reasons(1)).reason, 'gadget');
+  assert.equal((await call(1, '/tournaments/demo/teams/blocks')).status, 401);
   assert.equal((await call(0, path + '/unblock', 'POST', {}, token)).status, 200);
   assert.equal((await listed(1)).blocked, false);
 }

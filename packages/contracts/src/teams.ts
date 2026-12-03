@@ -39,6 +39,19 @@ export interface TeamBlockDto {
   readonly blockedBy: string;
 }
 
+export interface ActiveTeamBlockDto {
+  readonly teamId: string;
+  readonly teamName: string;
+  readonly reason: TeamBlockReason;
+  readonly blockedAt: string;
+  readonly blockedBy: string;
+}
+
+export interface ActiveTeamBlockPage {
+  readonly items: readonly ActiveTeamBlockDto[];
+  readonly nextCursor: string | null;
+}
+
 export interface PlayingTeamDto {
   readonly id: string;
   readonly name: string;

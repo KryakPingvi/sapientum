@@ -1,4 +1,10 @@
-import type { TeamBlockDto, TeamBlockReason, TeamFilter, TeamStatus } from '@sapientum/contracts/teams';
+import type {
+  ActiveTeamBlockDto,
+  TeamBlockDto,
+  TeamBlockReason,
+  TeamFilter,
+  TeamStatus,
+} from '@sapientum/contracts/teams';
 import type { PostgresDatabase, SqlClient } from '../../../infrastructure/postgres.js';
 import { requirePostgresStaffPermission } from '../../staff/index.js';
 import type {
@@ -85,7 +91,7 @@ class PostgresTeamRepository implements TeamRepository {
   }
 
   async findForUpdate(tournamentId: string, teamId: string): Promise<Team | null> {
-    const locked = await this.sql.query('SELECT id FROM teams WHERE tournament_id = $1 AND id = $2 FOR UPDATE', [
+    const locked = await this.sql.query('SELECT id FROM teams WHERE tournament_id = $1 AND id = $2 FOR NO KEY UPDATE', [
       tournamentId,
       teamId,
     ]);
@@ -125,6 +131,33 @@ class PostgresTeamRepository implements TeamRepository {
       [tournamentId, status, after, limit],
     );
     return rows.map(restore);
+  }
+
+  async activeBlocks(
+    tournamentId: string,
+    limit: number,
+    after: string | null,
+  ): Promise<readonly ActiveTeamBlockDto[]> {
+    const { rows } = await this.sql.query<{
+      team_id: string;
+      team_name: string;
+      reason: TeamBlockReason;
+      blocked_at: Date;
+      blocked_by: string;
+    }>(
+      `SELECT t.id AS team_id, t.name AS team_name, b.reason, b.blocked_at, b.blocked_by
+       FROM team_blocks b JOIN teams t ON t.id = b.team_id
+       WHERE t.tournament_id = $1 AND b.unblocked_at IS NULL AND ($2::text IS NULL OR t.id > $2)
+       ORDER BY t.id LIMIT $3`,
+      [tournamentId, after, limit],
+    );
+    return rows.map((row) => ({
+      teamId: row.team_id,
+      teamName: row.team_name,
+      reason: row.reason,
+      blockedAt: row.blocked_at.toISOString(),
+      blockedBy: row.blocked_by,
+    }));
   }
 }
 

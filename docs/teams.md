@@ -77,13 +77,14 @@ const handleTeamRequest = createTeamRoutes(service);
 
 Для подключения к JWT и серверным сессиям используйте `withSessionAuthentication` из модуля `auth`; она проверяет сессию при каждом запросе и сама создаёт `principal`. Подключение входа, refresh и управления устройствами описано в [sessions.md](sessions.md).
 
-| Метод | Путь                                     | Данные                                                                           | Результат             |
-| ----- | ---------------------------------------- | -------------------------------------------------------------------------------- | --------------------- |
-| GET   | `/tournaments/:id/teams`                 | `?status=all`, `pending` или `confirmed`; по умолчанию `all`                     | 200, `PublicTeamPage` |
-| POST  | `/tournaments/:id/teams`                 | `{ "name": "Сапиенты", "organization": "Школа 1", "leaderName": "Иван Иванов" }` | 201, `TeamDto`        |
-| POST  | `/tournaments/:id/teams/:teamId/confirm` | тело не требуется                                                                | 200, `TeamDto`        |
-| POST  | `/tournaments/:id/teams/:teamId/block`   | `{ "reason": "violation" }` или `{ "reason": "gadget" }`                         | 200, `TeamDto`        |
-| POST  | `/tournaments/:id/teams/:teamId/unblock` | тело не требуется                                                                | 200, `TeamDto`        |
+| Метод | Путь                                     | Данные                                                                           | Результат                  |
+| ----- | ---------------------------------------- | -------------------------------------------------------------------------------- | -------------------------- |
+| GET   | `/tournaments/:id/teams`                 | `?status=all`, `pending` или `confirmed`; по умолчанию `all`                     | 200, `PublicTeamPage`      |
+| POST  | `/tournaments/:id/teams`                 | `{ "name": "Сапиенты", "organization": "Школа 1", "leaderName": "Иван Иванов" }` | 201, `TeamDto`             |
+| POST  | `/tournaments/:id/teams/:teamId/confirm` | тело не требуется                                                                | 200, `TeamDto`             |
+| POST  | `/tournaments/:id/teams/:teamId/block`   | `{ "reason": "violation" }` или `{ "reason": "gadget" }`                         | 200, `TeamDto`             |
+| POST  | `/tournaments/:id/teams/:teamId/unblock` | тело не требуется                                                                | 200, `TeamDto`             |
+| GET   | `/tournaments/:id/teams/blocks`          | `?limit=1..100&after=<teamId>`; только организатор этого турнира                 | 200, `ActiveTeamBlockPage` |
 
 GET возвращает `PublicTeamPage`: `{ items: PublicTeamDto[], nextCursor: string | null }`. Публичные поля: только `id`, `name`, `organization`, `status`, `blocked`. ФИО, `leaderId`, `confirmedBy`, причина и автор блокировки, даты и внутренние ссылки не включаются. `TeamDto` для организатора содержит `block`: `{ id, reason, blockedAt, blockedBy }` или `null`. Параметр `limit` — целое 1–100, по умолчанию 50; `after` — `nextCursor` предыдущей страницы. Порядок — неизменяемый ID, без OFFSET. Для смены фильтра начинайте без курсора. Список отражает текущие данные, не snapshot. Внутренний `TeamDto` не используется в публичном GET.
 
@@ -107,7 +108,7 @@ GET возвращает `PublicTeamPage`: `{ items: PublicTeamDto[], nextCursor
 
 Подтверждение обновляет только строку `pending` выбранного турнира. Проверка права использует публичную операцию `requirePostgresStaffPermission` модуля оргкомитета, тот же SQL-клиент и ту же блокировку, что смена ролей и исключение. Изменение прав ждёт конца подтверждения; после исключения новые подтверждения запрещены. Доступа к таблицам оргкомитета из модуля команд нет.
 
-Блокировка и снятие проверяют право так же, затем берут строку команды `FOR UPDATE` и только после этого читают действующую блокировку. Частичный уникальный индекс `team_blocks_active` не даёт хранить две действующие блокировки одной команды, снятие обновляет только строку с `unblocked_at IS NULL`.
+Блокировка и снятие проверяют право так же, затем берут строку команды `FOR NO KEY UPDATE` и только после этого читают действующую блокировку. Частичный уникальный индекс `team_blocks_active` не даёт хранить две действующие блокировки одной команды, снятие обновляет только строку с `unblocked_at IS NULL`.
 
 ### Что модуль отдаёт другим модулям сервиса турнира
 
