@@ -17,21 +17,20 @@
 
 ## Подключение
 
-Миграции применяются по порядку: `001-staff.sql`, затем `007-activities.sql`. Модуль проверяет права через `requirePostgresStaffPermission` модуля оргкомитета в той же транзакции.
+Миграции применяются по порядку: `001-staff.sql`, `005-tournaments.sql`, затем `007-activities.sql`. Модуль проверяет права через `requirePostgresStaffPermission` модуля оргкомитета в той же транзакции.
 
-Каталог турниров передаётся фабрикой, привязанной к SQL-клиенту текущей транзакции, так же как в модуле команд:
+Каталог турниров передаётся фабрикой, привязанной к SQL-клиенту текущей транзакции, так же как в модуле команд. Обе функции экспортирует модуль турниров:
 
 ```ts
 import { randomUUID } from 'node:crypto';
 import { ActivityService, PostgresActivityStore, createActivityRoutes } from './modules/activities/index.js';
 import type { ActivityDependencyFactory } from './modules/activities/index.js';
+import { readPostgresTournamentStatus, readPostgresTournamentVisible } from './modules/tournaments/index.js';
 
-// readTournamentStatus(sql, tournamentId) читает статус турнира с FOR SHARE и возвращает null, если турнира нет.
-// tournamentExists(sql, tournamentId) проверяет, что турнир есть, без блокировки строки.
 const dependencies: ActivityDependencyFactory = (sql) => ({
   tournaments: {
-    status: (tournamentId) => readTournamentStatus(sql, tournamentId),
-    exists: (tournamentId) => tournamentExists(sql, tournamentId),
+    status: (tournamentId) => readPostgresTournamentStatus(sql, tournamentId),
+    visible: (tournamentId, viewerId) => readPostgresTournamentVisible(sql, tournamentId, viewerId),
   },
 });
 const service = new ActivityService(new PostgresActivityStore(database, dependencies), {
@@ -41,21 +40,21 @@ const service = new ActivityService(new PostgresActivityStore(database, dependen
 const handleActivityRequest = createActivityRoutes(service);
 ```
 
-`ActivityTournamentDirectory.status(tournamentId)` возвращает `draft`, `registration-opened`, `registration-closed`, `started`, `finished` или `null`. Создание активности и публичный список требуют существующего турнира. В тестах каталог заменён заглушкой.
+`ActivityTournamentDirectory.status(tournamentId)` возвращает статус турнира (тип `TournamentStatus` из `@sapientum/contracts/tournaments`) или `null` и держит строку турнира `FOR SHARE` до коммита. Создание активности требует существующего и не завершённого турнира. `visible(tournamentId, viewerId)` отвечает публичным путям без блокировки строки: черновик турнира видит только его организатор, остальным список и карточка отвечают 404 `TOURNAMENT_NOT_FOUND`. Тесты используют те же функции и настоящую таблицу `tournaments`.
 
 ## HTTP-контракт
 
 Адаптер не поднимает сервер и не разбирает JSON. Сервер передаёт `principal: { userId }` из проверенной сессии или `null`. Поля `actorId`, `createdBy` и подобные в теле запроса игнорируются.
 
-| Метод | Путь                                         | Кто                      | Данные                                                                       | Результат                     |
-| ----- | -------------------------------------------- | ------------------------ | ---------------------------------------------------------------------------- | ----------------------------- |
-| GET   | `/tournaments/:id/activities`                | все                      | `?limit=1..100`, по умолчанию 50; `?after=<id>`                              | 200, `PublicActivityPage`     |
-| GET   | `/tournaments/:id/activities/:activityId`    | все                      |                                                                              | 200, `PublicActivityDto`      |
-| POST  | `/tournaments/:id/activities`                | организатор              | `{ "name": "Бонусы", "type": "bonuses" }`                                    | 201, `ActivityDto`            |
-| GET   | `/tournaments/:id/activities/:a/tasks`       | составитель, организатор |                                                                              | 200, `ActivityDto` с задачами |
-| PUT   | `/tournaments/:id/activities/:a/tasks/:code` | составитель              | `{ "statement": "…", "answer": "…", "expectedVersion": 1 }`                  | 200, `ActivityTaskDto`        |
-| POST  | `/tournaments/:id/activities/:a/swap`        | составитель              | `{ "first": "3-1", "second": "5-8", "firstVersion": 1, "secondVersion": 1 }` | 200, две `ActivityTaskDto`    |
+| Метод | Путь                                         | Кто                                          | Данные                                                                       | Результат                     |
+| ----- | -------------------------------------------- | -------------------------------------------- | ---------------------------------------------------------------------------- | ----------------------------- |
+| GET   | `/tournaments/:id/activities`                | все, черновик турнира только его организатор | `?limit=1..100`, по умолчанию 50; `?after=<id>`                              | 200, `PublicActivityPage`     |
+| GET   | `/tournaments/:id/activities/:activityId`    | все, черновик турнира только его организатор |                                                                              | 200, `PublicActivityDto`      |
+| POST  | `/tournaments/:id/activities`                | организатор                                  | `{ "name": "Бонусы", "type": "bonuses" }`                                    | 201, `ActivityDto`            |
+| GET   | `/tournaments/:id/activities/:a/tasks`       | составитель, организатор                     |                                                                              | 200, `ActivityDto` с задачами |
+| PUT   | `/tournaments/:id/activities/:a/tasks/:code` | составитель                                  | `{ "statement": "…", "answer": "…", "expectedVersion": 1 }`                  | 200, `ActivityTaskDto`        |
+| POST  | `/tournaments/:id/activities/:a/swap`        | составитель                                  | `{ "first": "3-1", "second": "5-8", "firstVersion": 1, "secondVersion": 1 }` | 200, две `ActivityTaskDto`    |
 
 Типы лежат в `packages/contracts/src/activities.ts` (`@sapientum/contracts/activities`).
 
-Ошибки: 400 `INVALID_INPUT`; 401 `UNAUTHENTICATED`; 403 `FORBIDDEN`; 404 `NOT_FOUND`, `TOURNAMENT_NOT_FOUND`, `TASK_NOT_FOUND`; 405 `METHOD_NOT_ALLOWED`; 409 `VERSION_CONFLICT`. Ошибки базы и других модулей, кроме отказа в праве, не превращаются в ответ и уходят серверу.
+Ошибки: 400 `INVALID_INPUT`; 401 `UNAUTHENTICATED`; 403 `FORBIDDEN`; 404 `NOT_FOUND`, `TOURNAMENT_NOT_FOUND`, `TASK_NOT_FOUND`; 405 `METHOD_NOT_ALLOWED`; 409 `TOURNAMENT_FINISHED`, `VERSION_CONFLICT`. Ошибки базы и других модулей, кроме отказа в праве, не превращаются в ответ и уходят серверу.

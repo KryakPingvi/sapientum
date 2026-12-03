@@ -110,7 +110,7 @@ async function waitForLock(database: PostgresDatabase) {
     const waiting = await database.transaction(async (sql) => {
       const { rows } = await sql.query<{ waiting: boolean }>(
         `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
-         AND wait_event_type = 'Lock' AND query LIKE '%FROM activity_tasks%FOR UPDATE%') AS waiting`,
+         AND wait_event_type = 'Lock' AND query LIKE '%FROM activity_tasks%FOR NO KEY UPDATE%') AS waiting`,
       );
       return rows[0]!.waiting;
     });
@@ -148,8 +148,8 @@ test('organizer creates an activity with exactly the task codes of its type', as
   );
 });
 
-test('only an organizer of an existing tournament creates activities with a known type and name', async (t) => {
-  const { service } = await fixture(t);
+test('only an organizer of an existing, unfinished tournament creates activities with a known type and name', async (t) => {
+  const { service, tournaments } = await fixture(t);
   const input = { tournamentId: T1, name: ' Бонусы ', type: 'bonuses' };
   for (const actorId of ['author', 'jury', 'representative', 'outsider']) {
     await assert.rejects(service.create({ ...input, actorId }), forbidden);
@@ -158,6 +158,23 @@ test('only an organizer of an existing tournament creates activities with a know
     service.create({ ...input, actorId: 'organizer', tournamentId: MISSING }),
     isError('TOURNAMENT_NOT_FOUND'),
   );
+  for (const status of ['draft', 'registration-closed', 'started'] as const) {
+    await tournaments.set(T2, status);
+    assert.equal((await service.create({ ...input, actorId: 'organizer', tournamentId: T2 })).status, 'draft');
+  }
+  await tournaments.set(T2, 'finished');
+  await assert.rejects(
+    service.create({ ...input, actorId: 'organizer', tournamentId: T2 }),
+    isError('TOURNAMENT_FINISHED'),
+  );
+  const routes = createActivityRoutes(service);
+  const finished = await routes({
+    method: 'POST',
+    url: `/tournaments/${T2}/activities`,
+    principal: { userId: 'organizer' },
+    body: { name: 'Поздно', type: 'bonuses' },
+  });
+  assert.deepEqual([finished.status, (finished.body as { code: string }).code], [409, 'TOURNAMENT_FINISHED']);
   for (const type of ['labyrinth', undefined, 1, 'Bonuses']) {
     await assert.rejects(service.create({ ...input, actorId: 'organizer', type }), isError('INVALID_INPUT'));
   }
@@ -331,14 +348,25 @@ test('two authors saving one task concurrently keep one change and get a conflic
 });
 
 test('two authors editing different tasks of one activity at once both keep their changes', async (t) => {
-  const { service, create, other } = await fixture(t);
+  const { store, service, create, other } = await fixture(t);
   const activity = await create('bonuses');
   const input = { actorId: 'author', tournamentId: T1, activityId: activity.id, expectedVersion: 1, ...content };
-  await Promise.all([
-    service.writeTask({ ...input, code: '3-1' }),
-    other().writeTask({ ...input, actorId: 'second-author', code: '3-2' }),
-    other().writeTask({ ...input, actorId: 'second-author', code: '3-3' }),
-  ]);
+  const first = paused(store);
+  const holding = first.service.writeTask({ ...input, code: '3-1' });
+  const holdingResult = Promise.allSettled([holding]);
+  await first.locked;
+  try {
+    const others = Promise.all([
+      other().writeTask({ ...input, actorId: 'second-author', code: '3-2' }),
+      other().writeTask({ ...input, actorId: 'second-author', code: '3-3' }),
+    ]);
+    const done = await Promise.race([others, delay(3000, 'blocked')]);
+    assert.notEqual(done, 'blocked', 'edits of other tasks must not wait for the task row held by the first edit');
+  } finally {
+    first.release();
+    await holdingResult;
+  }
+  assert.equal((await holding).version, 2);
   const filled = (await service.getWithTasks(input)).tasks.filter((task) => task.statement !== null);
   assert.deepEqual(codes(filled), ['3-1', '3-2', '3-3']);
 });
@@ -377,6 +405,36 @@ test('a swap waits for an edit holding the task and then reports a conflict inst
   ]);
 });
 
+test('opposite swaps of the same two tasks never deadlock: one wins, the other gets a conflict', async (t) => {
+  const { create, other } = await fixture(t);
+  const activity = await create('bonuses');
+  const target = { actorId: 'author', tournamentId: T1, activityId: activity.id };
+  const [left, right] = [other(), other()];
+  for (let round = 0; round < 20; round++) {
+    const [a, b] = (await left.getWithTasks(target)).tasks;
+    const results = await Promise.allSettled([
+      left.swapTasks({
+        ...target,
+        first: a!.code,
+        second: b!.code,
+        firstVersion: a!.version,
+        secondVersion: b!.version,
+      }),
+      right.swapTasks({
+        ...target,
+        actorId: 'second-author',
+        first: b!.code,
+        second: a!.code,
+        firstVersion: b!.version,
+        secondVersion: a!.version,
+      }),
+    ]);
+    assert.equal(results.filter((result) => result.status === 'fulfilled').length, 1, `round ${round}`);
+    const failure = results.find((result) => result.status === 'rejected')!;
+    assert.ok(isError('VERSION_CONFLICT')(failure.reason), `round ${round}: ${String(failure.reason)}`);
+  }
+});
+
 test('storage rejects a stale task version and rolls back the whole transaction', async (t) => {
   const { store, service, create } = await fixture(t);
   const activity = await create('bonuses');
@@ -391,6 +449,11 @@ test('storage rejects a stale task version and rolls back the whole transaction'
   );
   const view = await service.getWithTasks({ actorId: 'author', tournamentId: T1, activityId: activity.id });
   assert.ok(view.tasks.every((task) => task.statement === null && task.version === 1));
+});
+
+test('a repeated activity id is rejected by the database and keeps the first activity', async (t) => {
+  const { store, service, create } = await fixture(t);
+  await create('bonuses');
   const fixed = new ActivityService(store, { ...runtime, newId: () => 'same-id' });
   await fixed.create({ actorId: 'organizer', tournamentId: T1, name: 'Первая', type: 'domino' });
   await assert.rejects(
@@ -402,6 +465,10 @@ test('storage rejects a stale task version and rolls back the whole transaction'
     page.items.map((item) => item.name),
     ['Бонусы', 'Первая'],
   );
+});
+
+test('the task reader check rejects an empty actor id', async (t) => {
+  const { store } = await fixture(t);
   await assert.rejects(
     store.run((context) => context.requireTaskReader(T1, '')),
     (error: unknown) => error instanceof StaffError && error.code === 'INVALID_INPUT',

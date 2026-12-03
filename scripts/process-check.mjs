@@ -199,21 +199,30 @@ async function blockOnOneReplicaIsVisibleOnTheOther() {
 
 async function withSignedIn(logins, operation) {
   const sessions = [];
+  const closed = [];
+  let result;
   try {
     for (const login of logins) {
-      const result = await call(0, '/auth/login', 'POST', {
+      const signedIn = await call(0, '/auth/login', 'POST', {
         login,
         password: 'demo12345',
         deviceLabel: 'Process check',
       });
-      assert.equal(result.status, 200);
-      sessions.push(result.body);
+      assert.equal(signedIn.status, 200);
+      sessions.push(signedIn.body);
     }
-    return await operation(...sessions.map((session) => session.accessToken));
+    result = await operation(...sessions.map((session) => session.accessToken));
   } finally {
-    for (const { sessionId, accessToken } of sessions)
-      assert.equal((await call(0, `/auth/sessions/${sessionId}`, 'DELETE', undefined, accessToken)).status, 204);
+    for (const { sessionId, accessToken } of sessions) {
+      const logout = await call(0, `/auth/sessions/${sessionId}`, 'DELETE', undefined, accessToken).catch(() => null);
+      closed.push(logout?.status);
+    }
   }
+  assert.deepEqual(
+    closed,
+    sessions.map(() => 204),
+  );
+  return result;
 }
 
 async function activityFromOneReplicaIsVisibleOnTheOther(author, leader) {

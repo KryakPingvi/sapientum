@@ -1,4 +1,5 @@
 import type { ActivityTaskDto } from '@sapientum/contracts/activities';
+import type { TournamentStatus } from '@sapientum/contracts/tournaments';
 import type { Activity } from '../domain/activity.js';
 
 export type ActivityLock = 'none' | 'share' | 'update';
@@ -11,8 +12,6 @@ export interface ActivityRepository {
   lockTasks(activityId: string, codes: readonly string[]): Promise<readonly ActivityTaskDto[]>;
   updateTasks(activityId: string, tasks: readonly ActivityTaskDto[]): Promise<void>;
 }
-
-export type TournamentStatus = 'draft' | 'registration-opened' | 'registration-closed' | 'started' | 'finished';
 
 export interface ActivityTournamentDirectory {
   /** Holds a shared lock on the tournament row until commit. */

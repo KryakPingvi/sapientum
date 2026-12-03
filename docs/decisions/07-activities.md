@@ -11,13 +11,13 @@
 
 **Контекст.** На доске есть «Внести формулировку и ответ задачи» и «Поменять задачи местами», но нет команды, которая заводит саму активность. Без неё задачи некуда вносить. По сводке домена тип активности фиксируется при создании.
 
-**Решили сами.** Активность создаёт организатор турнира (`tournament.manage`): название и тип `bonuses`, `domino` или `crosses`. Тип потом не меняется. Лабиринт не поддерживается: его правил нет ни на сайте, ни в положении. Турнир должен существовать: модуль спрашивает статус через порт `ActivityTournamentDirectory`, `null` даёт `TOURNAMENT_NOT_FOUND`.
+**Решили сами.** Активность создаёт организатор турнира (`tournament.manage`): название и тип `bonuses`, `domino` или `crosses`. Тип потом не меняется. Лабиринт не поддерживается: его правил нет ни на сайте, ни в положении. Турнир должен существовать и не быть завершённым: модуль спрашивает статус через порт `ActivityTournamentDirectory` и держит строку турнира `FOR SHARE` до коммита. `null` даёт `TOURNAMENT_NOT_FOUND`, `finished` даёт `TOURNAMENT_FINISHED` (HTTP 409): в завершённом турнире играть уже нечего, а `FOR SHARE` не даёт завершить турнир посреди создания.
 
 **Обоснование.** Это повторяет «Создать событие» из раздела 01 и не вводит новых ролей.
 
 **Реализация.** `ActivityService.create`, `domain/activity.ts`, `application/ports.ts`.
 
-**Проверка.** `only an organizer of an existing tournament creates activities with a known type and name`.
+**Проверка.** `only an organizer of an existing, unfinished tournament creates activities with a known type and name`.
 
 ## 2. Набор ячеек задаётся типом и закреплён в базе
 
@@ -27,7 +27,7 @@
 
 **Решили сами.** Формат клеток Крестиков в источниках не найден, берём `A1` … `E5`: буква строки и номер столбца доски 5×5. Доминошка записывается большим числом вперёд, как `6-4` в сводке домена. Порядок вывода: Бонусы по стоимости и номеру, Домино `0-0`, `1-0`, `1-1`, `2-0` … `6-6`, Крестики по строкам.
 
-**Обоснование.** Набор считается из типа, поэтому из сочетания «код подходит типу» и «код не повторяется» следует, что ячеек ровно столько, сколько у типа. Проверка в базе держит это правило и для записей в обход сервиса.
+**Обоснование.** Набор считается из типа, поэтому из сочетания «код подходит типу» и «код не повторяется» следует, что ячеек не больше, чем у типа. Все ячейки создаёт одна вставка вместе с активностью. Проверка в базе держит это правило и для записей в обход сервиса.
 
 **Реализация.** `007-activities.sql`, `Activity.taskCodes`, `PostgresActivityRepository.insert`.
 
@@ -47,7 +47,7 @@
 
 **Контекст.** Одну активность могут править два составителя одновременно. Опасный случай: первый переставляет `3-1` и `3-2`, второй в это время пишет в `3-1`. Если просто сериализовать операции, вторая запись затрёт задачу, которая уже переехала в `3-1`, хотя составитель хотел исправить другую.
 
-**Решение.** У каждой задачи есть `version`. Запись передаёт ожидаемую версию задачи, перестановка передаёт версии обеих задач. Сервис блокирует нужные строки `SELECT … FOR UPDATE` в порядке кода, сверяет версии и увеличивает их. Устаревшая версия даёт `VERSION_CONFLICT` (HTTP 409) без изменений. `UPDATE` дополнительно содержит условие `version = новая − 1`, так что устаревшую запись отклоняет и само хранилище. Строку активности правка читает с `FOR SHARE`.
+**Решение.** У каждой задачи есть `version`. Запись передаёт ожидаемую версию задачи, перестановка передаёт версии обеих задач. Сервис блокирует нужные строки `SELECT … FOR NO KEY UPDATE` в порядке кода, сверяет версии и увеличивает их. Устаревшая версия даёт `VERSION_CONFLICT` (HTTP 409) без изменений. `UPDATE` дополнительно содержит условие `version = новая − 1`, так что устаревшую запись отклоняет и само хранилище. Строку активности правка читает с `FOR SHARE`. Ключ задачи `(activity_id, code)` правка не меняет, поэтому хватает `FOR NO KEY UPDATE`: он не мешает внешним ключам, которые ссылаются на задачу.
 
 **Обоснование.** Версия ловит устаревшее представление клиента, блокировка строки делает сверку и запись одним шагом. Блокировка в порядке кода исключает взаимную блокировку двух встречных перестановок. Версия на задачу, а не на всю активность, позволяет двум составителям одновременно заполнять разные задачи без ложных конфликтов. `FOR SHARE` на активности совместим с другими правками и понадобится для смены статуса (#5).
 
@@ -55,23 +55,23 @@
 
 **Реализация.** `domain/task.ts`, `PostgresActivityRepository.lockTasks`, `PostgresActivityRepository.updateTasks`, `007-activities.sql`.
 
-**Проверка.** `two authors saving one task concurrently keep one change and get a conflict for the other`, `two authors editing different tasks of one activity at once both keep their changes`, `a swap waits for an edit holding the task and then reports a conflict instead of losing it`, `storage rejects a stale task version and rolls back the whole transaction`. Третий тест держит транзакцию записи открытой, по `pg_stat_activity` убеждается, что перестановка ждёт блокировку строки, и только потом отпускает запись. Без `FOR UPDATE` в `lockTasks` этот тест падает.
+**Проверка.** `two authors saving one task concurrently keep one change and get a conflict for the other`, `two authors editing different tasks of one activity at once both keep their changes`, `a swap waits for an edit holding the task and then reports a conflict instead of losing it`, `opposite swaps of the same two tasks never deadlock: one wins, the other gets a conflict`, `storage rejects a stale task version and rolls back the whole transaction`. Второй тест держит открытой запись одной задачи и проверяет, что записи двух других задач завершаются, не дожидаясь её. Третий держит транзакцию записи открытой, по `pg_stat_activity` убеждается, что перестановка ждёт блокировку строки, и только потом отпускает запись; без блокировки в `lockTasks` он падает. Четвёртый двадцать раз запускает встречные перестановки `(A, B)` и `(B, A)`: одна проходит, другая получает `VERSION_CONFLICT`. Если блокировать задачи по одной в порядке вызова, PostgreSQL находит взаимную блокировку уже на втором круге. Убрать только `ORDER BY code` недостаточно, чтобы тест упал: индекс первичного ключа и так отдаёт строки по коду, а `ORDER BY` закрепляет этот порядок явно.
 
 ## 5. Ответы видят только составитель и организатор
 
 **Контекст.** По доске в сервисе активностей «лежат ответы, которых не должны видеть ни родители, ни представители». Issue: остальным доступны название, тип и статус.
 
-**Решение.** Публичные пути `GET /tournaments/:id/activities` и `GET …/activities/:a` отдают `PublicActivityDto` из четырёх полей: `id`, `name`, `type`, `status`. Задачи отдаёт только `GET …/activities/:a/tasks`. Он требует сессию и право `tasks.manage` или `tournament.manage` в этом турнире; жюри, представитель и сотрудник другого турнира получают 403. Право проверяется в транзакции чтения через `requirePostgresStaffPermission`.
+**Решение.** Публичные пути `GET /tournaments/:id/activities` и `GET …/activities/:a` отдают `PublicActivityDto` из четырёх полей: `id`, `name`, `type`, `status`. Задачи отдаёт только `GET …/activities/:a/tasks`. Он требует сессию и право `tasks.manage` или `tournament.manage` в этом турнире; жюри, представитель и сотрудник другого турнира получают 403. Право проверяется в транзакции чтения через `requirePostgresStaffPermission`. Публичные пути отдают активности только видимого турнира: черновик турнира видит лишь его организатор, остальным оба пути отвечают 404 `TOURNAMENT_NOT_FOUND`. Правило общее для турнира, команд и активностей и задано одним читателем `readPostgresTournamentVisible` модуля турниров (см. 05-tournament-status.md).
 
 **Обоснование.** Отдельный путь для задач не смешивает публичный ответ и ответ с секретами: ошибка в проверке права не превращает публичную карточку в утечку. Жюри формулировки и ответы получит из модуля проверки, а не из редактора активности.
 
 **Реализация.** `ActivityService.getWithTasks`, `ActivityService.getPublic`, `ActivityService.listPublic`, `http/activity-routes.ts`, `infrastructure/postgres-activity-store.ts`.
 
-**Проверка.** `statements and answers are visible only to an author or organizer of this tournament`, `HTTP adapter hides tasks from the public and trusts only the session principal`.
+**Проверка.** `statements and answers are visible only to an author or organizer of this tournament`, `HTTP adapter hides tasks from the public and trusts only the session principal`, `a draft tournament and its activities are hidden from guests and shown to its organizer`.
 
 ## 6. Права и личность из сессии
 
-**Решение.** Создание проверяет `tournament.manage`, запись и перестановка проверяют `tasks.manage` в том же турнире и в той же транзакции. Роли независимы: организатор без роли составителя задачи не правит. `actorId` берётся только из `principal`.
+**Решение.** Создание проверяет `tournament.manage`, запись и перестановка проверяют `tasks.manage` в том же турнире и в той же транзакции. Роли независимы: организатор без роли составителя задачи не правит. `actorId` берётся только из `principal`. `requireOrganizer`, `requireAuthor` и `requireTaskReader` берут разделяемую блокировку оргкомитета (`pg_advisory_xact_lock_shared`) и держат её до коммита транзакции: пока правка идёт, у составителя нельзя снять роль, а снятие роли, начатое раньше, правка дожидается и видит его итог.
 
 **Реализация.** `PostgresActivityStore.run`, `http/activity-routes.ts`.
 
@@ -79,8 +79,8 @@
 
 ## 7. Поля и ограниченные выборки
 
-**Решили сами.** Название активности 1–200 символов, формулировка 1–4000, ответ 1–1000 после удаления краевых пробелов; нулевой символ запрещён. Формулировка и ответ вносятся вместе: база не допускает задачу только с одним из них. Публичный список постраничный: `limit` 1–100, по умолчанию 50, курсор `after` по неизменяемому `id`, читается не больше `limit + 1` строк. Список задач ограничен типом, не больше 28 строк.
+**Решили сами.** Название активности 1–200 символов, формулировка 1–4000, ответ 1–1000 после удаления краевых пробелов; нулевой символ запрещён, в том числе в идентификаторах пути: `/tournaments/%00/activities` даёт 400, а не ошибку базы. Формулировка и ответ вносятся вместе: база не допускает задачу только с одним из них. Публичный список постраничный: `limit` 1–100, по умолчанию 50, курсор `after` по неизменяемому `id`, читается не больше `limit + 1` строк. Список задач ограничен типом, не больше 28 строк.
 
 **Реализация.** `domain/activity.ts`, `domain/task.ts`, `007-activities.sql`, `ActivityService.listPublic`.
 
-**Проверка.** `only an author of this tournament writes a task, content is trimmed and versioned`, `public activity pages are bounded and need an existing tournament`.
+**Проверка.** `only an author of this tournament writes a task, content is trimmed and versioned`, `public activity pages are bounded and need an existing tournament`, `identifiers with a null byte get 400 and a task code with one is an unknown cell`.

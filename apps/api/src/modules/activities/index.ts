@@ -1,10 +1,5 @@
 export { ActivityService } from './application/activity-service.js';
-export type {
-  ActivityRuntime,
-  ActivityTournamentDirectory,
-  ActivityTransaction,
-  TournamentStatus,
-} from './application/ports.js';
+export type { ActivityRuntime, ActivityTournamentDirectory, ActivityTransaction } from './application/ports.js';
 export { ActivityError } from './domain/activity-error.js';
 export { PostgresActivityStore } from './infrastructure/postgres-activity-store.js';
 export type { ActivityDependencyFactory } from './infrastructure/postgres-activity-store.js';

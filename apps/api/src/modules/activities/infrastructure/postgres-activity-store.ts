@@ -21,7 +21,7 @@ interface ActivityRow {
   created_by: string;
 }
 
-const LOCKS: Record<ActivityLock, string> = { none: '', share: ' FOR SHARE', update: ' FOR UPDATE' };
+const LOCKS: Record<ActivityLock, string> = { none: '', share: ' FOR SHARE', update: ' FOR NO KEY UPDATE' };
 const TASK_COLUMNS = 'code, statement, answer, version';
 
 function restore(row: ActivityRow): Activity {
@@ -80,7 +80,7 @@ class PostgresActivityRepository implements ActivityRepository {
   async lockTasks(activityId: string, codes: readonly string[]): Promise<readonly ActivityTaskDto[]> {
     const { rows } = await this.sql.query<ActivityTaskDto>(
       `SELECT ${TASK_COLUMNS} FROM activity_tasks WHERE activity_id = $1 AND code = ANY($2::text[])
-       ORDER BY code FOR UPDATE`,
+       ORDER BY code FOR NO KEY UPDATE`,
       [activityId, codes],
     );
     return rows;

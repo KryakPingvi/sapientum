@@ -1,5 +1,10 @@
 export type ActivityErrorCode =
-  'INVALID_INPUT' | 'TOURNAMENT_NOT_FOUND' | 'NOT_FOUND' | 'TASK_NOT_FOUND' | 'VERSION_CONFLICT';
+  | 'INVALID_INPUT'
+  | 'TOURNAMENT_NOT_FOUND'
+  | 'TOURNAMENT_FINISHED'
+  | 'NOT_FOUND'
+  | 'TASK_NOT_FOUND'
+  | 'VERSION_CONFLICT';
 
 export class ActivityError extends Error {
   constructor(

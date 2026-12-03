@@ -20,6 +20,7 @@ const ERROR_STATUS = {
   NOT_FOUND: 404,
   TASK_NOT_FOUND: 404,
   VERSION_CONFLICT: 409,
+  TOURNAMENT_FINISHED: 409,
 } as const;
 
 const PATH = /^\/tournaments\/([^/]+)\/activities(?:\/([^/]+)(?:\/(tasks|swap)(?:\/([^/]+))?)?)?$/;

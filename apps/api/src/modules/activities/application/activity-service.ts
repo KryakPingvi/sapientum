@@ -26,7 +26,9 @@ export class ActivityService {
       requireActivityId(input.tournamentId);
       requireActivityId(input.actorId);
       await context.requireOrganizer(input.tournamentId, input.actorId);
-      await this.requireTournament(context, input.tournamentId);
+      const status = await context.tournaments.status(input.tournamentId);
+      if (status === null) throw new ActivityError('TOURNAMENT_NOT_FOUND', 'Tournament does not exist.');
+      if (status === 'finished') throw new ActivityError('TOURNAMENT_FINISHED', 'The tournament has finished.');
       const activity = Activity.create({ ...input, id: this.runtime.newId(), at: this.runtime.now() });
       await context.activities.insert(activity);
       return this.view(context, activity);
@@ -130,12 +132,6 @@ export class ActivityService {
   private async requireVisible(context: ActivityContext, tournamentId: string, viewerId: string | null) {
     if (viewerId !== null) requireActivityId(viewerId);
     if (!(await context.tournaments.visible(tournamentId, viewerId))) {
-      throw new ActivityError('TOURNAMENT_NOT_FOUND', 'Tournament does not exist.');
-    }
-  }
-
-  private async requireTournament(context: ActivityContext, tournamentId: string): Promise<void> {
-    if ((await context.tournaments.status(tournamentId)) === null) {
       throw new ActivityError('TOURNAMENT_NOT_FOUND', 'Tournament does not exist.');
     }
   }
