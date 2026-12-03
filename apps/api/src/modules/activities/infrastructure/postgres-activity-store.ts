@@ -6,6 +6,7 @@ import type {
   ActivityType,
 } from '@sapientum/contracts/activities';
 import type { PostgresDatabase, SqlClient } from '../../../infrastructure/postgres.js';
+import type { ActivityGame, ResultsActivityDirectory } from '../../results/index.js';
 import type { ReviewTask, ReviewTaskReader } from '../../reviews/index.js';
 import { StaffError, requirePostgresStaffPermission } from '../../staff/index.js';
 import type {
@@ -213,5 +214,44 @@ export class PostgresActivityReviewTasks implements ReviewTaskReader {
       [tournamentId, activityId, taskCode],
     );
     return rows[0] ?? null;
+  }
+}
+
+async function readPostgresActivityGames(sql: SqlClient, text: string, values: unknown[]): Promise<ActivityGame[]> {
+  const { rows } = await sql.query<ActivityRow>(text, values);
+  return rows.map((row) => {
+    const activity = restore(row);
+    const { id, type, status } = activity.snapshot();
+    return { id, type, status, config: activity.gameConfig() };
+  });
+}
+
+export class PostgresActivityResults implements ResultsActivityDirectory {
+  constructor(private readonly sql: SqlClient) {}
+
+  async find(tournamentId: string, activityId: string): Promise<ActivityGame | null> {
+    const [game] = await readPostgresActivityGames(
+      this.sql,
+      'SELECT * FROM activities WHERE tournament_id = $1 AND id = $2',
+      [tournamentId, activityId],
+    );
+    return game ?? null;
+  }
+
+  async hold(tournamentId: string, activityId: string): Promise<ActivityGame | null> {
+    const [game] = await readPostgresActivityGames(
+      this.sql,
+      'SELECT * FROM activities WHERE tournament_id = $1 AND id = $2 FOR SHARE',
+      [tournamentId, activityId],
+    );
+    return game ?? null;
+  }
+
+  list(tournamentId: string, limit: number, after: string | null): Promise<ActivityGame[]> {
+    return readPostgresActivityGames(
+      this.sql,
+      'SELECT * FROM activities WHERE tournament_id = $1 AND ($2::text IS NULL OR id > $2) ORDER BY id LIMIT $3',
+      [tournamentId, after, limit],
+    );
   }
 }

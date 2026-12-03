@@ -36,6 +36,7 @@ const migrations = [
   '007-activities.sql',
   '008-activity-status.sql',
   '011-review-queue.sql',
+  '012-activity-finish-bonuses.sql',
 ].map((name) => readFileSync(new URL(`../../migrations/${name}`, import.meta.url), 'utf8'));
 const users = ['admin', 'org', 'j1', 'j2', 'j3', 'j4', 'author'];
 const accounts = { exists: async (id: string) => users.includes(id) };
@@ -91,6 +92,7 @@ async function fixture(t: TestContext) {
         return `https://photos.test/${photoId}?sig=short`;
       },
     },
+    scoring: { sheetChecked: async () => {} },
   });
   const staffStore = new PostgresStaffStore(database);
   const staff = new StaffService(staffStore, accounts, runtime);
@@ -799,6 +801,7 @@ test('the card takes the statement, answer, activity name and type from the acti
   const store = new PostgresReviewStore(database, (sql) => ({
     tasks: new PostgresActivityReviewTasks(sql),
     photos: { issuePhotoReadLink: async (photoId) => `https://photos.test/${photoId}` },
+    scoring: { sheetChecked: async () => {} },
   }));
   const service = new ReviewService(store, runtime);
   await enqueue(

@@ -48,7 +48,9 @@ export class ReviewService {
       await context.reviews.lockReviewer(input.tournamentId, input.actorId);
       const current = await this.locked(context, input);
       if (!current.hasVerdict(input.actorId, verdict)) {
-        await context.reviews.save(current.check(input.actorId, verdict, this.runtime.now()));
+        const checked = current.check(input.actorId, verdict, this.runtime.now());
+        await context.reviews.save(checked);
+        await context.scoring.sheetChecked(checked.snapshot());
       }
       return this.card(context, await this.lease(context, input, filter));
     });

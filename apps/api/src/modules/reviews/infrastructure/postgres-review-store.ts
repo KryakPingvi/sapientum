@@ -10,6 +10,7 @@ import { requirePostgresStaffPermission } from '../../staff/index.js';
 import type {
   ReviewContext,
   ReviewPhotoLinks,
+  ReviewScoring,
   ReviewQueue,
   ReviewRepository,
   ReviewSummaryReader,
@@ -231,6 +232,7 @@ export class PostgresReviewVerdicts implements ReviewVerdictReader {
 export type ReviewDependencyFactory = (sql: SqlClient) => {
   tasks: ReviewTaskReader;
   photos: ReviewPhotoLinks;
+  scoring: ReviewScoring;
 };
 
 export class PostgresReviewStore implements ReviewTransaction {
