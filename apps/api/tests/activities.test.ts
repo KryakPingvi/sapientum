@@ -10,8 +10,6 @@ import {
   ActivityService,
   PostgresActivityStore,
   createActivityRoutes,
-  readPostgresActivityState,
-  readPostgresActivityTask,
   type ActivityDependencyFactory,
   type ActivityTransaction,
 } from '../src/modules/activities/index.js';
@@ -890,59 +888,6 @@ test('storage rejects a status change from a stale status', async (t) => {
     (await service.getPublic({ tournamentId: T1, activityId: activity.id, viewerId: null })).status,
     'draft',
   );
-});
-
-test('other modules read activity state with a share lock and task content by code', async (t) => {
-  const { database, service, create, other } = await fixture(t);
-  const activity = await create('domino');
-  await fillTasks(service, activity.id);
-  const author = { actorId: 'author', tournamentId: T1, activityId: activity.id };
-  await service.changeStatus({ ...author, status: 'planned' });
-  assert.deepEqual(await database.transaction((sql) => readPostgresActivityState(sql, T1, activity.id)), {
-    type: 'domino',
-    status: 'planned',
-  });
-  assert.equal(await database.transaction((sql) => readPostgresActivityState(sql, T2, activity.id)), null);
-  assert.deepEqual(await database.transaction((sql) => readPostgresActivityTask(sql, T1, activity.id, '6-4')), content);
-  for (const [tournamentId, code] of [
-    [T1, '4-6'],
-    [T2, '6-4'],
-  ] as const) {
-    assert.equal(
-      await database.transaction((sql) => readPostgresActivityTask(sql, tournamentId, activity.id, code)),
-      null,
-    );
-  }
-  let signalRead!: () => void;
-  const read = new Promise<void>((resolve) => {
-    signalRead = resolve;
-  });
-  let release!: () => void;
-  const released = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const submission = database.transaction(async (sql) => {
-    const state = await readPostgresActivityState(sql, T1, activity.id);
-    signalRead();
-    await released;
-    return state;
-  });
-  const submissionResult = Promise.allSettled([submission]);
-  await read;
-  const back = other().changeStatus({ ...author, status: 'draft' });
-  const backResult = Promise.allSettled([back]);
-  try {
-    assert.equal(
-      await waitForLock(database, '%FROM activities WHERE%FOR NO KEY UPDATE'),
-      true,
-      'status change must wait for a reader holding the activity state',
-    );
-  } finally {
-    release();
-    await Promise.all([submissionResult, backResult]);
-  }
-  assert.equal((await submission)!.status, 'planned');
-  assert.equal((await back).status, 'draft');
 });
 
 test('HTTP adapter changes status and reads the journal for the session principal', async (t) => {

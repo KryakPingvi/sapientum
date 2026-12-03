@@ -156,38 +156,6 @@ class PostgresActivityJournal implements ActivityJournal {
   }
 }
 
-export interface ActivityStateForSubmission {
-  type: ActivityType;
-  status: ActivityStatus;
-}
-
-export async function readPostgresActivityState(
-  sql: SqlClient,
-  tournamentId: string,
-  activityId: string,
-): Promise<ActivityStateForSubmission | null> {
-  const { rows } = await sql.query<ActivityStateForSubmission>(
-    'SELECT type, status FROM activities WHERE tournament_id = $1 AND id = $2 FOR SHARE',
-    [tournamentId, activityId],
-  );
-  return rows[0] ?? null;
-}
-
-export async function readPostgresActivityTask(
-  sql: SqlClient,
-  tournamentId: string,
-  activityId: string,
-  code: string,
-): Promise<{ statement: string | null; answer: string | null } | null> {
-  const { rows } = await sql.query<{ statement: string | null; answer: string | null }>(
-    `SELECT task.statement, task.answer FROM activity_tasks task
-     JOIN activities activity ON activity.id = task.activity_id
-     WHERE activity.tournament_id = $1 AND activity.id = $2 AND task.code = $3`,
-    [tournamentId, activityId, code],
-  );
-  return rows[0] ?? null;
-}
-
 async function requireTaskReader(sql: SqlClient, tournamentId: string, userId: string): Promise<void> {
   try {
     await requirePostgresStaffPermission(sql, tournamentId, userId, 'tasks.manage');

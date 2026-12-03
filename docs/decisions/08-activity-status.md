@@ -58,15 +58,3 @@
 **Реализация.** `008-activity-status.sql`, `PostgresActivityJournal`, `PostgresActivityRepository.updateStatus`, `ActivityService.journal`.
 
 **Проверка.** `every status transition is journaled with actor, time and both statuses`, `storage rejects a status change from a stale status`, `HTTP adapter changes status and reads the journal for the session principal`.
-
-## 5. Чтение для приёма бланков и проверки
-
-**Контекст.** Следующие модули того же сервиса принимают бланки только в `running` и показывают жюри формулировку и эталонный ответ.
-
-**Решение.** Модуль экспортирует `readPostgresActivityState(sql, tournamentId, activityId)` с `FOR SHARE` до коммита вызывающей транзакции и `readPostgresActivityTask(sql, tournamentId, activityId, code)`. Обе функции ищут активность только внутри указанного турнира. Права проверяет вызывающий модуль.
-
-**Обоснование.** Это тот же приём, что `requirePostgresStaffPermission`: проверка выполняется в транзакции потребителя, и статус активности не меняется, пока бланк записывается. Для будущего перевода в `finished` это значит, что завершение дождётся бланков, принятых до него.
-
-**Реализация.** `infrastructure/postgres-activity-store.ts`, `activities/index.ts`.
-
-**Проверка.** `other modules read activity state with a share lock and task content by code`. Тест держит транзакцию читателя открытой и убеждается, что смена статуса из другого соединения ждёт её.
