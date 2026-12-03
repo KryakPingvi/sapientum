@@ -362,7 +362,7 @@
       $('crosses').hidden = page.type !== 'crosses' || page.items.length === 0;
       if ($('crosses').hidden) return;
       const select = $('crosses-team');
-      const chosen = select.value || new URLSearchParams(location.search).get('activity');
+      const chosen = select.value;
       select.replaceChildren(
         ...page.items.map((standing) => new Option(standing.place + '. ' + standing.name, standing.teamId)),
       );
@@ -408,7 +408,7 @@
     async function loadActivities() {
       activities = await all(base + '/activities');
       const select = $('activity');
-      const chosen = select.value;
+      const chosen = select.value || new URLSearchParams(location.search).get('activity');
       select.replaceChildren(
         ...activities.map(
           (activity) =>
