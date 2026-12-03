@@ -91,10 +91,11 @@ test('a second start does not run an applied migration again', async (t) => {
     await admin(`DROP SCHEMA ${schema} CASCADE`);
   });
   const identity = {
-    accounts: { exists: async (id) => ['organizer', 'jury', 'author'].includes(id) },
+    accounts: { exists: async (id) => ['organizer', 'jury', 'author', 'leader', 'rep'].includes(id) },
     authenticator: { authenticate: async () => ({ userId: 'organizer' }) },
   };
-  await createTournamentService(database, identity);
+  const sheets = { sheetKey: randomBytes(32), intakeServiceKey: 'i'.repeat(40) };
+  await createTournamentService(database, identity, sheets);
   const constraint = () =>
     database.transaction(async (sql) => {
       const { rows } = await sql.query(
@@ -105,7 +106,7 @@ test('a second start does not run an applied migration again', async (t) => {
     });
   assert.equal(await constraint(), 1);
   await database.transaction((sql) => sql.query('ALTER TABLE activities DROP CONSTRAINT activities_status'));
-  await createTournamentService(database, identity);
+  await createTournamentService(database, identity, sheets);
   assert.equal(await constraint(), 0, 'a repeated 008 would add the constraint back');
   const { rows } = await database.transaction((sql) => sql.query('SELECT name FROM stand_migrations ORDER BY name'));
   assert.ok(rows.some((row) => row.name === '008-activity-status.sql'));
