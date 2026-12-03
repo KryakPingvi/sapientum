@@ -366,5 +366,7 @@ try {
   }
   console.log(`Process checks passed: ${scenarios.length} scenarios.`);
 } finally {
+  if (stand.sessionId && stand.auth?.child.exitCode === null)
+    await call(0, `/auth/sessions/${stand.sessionId}`, 'DELETE', undefined, stand.adminToken).catch(() => null);
   await Promise.all(children.map(stop));
 }
