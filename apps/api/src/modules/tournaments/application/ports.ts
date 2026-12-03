@@ -1,0 +1,27 @@
+import type { Tournament, TournamentTransition } from '../domain/tournament.js';
+
+export interface TournamentRepository {
+  insert(tournament: Tournament): Promise<void>;
+  find(tournamentId: string): Promise<Tournament | null>;
+  findForUpdate(tournamentId: string): Promise<Tournament | null>;
+  update(tournament: Tournament, expectedVersion: number): Promise<void>;
+}
+
+export interface TournamentJournal {
+  append(transition: TournamentTransition): Promise<void>;
+}
+
+export interface TournamentContext {
+  tournaments: TournamentRepository;
+  journal: TournamentJournal;
+  requireOrganizer(tournamentId: string, actorId: string): Promise<void>;
+  isOrganizer(tournamentId: string, userId: string): Promise<boolean>;
+}
+
+export interface TournamentTransaction {
+  run<T>(operation: (context: TournamentContext) => Promise<T>): Promise<T>;
+}
+
+export interface TournamentRuntime {
+  now(): string;
+}

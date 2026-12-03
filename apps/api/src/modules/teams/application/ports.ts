@@ -13,8 +13,10 @@ export interface TeamAccountDirectory {
 }
 
 export interface TournamentDirectory {
-  /** null means missing tournament. Mutations must hold a shared registration-state lock until commit. */
-  registration(tournamentId: string): Promise<{ open: boolean } | null>;
+  /** null means missing tournament. Holds a shared lock on the tournament state until commit. */
+  registration(tournamentId: string): Promise<{ open: boolean; finished: boolean } | null>;
+  /** Existence check for reads. Takes no lock, so readers never delay a status change. */
+  exists(tournamentId: string): Promise<boolean>;
 }
 
 export interface TeamContext {

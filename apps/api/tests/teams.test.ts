@@ -28,13 +28,19 @@ const forbidden = (error: unknown) => error instanceof StaffError && error.code 
 
 async function fixture(t: TestContext) {
   const { database, open } = await testSchema(t, ...migrations);
-  const registration = new Map([
+  const registration = new Map<string, { open: boolean; finished?: boolean }>([
     [T1, { open: true }],
     [T2, { open: true }],
   ]);
   const dependencies: TeamDependencyFactory = () => ({
     accounts,
-    tournaments: { registration: async (id) => registration.get(id) ?? null },
+    tournaments: {
+      registration: async (id) => {
+        const state = registration.get(id);
+        return state ? { finished: false, ...state } : null;
+      },
+      exists: async (id) => registration.has(id),
+    },
   });
   const store = new PostgresTeamStore(database, dependencies);
   const service = new TeamService(store, runtime);
@@ -314,6 +320,9 @@ test('HTTP adapter returns validation and domain errors and rethrows infrastruct
   }
   for (const url of ['/tournaments/%XX/teams', `/tournaments/${T1}/teams/%XX/confirm`, '/tournaments/%20/teams']) {
     assert.equal((await routes({ ...base, url })).status, 400);
+  }
+  for (const url of ['/tournaments/%00/teams', `/tournaments/${T1}/teams/%00/confirm`]) {
+    assert.equal((await routes({ ...base, url, principal: { userId: 'admin' } })).status, 400);
   }
   assert.equal((await routes({ ...base, url: '/other' })).status, 404);
   assert.equal((await routes({ ...base, method: 'PUT' })).status, 405);
