@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { PostgresDatabase } from '../../apps/api/dist/src/infrastructure/postgres.js';
 import { createTournamentService } from './tournament-service.mjs';
@@ -17,7 +17,7 @@ async function admin(sql) {
   }
 }
 
-test('two tournament replicas starting together on an empty database both come up with one open demo tournament and one committee', async (t) => {
+test('two tournament replicas starting together on an empty database both come up with one open demo tournament, one committee and one running demo game', async (t) => {
   const schema = `stand_${randomUUID().replaceAll('-', '')}`;
   await admin(`CREATE SCHEMA ${schema}`);
   const replicas = [1, 2].map(
@@ -28,10 +28,13 @@ test('two tournament replicas starting together on an empty database both come u
     await admin(`DROP SCHEMA ${schema} CASCADE`);
   });
   const identity = {
-    accounts: { exists: async (id) => ['organizer', 'jury', 'author'].includes(id) },
+    accounts: { exists: async (id) => ['organizer', 'jury', 'author', 'leader', 'rep'].includes(id) },
     authenticator: { authenticate: async () => ({ userId: 'organizer' }) },
   };
-  const started = await Promise.allSettled(replicas.map((database) => createTournamentService(database, identity)));
+  const sheets = { sheetKey: randomBytes(32), intakeServiceKey: 'i'.repeat(40) };
+  const started = await Promise.allSettled(
+    replicas.map((database) => createTournamentService(database, identity, sheets)),
+  );
   assert.deepEqual(
     started.map((result) => (result.status === 'rejected' ? String(result.reason) : 'started')),
     ['started', 'started'],
@@ -44,8 +47,39 @@ test('two tournament replicas starting together on an empty database both come u
     ),
   );
   assert.deepEqual(rows[0], { status: 'registration-opened', transitions: 1, members: 3 });
-  const again = await createTournamentService(replicas[1], identity);
+  const game = await replicas[0].transaction((sql) =>
+    sql.query(
+      `SELECT (SELECT status FROM tournaments WHERE id = 'game') AS status,
+        (SELECT count(*)::int FROM tournament_transitions WHERE tournament_id = 'game') AS transitions,
+        (SELECT string_agg(user_id || ':' || array_to_string(roles, ','), ' ' ORDER BY user_id)
+          FROM staff_members WHERE tournament_id = 'game' AND excluded_at IS NULL) AS members,
+        (SELECT string_agg(id || ':' || status, ' ' ORDER BY id) FROM teams WHERE tournament_id = 'game') AS teams,
+        (SELECT string_agg(id || ':' || type || ':' || status, ' ') FROM activities WHERE tournament_id = 'game') AS activities,
+        (SELECT count(*)::int FROM activity_tasks WHERE activity_id = 'game-bonuses' AND statement IS NOT NULL) AS tasks,
+        (SELECT count(*)::int FROM activity_journal WHERE activity_id = 'game-bonuses') AS steps`,
+    ),
+  );
+  assert.deepEqual(game.rows[0], {
+    status: 'started',
+    transitions: 3,
+    members: 'author:author jury:jury organizer:administrator,organizer rep:representative',
+    teams: 'game-team-1:confirmed game-team-2:confirmed game-team-3:confirmed',
+    activities: 'game-bonuses:bonuses:running',
+    tasks: 24,
+    steps: 2,
+  });
+  const check = await replicas[0].transaction((sql) =>
+    sql.query(
+      `SELECT t.status, string_agg(a.id || ':' || a.status, ' ') AS activities,
+        (SELECT count(*)::int FROM teams WHERE tournament_id = 'check-game' AND status = 'confirmed') AS teams
+       FROM tournaments t JOIN activities a ON a.tournament_id = t.id WHERE t.id = 'check-game' GROUP BY t.status`,
+    ),
+  );
+  assert.deepEqual(check.rows, [{ status: 'started', activities: 'check-game-bonuses:running', teams: 3 }]);
+  const again = await createTournamentService(replicas[1], identity, sheets);
   assert.equal(typeof again.find, 'function');
+  assert.equal(typeof again.internal('/internal/sheets/s1/photo'), 'function');
+  assert.equal(again.internal('/internal/other'), null);
 });
 
 test('a second start does not run an applied migration again', async (t) => {
@@ -57,10 +91,11 @@ test('a second start does not run an applied migration again', async (t) => {
     await admin(`DROP SCHEMA ${schema} CASCADE`);
   });
   const identity = {
-    accounts: { exists: async (id) => ['organizer', 'jury', 'author'].includes(id) },
+    accounts: { exists: async (id) => ['organizer', 'jury', 'author', 'leader', 'rep'].includes(id) },
     authenticator: { authenticate: async () => ({ userId: 'organizer' }) },
   };
-  await createTournamentService(database, identity);
+  const sheets = { sheetKey: randomBytes(32), intakeServiceKey: 'i'.repeat(40) };
+  await createTournamentService(database, identity, sheets);
   const constraint = () =>
     database.transaction(async (sql) => {
       const { rows } = await sql.query(
@@ -71,8 +106,50 @@ test('a second start does not run an applied migration again', async (t) => {
     });
   assert.equal(await constraint(), 1);
   await database.transaction((sql) => sql.query('ALTER TABLE activities DROP CONSTRAINT activities_status'));
-  await createTournamentService(database, identity);
+  await createTournamentService(database, identity, sheets);
   assert.equal(await constraint(), 0, 'a repeated 008 would add the constraint back');
   const { rows } = await database.transaction((sql) => sql.query('SELECT name FROM stand_migrations ORDER BY name'));
   assert.ok(rows.some((row) => row.name === '008-activity-status.sql'));
+});
+
+test('a stand starts over a game the organizer has finished and leaves an existing game as it is', async (t) => {
+  const schema = `stand_${randomUUID().replaceAll('-', '')}`;
+  await admin(`CREATE SCHEMA ${schema}`);
+  const database = new PostgresDatabase({ connectionString: url, options: `-c search_path=${schema}` });
+  t.after(async () => {
+    await database.close();
+    await admin(`DROP SCHEMA ${schema} CASCADE`);
+  });
+  const identity = {
+    accounts: { exists: async (id) => ['organizer', 'jury', 'author', 'leader', 'rep'].includes(id) },
+    authenticator: { authenticate: async () => ({ userId: 'organizer' }) },
+  };
+  const sheets = { sheetKey: randomBytes(32), intakeServiceKey: 'i'.repeat(40) };
+  await createTournamentService(database, identity, sheets);
+  const games = () =>
+    database.transaction(async (sql) => {
+      const { rows } = await sql.query(
+        `SELECT t.id, t.status, t.version,
+           (SELECT count(*)::int FROM activities a WHERE a.tournament_id = t.id) AS activities,
+           (SELECT count(*)::int FROM teams m WHERE m.tournament_id = t.id) AS teams
+         FROM tournaments t WHERE t.id IN ('game', 'check-game') ORDER BY t.id`,
+      );
+      return rows;
+    });
+  await database.transaction(async (sql) => {
+    await sql.query("UPDATE tournaments SET status = 'finished', version = version + 1 WHERE id = 'game'");
+    await sql.query("DELETE FROM activity_journal WHERE activity_id = 'check-game-bonuses'");
+    await sql.query("DELETE FROM activity_tasks WHERE activity_id = 'check-game-bonuses'");
+    await sql.query("DELETE FROM activities WHERE id = 'check-game-bonuses'");
+  });
+  const before = await games();
+  assert.deepEqual(
+    before.map(({ id, status, activities, teams }) => [id, status, activities, teams]),
+    [
+      ['check-game', 'started', 0, 3],
+      ['game', 'finished', 1, 3],
+    ],
+  );
+  await createTournamentService(database, identity, sheets);
+  assert.deepEqual(await games(), before);
 });

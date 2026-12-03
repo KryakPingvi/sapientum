@@ -1,6 +1,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { serviceEnv } from './stand/service-env.mjs';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const cached = spawnSync('docker', ['image', 'inspect', 'postgres:16'], { stdio: 'ignore' }).status === 0;
 const docker = spawnSync(
@@ -19,10 +20,11 @@ const docker = spawnSync(
   { cwd: root, stdio: 'inherit' },
 );
 if (docker.status !== 0) throw new Error('Check Docker Desktop and the Docker error above.');
-const env = {
-  ...process.env,
+const secrets = {
   DEMO_SERVICE_KEY: randomBytes(32).toString('hex'),
   DEMO_JWT_KEY_BASE64: randomBytes(32).toString('base64'),
+  DEMO_SHEET_KEY_BASE64: randomBytes(32).toString('base64'),
+  DEMO_INTAKE_SERVICE_KEY: randomBytes(32).toString('hex'),
 };
 const children = [];
 let stopping = false;
@@ -32,12 +34,16 @@ function stop(code = 0) {
   for (const child of children) child.kill();
   process.exitCode = code;
 }
-const start = (role) => {
-  const child = spawn(process.execPath, ['scripts/dev-service.mjs', role], { cwd: root, env, stdio: 'inherit' });
+const start = (role, port) => {
+  const child = spawn(process.execPath, ['scripts/dev-service.mjs', role], {
+    cwd: root,
+    env: { ...serviceEnv(role, process.env, secrets), ...(port ? { DEMO_PORT: String(port) } : {}) },
+    stdio: 'inherit',
+  });
   children.push(child);
   child.on('exit', (code, signal) => {
     if (!stopping) {
-      console.error(`${role} stopped (${code ?? signal})`);
+      console.error(`${role}${port ? ' ' + port : ''} stopped (${code ?? signal})`);
       stop(code || 1);
     }
   });
@@ -49,7 +55,7 @@ for (let i = 0; i < 100 && !stopping; i++) {
   try {
     const response = await fetch('http://127.0.0.1:3001/internal/account', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Service-Key': env.DEMO_SERVICE_KEY },
+      headers: { 'Content-Type': 'application/json', 'X-Service-Key': secrets.DEMO_SERVICE_KEY },
       body: JSON.stringify({ id: 'organizer' }),
       signal: AbortSignal.timeout(500),
     });
@@ -67,6 +73,10 @@ if (!ready) {
   throw new Error('Identity service did not start');
 }
 start('tournament');
+start('intake', 3003);
+start('intake', 3004);
 console.log(
-  'Open http://127.0.0.1:3000 - organizer / leader / jury / author, password demo12345. Ctrl+C stops both processes.',
+  'Open http://127.0.0.1:3000 - organizer / leader / jury / author / rep, password demo12345. ' +
+    'Phone page: http://127.0.0.1:3000/phone (rep), jury page: http://127.0.0.1:3000/jury (jury). ' +
+    'Ctrl+C stops all processes.',
 );

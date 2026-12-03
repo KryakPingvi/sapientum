@@ -4,19 +4,20 @@
 
 Каждой задаче из issues соответствует один файл. Он входит в тот же PR, что и код задачи.
 
-| Файл                                               | Issue                                          | PR  | Код                                |
-| -------------------------------------------------- | ---------------------------------------------- | --- | ---------------------------------- |
-| [01-staff.md](01-staff.md)                         | #1 Оргкомитет и права                          | #9  | `apps/api/src/modules/staff`       |
-| [02-teams.md](02-teams.md)                         | #2 Заявка и подтверждение команды              | #10 | `apps/api/src/modules/teams`       |
-| [04-sessions.md](04-sessions.md)                   | #18 Вход, сессии устройств и отдельные сервисы | #11 | `apps/api/src/modules/auth`        |
-| [05-tournament-status.md](05-tournament-status.md) | #12 Статусы турнира                            |     | `apps/api/src/modules/tournaments` |
-| [06-team-blocking.md](06-team-blocking.md)         | #3 Блокировка и дисквалификация команды        |     | `apps/api/src/modules/teams`       |
-| [07-activities.md](07-activities.md)               | #4 Активность и её задачи                      |     | `apps/api/src/modules/activities`  |
-| [08-activity-status.md](08-activity-status.md)     | #5 Статусы активности                          |     | `apps/api/src/modules/activities`  |
-| [10-review-queue.md](10-review-queue.md)           | #14 Проверка бланков жюри                      |     | `apps/api/src/modules/reviews`     |
-| [11-bonuses-results.md](11-bonuses-results.md)     | #15 Начисление и итоги: Бонусы                 |     | `packages/game-rules`              |
-| [12-domino.md](12-domino.md)                       | #16 Начисление: Домино                         |     | `packages/game-rules/src/domino`   |
-| [13-crosses.md](13-crosses.md)                     | #17 Начисление: Крестики-нолики                |     | `packages/game-rules/src/crosses`  |
+| Файл                                               | Issue                                          | PR  | Код                                                               |
+| -------------------------------------------------- | ---------------------------------------------- | --- | ----------------------------------------------------------------- |
+| [01-staff.md](01-staff.md)                         | #1 Оргкомитет и права                          | #9  | `apps/api/src/modules/staff`                                      |
+| [02-teams.md](02-teams.md)                         | #2 Заявка и подтверждение команды              | #10 | `apps/api/src/modules/teams`                                      |
+| [04-sessions.md](04-sessions.md)                   | #18 Вход, сессии устройств и отдельные сервисы | #11 | `apps/api/src/modules/auth`                                       |
+| [05-tournament-status.md](05-tournament-status.md) | #12 Статусы турнира                            |     | `apps/api/src/modules/tournaments`                                |
+| [06-team-blocking.md](06-team-blocking.md)         | #3 Блокировка и дисквалификация команды        |     | `apps/api/src/modules/teams`                                      |
+| [07-activities.md](07-activities.md)               | #4 Активность и её задачи                      |     | `apps/api/src/modules/activities`                                 |
+| [08-activity-status.md](08-activity-status.md)     | #5 Статусы активности                          |     | `apps/api/src/modules/activities`                                 |
+| [09-sheet-intake.md](09-sheet-intake.md)           | #13 Приём бланка                               |     | `apps/api/src/modules/submissions`, `apps/api/src/modules/intake` |
+| [10-review-queue.md](10-review-queue.md)           | #14 Проверка бланков жюри                      |     | `apps/api/src/modules/reviews`                                    |
+| [11-bonuses-results.md](11-bonuses-results.md)     | #15 Начисление и итоги: Бонусы                 |     | `packages/game-rules`                                             |
+| [12-domino.md](12-domino.md)                       | #16 Начисление: Домино                         |     | `packages/game-rules/src/domino`                                  |
+| [13-crosses.md](13-crosses.md)                     | #17 Начисление: Крестики-нолики                |     | `packages/game-rules/src/crosses`                                 |
 
 ## Формат записи
 

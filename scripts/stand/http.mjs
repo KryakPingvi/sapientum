@@ -11,9 +11,29 @@ const FAILURES = {
   SERVICE_UNAVAILABLE: 503,
 };
 
+const DATABASE_WAITS = new Set([
+  'timeout exceeded when trying to connect',
+  'Connection terminated due to connection timeout',
+]);
+export const DATABASE_RETRY_SECONDS = 2;
+
+function databaseBusy(error) {
+  return error instanceof Error && DATABASE_WAITS.has(error.message);
+}
+
+export function failureStatus(error) {
+  if (databaseBusy(error)) return 503;
+  return Object.hasOwn(FAILURES, error?.code ?? '') ? FAILURES[error.code] : 500;
+}
+
 export function sendFailure(response, error) {
-  const status = Object.hasOwn(FAILURES, error?.code ?? '') ? FAILURES[error.code] : null;
-  if (status) return sendJson(response, status, { code: error.code });
+  if (databaseBusy(error)) {
+    console.error(`database busy: ${error.message}`);
+    response.setHeader('Retry-After', String(DATABASE_RETRY_SECONDS));
+    return sendJson(response, 503, { code: 'DATABASE_BUSY' });
+  }
+  const status = failureStatus(error);
+  if (status !== 500) return sendJson(response, status, { code: error.code });
   console.error(error);
   sendJson(response, 500, { code: 'INTERNAL_ERROR' });
 }

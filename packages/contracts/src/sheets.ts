@@ -1,0 +1,55 @@
+export const SHEET_STATES = ['awaiting-photo', 'submitted', 'rejected'] as const;
+export type SheetState = (typeof SHEET_STATES)[number];
+export const SHEET_REJECT_REASONS = ['reservation-expired', 'team-not-eligible', 'upload-outside-reservation'] as const;
+export type SheetRejectReason = (typeof SHEET_REJECT_REASONS)[number];
+export const PHOTO_STATES = ['pending', 'accepted', 'rejected'] as const;
+export type PhotoState = (typeof PHOTO_STATES)[number];
+
+export const MAX_SHEET_PHOTO_BYTES = 3 * 1024 * 1024;
+export const SHEET_TOKEN_AUDIENCE = 'sapientum-intake';
+export const UPLOAD_TICKET_TYPE = 'sheet-upload+jwt';
+export const PHOTO_LINK_TYPE = 'sheet-photo+jwt';
+
+export interface UploadTicketRequest {
+  teamId: string;
+  blankCode: string;
+  taskCode: string;
+}
+
+export interface RepresentativeSheetDto {
+  readonly id: string;
+  readonly activityId: string;
+  readonly teamId: string;
+  readonly blankCode: string;
+  readonly taskCode: string;
+  readonly state: SheetState;
+  readonly reservedAt: string;
+  readonly expiresAt: string;
+  readonly submittedAt: string | null;
+  readonly rejectReason: SheetRejectReason | null;
+}
+
+export interface UploadTicketResponse {
+  readonly sheet: RepresentativeSheetDto;
+  readonly ticket: string;
+}
+
+export interface RepresentativeSheetList {
+  readonly items: readonly RepresentativeSheetDto[];
+}
+
+export interface PhotoReadyRequest {
+  photoId: string;
+  uploadedAt: string;
+}
+
+export interface PhotoReadyResponse {
+  readonly sheetId: string;
+  readonly state: 'submitted';
+}
+
+export interface UploadedPhotoDto {
+  readonly photoId: string;
+  readonly sheetId: string;
+  readonly state: PhotoState;
+}
