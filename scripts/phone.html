@@ -492,7 +492,14 @@
       if (!response.ok) throw problem(response.status, data?.code, data?.message);
       return data;
     }
-    async function refresh() {
+    let refreshing = null;
+    function refresh() {
+      refreshing ??= renew().finally(() => {
+        refreshing = null;
+      });
+      return refreshing;
+    }
+    async function renew() {
       const response = await send('/auth/refresh', { method: 'POST', headers: { 'X-CSRF-Token': csrf } });
       const data = await response.json().catch(() => null);
       if (!response.ok) {
