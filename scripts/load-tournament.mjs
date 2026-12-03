@@ -4,7 +4,8 @@ import pg from 'pg';
 import { setTimeout as delay } from 'node:timers/promises';
 const origins = (process.env.LOAD_URLS ?? 'http://127.0.0.1:3000').split(',');
 const count = Number(process.env.LOAD_COUNT ?? 30),
-  concurrency = Number(process.env.LOAD_CONCURRENCY ?? 6);
+  concurrency = Number(process.env.LOAD_CONCURRENCY ?? 6),
+  sessions = Number(process.env.LOAD_SESSIONS ?? 1);
 if (
   !Number.isInteger(count) ||
   count < 1 ||
@@ -12,9 +13,12 @@ if (
   !Number.isInteger(concurrency) ||
   concurrency < 1 ||
   concurrency > 50 ||
+  !Number.isInteger(sessions) ||
+  sessions < 1 ||
+  sessions > 5 ||
   origins.some((url) => !/^http:\/\/127\.0\.0\.1:300[02]$/.test(url))
 )
-  throw new Error('Use loopback URLs, count 1..1000 and concurrency 1..50');
+  throw new Error('Use loopback URLs, count 1..1000, concurrency 1..50 and sessions 1..5');
 const contexts = await Promise.all(
   origins.map(async (origin) => ({ origin, csrf: (await (await fetch(origin + '/dev/context')).json()).csrf })),
 );
@@ -35,8 +39,10 @@ async function call(index, path, body, token = '') {
   if (!result.ok) throw new Error(`${result.status} ${data.code}`);
   return data;
 }
-const login = await call(0, '/auth/login', { login: 'organizer', password: 'demo12345', deviceLabel: 'Load check' });
-const token = login.accessToken;
+const logins = [];
+for (let i = 0; i < sessions; i++)
+  logins.push(await call(i, '/auth/login', { login: 'organizer', password: 'demo12345', deviceLabel: 'Load check' }));
+const tokenFor = (i) => logins[i % logins.length].accessToken;
 const ids = [];
 for (let i = 0; i < count; i++)
   ids.push(
@@ -45,7 +51,7 @@ for (let i = 0; i < count; i++)
         i,
         '/tournaments/demo/teams',
         { name: `Load ${randomUUID()}`, organization: 'Load check', leaderName: 'Local check' },
-        token,
+        tokenFor(i),
       )
     ).id,
   );
@@ -74,7 +80,7 @@ let finished = false,
 const sampler = (async () => {
   while (!finished) {
     const { rows } = await monitor.query(
-      "SELECT count(*) AS waiting FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%auth_sessions%'",
+      "SELECT count(*) AS waiting FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'",
     );
     const waiting = Number(rows[0].waiting);
     lockSamples++;
@@ -90,7 +96,7 @@ await Promise.all(
       const i = cursor++,
         began = performance.now();
       try {
-        await call(i, `/tournaments/demo/teams/${ids[i]}/confirm`, {}, token);
+        await call(i, `/tournaments/demo/teams/${ids[i]}/confirm`, {}, tokenFor(i));
       } catch (error) {
         failures++;
         console.error(error.message);
@@ -111,6 +117,7 @@ console.log(
       requests: count,
       concurrency,
       replicas: origins.length,
+      sessions,
       failures,
       durationMs: Math.round(duration),
       requestsPerSecond: +((count * 1000) / duration).toFixed(2),
@@ -127,9 +134,11 @@ console.log(
 );
 if (failures) process.exitCode = 1;
 const ctx = contexts[0];
-const logout = await fetch(ctx.origin + '/auth/sessions/' + login.sessionId, {
-  method: 'DELETE',
-  headers: { Origin: ctx.origin, 'X-CSRF-Token': ctx.csrf, Authorization: 'Bearer ' + token },
-  signal: AbortSignal.timeout(5000),
-});
-if (logout.status !== 204) throw new Error('Could not close load-check session');
+for (const login of logins) {
+  const logout = await fetch(ctx.origin + '/auth/sessions/' + login.sessionId, {
+    method: 'DELETE',
+    headers: { Origin: ctx.origin, 'X-CSRF-Token': ctx.csrf, Authorization: 'Bearer ' + login.accessToken },
+    signal: AbortSignal.timeout(5000),
+  });
+  if (logout.status !== 204) throw new Error('Could not close load-check session');
+}

@@ -14,8 +14,16 @@ import {
   createSessionRoutes,
   withSessionAuthentication,
   DEFAULT_SESSION_LIMITS,
+  RemoteSessionAuthenticator,
+  IdentityUnavailableError,
 } from '../src/modules/auth/index.js';
-import type { SessionPolicy, SessionTransaction, SessionHttpRequest } from '../src/modules/auth/index.js';
+import type {
+  SessionPolicy,
+  SessionTransaction,
+  SessionHttpRequest,
+  SessionGrant,
+  SessionAuthenticator,
+} from '../src/modules/auth/index.js';
 import {
   AppointFirstAdministrator,
   PostgresStaffStore,
@@ -24,6 +32,7 @@ import {
 } from '../src/modules/staff/index.js';
 import { testSchema } from './database.js';
 
+const T1 = `t1-${randomUUID()}`;
 const migration = ['003-sessions.sql', '004-session-maintenance.sql']
   .map((name) => readFileSync(new URL('../../migrations/' + name, import.meta.url), 'utf8'))
   .join('\n');
@@ -59,6 +68,7 @@ async function fixture(t: TestContext, policy: SessionPolicy = DEFAULT_SESSION_P
     key,
     clock,
     enabled,
+    accounts,
     tick: (seconds: number) => {
       time += seconds * 1000;
     },
@@ -332,20 +342,20 @@ test('removing tournament rights affects every device without expiring their JWT
   const accounts = { exists: async () => true };
   const staffRuntime = { newId: secureSessionRuntime.newId, now: () => new Date().toISOString() };
   const member = await new AppointFirstAdministrator(staffStore, accounts, staffRuntime).execute({
-    tournamentId: 't1',
+    tournamentId: T1,
     userId: 'alice',
     actorId: 'owner',
   });
   const staff = new StaffService(staffStore, accounts, staffRuntime);
-  await staff.add({ actorId: 'alice', tournamentId: 't1', userId: 'bob', roles: ['administrator'] });
+  await staff.add({ actorId: 'alice', tournamentId: T1, userId: 'bob', roles: ['administrator'] });
   const phone = await service.login(input);
   const desktop = await service.login(input);
   const route = createStaffRoutes(staff);
   const protectedRoute = withSessionAuthentication(service, route);
   const request = async (access: string) =>
-    protectedRoute({ method: 'GET', url: '/tournaments/t1/staff', accessToken: access });
+    protectedRoute({ method: 'GET', url: `/tournaments/${T1}/staff`, accessToken: access });
   assert.equal((await request(phone.accessToken)).status, 200);
-  await staff.exclude({ actorId: 'bob', tournamentId: 't1', memberId: member.id, expectedVersion: 1 });
+  await staff.exclude({ actorId: 'bob', tournamentId: T1, memberId: member.id, expectedVersion: 1 });
   assert.equal((await request(phone.accessToken)).status, 403);
   assert.equal((await request(desktop.accessToken)).status, 403);
   assert.equal((await service.list(phone.accessToken)).length, 2);
@@ -353,6 +363,47 @@ test('removing tournament rights affects every device without expiring their JWT
   assert.equal((await request('malformed')).status, 401);
   await service.revoke(desktop.accessToken, phone.sessionId);
   assert.equal((await request(phone.accessToken)).status, 401);
+});
+
+test('authentication wrapper accepts the local service and the remote identity adapter through one narrow contract', async (t) => {
+  const { service } = await fixture(t);
+  const grant = await service.login(input);
+  const remote = new RemoteSessionAuthenticator(async (operation, body) => {
+    assert.equal(operation, 'authenticate');
+    return { ...(await service.authenticate(body.accessToken)), roles: ['administrator'] };
+  });
+  const authenticators: SessionAuthenticator[] = [service, remote];
+  for (const authenticator of authenticators) {
+    const route = withSessionAuthentication(authenticator, async (request) => ({
+      status: 200,
+      body: request.principal,
+    }));
+    const ask = (accessToken: string) => route({ method: 'GET', url: `/tournaments/${T1}/teams`, accessToken });
+    assert.deepEqual((await ask(grant.accessToken)).body, { userId: 'alice', sessionId: grant.sessionId });
+    assert.equal((await ask('malformed')).status, 401);
+    assert.deepEqual(await ask(''), { status: 200, body: null });
+  }
+  for (const response of [
+    null,
+    'text',
+    {},
+    { userId: 'alice' },
+    { userId: '', sessionId: grant.sessionId },
+    { userId: 'alice', sessionId: 1 },
+    { userId: 'alice', sessionId: '' },
+  ])
+    await assert.rejects(
+      new RemoteSessionAuthenticator(async () => response).authenticate(grant.accessToken),
+      (error: unknown) => error instanceof IdentityUnavailableError && error.code === 'SERVICE_UNAVAILABLE',
+    );
+  const offline = new RemoteSessionAuthenticator(async () => {
+    throw new IdentityUnavailableError('timeout');
+  });
+  const handler = async () => ({ status: 200, body: null });
+  assert.deepEqual(
+    await withSessionAuthentication(offline, handler)({ method: 'GET', url: '/', accessToken: grant.accessToken }),
+    { status: 503, body: { code: 'SERVICE_UNAVAILABLE' } },
+  );
 });
 
 const request: SessionHttpRequest = {
@@ -586,7 +637,7 @@ test('SQL-bound account checks work with one connection and pool acquisition has
 });
 
 test('refresh racing ended-session deletion returns a denial rather than a missing-row failure', async (t) => {
-  const { database, open, service, clock } = await fixture(t);
+  const { database, open, service, clock, accounts, credentials, tokens } = await fixture(t);
   const grant = await service.login(input);
   const label = 'cleanup-' + randomUUID();
   await service.revoke(grant.accessToken, grant.sessionId);
@@ -606,9 +657,12 @@ test('refresh racing ended-session deletion returns a denial rather than a missi
     await sql.query('DELETE FROM auth_sessions WHERE id=$1', [grant.sessionId]);
   });
   await ready;
-  const lookup = new PostgresSessionStore(other, () => ({ isEnabled: async () => true })).run(({ sessions }) =>
-    sessions.findRefresh(clock.digest(grant.refreshToken)),
-  );
+  const lookup = new SessionService(new PostgresSessionStore(other, accounts), credentials, tokens, clock)
+    .refresh(grant.refreshToken)
+    .then(
+      () => null,
+      (error: unknown) => error,
+    );
   try {
     let waiting = false;
     for (let i = 0; i < 100; i++) {
@@ -629,5 +683,198 @@ test('refresh racing ended-session deletion returns a denial rather than a missi
     release();
     await cleanup;
   }
-  assert.equal(await lookup, null);
+  assert.ok(denied(await lookup));
+});
+
+function pausedAfterTouch(store: SessionTransaction) {
+  let touched!: () => void, release!: () => void;
+  const inside = new Promise<void>((resolve) => {
+    touched = resolve;
+  });
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const transaction: SessionTransaction = {
+    run: (operation) =>
+      store.run((context) =>
+        operation({
+          ...context,
+          sessions: Object.assign(Object.create(context.sessions), {
+            touch: async (...args: Parameters<typeof context.sessions.touch>) => {
+              await context.sessions.touch(...args);
+              touched();
+              await gate;
+            },
+          }),
+        }),
+      ),
+  };
+  return { transaction, inside, release };
+}
+
+async function lockState(
+  database: import('../src/infrastructure/postgres.js').PostgresDatabase,
+  label: string,
+  operation: Promise<unknown>,
+) {
+  let settled = false;
+  operation.then(
+    () => {
+      settled = true;
+    },
+    () => {
+      settled = true;
+    },
+  );
+  for (let i = 0; i < 100; i++) {
+    if (settled) return 'settled';
+    const { rows } = await database.transaction((sql) =>
+      sql.query<{ wait_event: string }>(
+        "SELECT wait_event FROM pg_stat_activity WHERE application_name=$1 AND wait_event_type='Lock'",
+        [label],
+      ),
+    );
+    if (rows[0]) return rows[0].wait_event;
+    await delay(10);
+  }
+  return 'pending';
+}
+
+async function extensionDelayedPastIdleDeadline(
+  t: TestContext,
+  extend: (service: SessionService, grant: SessionGrant) => Promise<unknown>,
+) {
+  const policy = { accessSeconds: 10, idleSeconds: 10, absoluteSeconds: 100 };
+  const { database, open, store, accounts, credentials, tokens, clock, tick } = await fixture(t, policy);
+  const limits = { ...DEFAULT_SESSION_LIMITS, maxActive: 1 };
+  const grant = await new SessionService(store, credentials, tokens, clock, policy, limits).login(input);
+  tick(9);
+  const paused = pausedAfterTouch(store);
+  const extension = extend(new SessionService(paused.transaction, credentials, tokens, clock, policy, limits), grant);
+  let state = 'not started';
+  let outcome: Promise<string> | undefined;
+  try {
+    await Promise.race([paused.inside, extension]);
+    tick(2);
+    const label = 'login-' + randomUUID();
+    outcome = new SessionService(
+      new PostgresSessionStore(open({ application_name: label }), accounts),
+      credentials,
+      tokens,
+      clock,
+      policy,
+      limits,
+    )
+      .login(input)
+      .then(
+        () => 'created',
+        (error: SessionError) => error.code,
+      );
+    state = await lockState(database, label, outcome);
+  } finally {
+    paused.release();
+  }
+  await extension;
+  assert.equal(await outcome, 'SESSION_LIMIT', 'a new login must count the session extended before its deadline');
+  assert.equal(state, 'advisory', 'the new login must wait for the account lock of the extension');
+  assert.equal(await store.run(({ sessions }) => sessions.countActive('alice', clock.now().toISOString())), 1);
+}
+
+test('refresh delayed past the idle deadline cannot let a new login exceed the active session limit', async (t) => {
+  await extensionDelayedPastIdleDeadline(t, (service, grant) => service.refresh(grant.refreshToken));
+});
+
+test('request authentication delayed past the idle deadline cannot let a new login exceed the active session limit', async (t) => {
+  await extensionDelayedPastIdleDeadline(t, (service, grant) => service.authenticate(grant.accessToken));
+});
+
+test('login waits for a session listing that is already extending the session', async (t) => {
+  await extensionDelayedPastIdleDeadline(t, (service, grant) => service.list(grant.accessToken));
+});
+
+test('sessions of one account are checked, listed and refreshed in parallel without waiting for each other', async (t) => {
+  const { database, open, store, accounts, service, credentials, tokens, clock } = await fixture(t);
+  const phone = await service.login(input);
+  const desktop = await service.login(input);
+  const paused = pausedAfterTouch(store);
+  const holding = new SessionService(paused.transaction, credentials, tokens, clock).authenticate(phone.accessToken);
+  const label = 'parallel-' + randomUUID();
+  const other = new SessionService(
+    new PostgresSessionStore(open({ application_name: label }), accounts),
+    credentials,
+    tokens,
+    clock,
+  );
+  try {
+    await Promise.race([paused.inside, holding]);
+    const check = other.authenticate(desktop.accessToken);
+    assert.equal(await lockState(database, label, check), 'settled');
+    assert.equal((await check).sessionId, desktop.sessionId);
+    const listing = other.list(desktop.accessToken);
+    assert.equal(await lockState(database, label, listing), 'settled');
+    assert.equal((await listing).length, 2);
+    const refresh = other.refresh(desktop.refreshToken);
+    assert.equal(await lockState(database, label, refresh), 'settled');
+    assert.equal((await refresh).sessionId, desktop.sessionId);
+  } finally {
+    paused.release();
+  }
+  assert.equal((await holding).sessionId, phone.sessionId);
+});
+
+test('two devices revoking each other queue on the exclusive account lock instead of deadlocking', async (t) => {
+  const { database, open, store, accounts, service, credentials, tokens, clock } = await fixture(t);
+  const phone = await service.login(input);
+  const desktop = await service.login(input);
+  const paused = pausedAfterTouch(store);
+  const first = new SessionService(paused.transaction, credentials, tokens, clock).revoke(
+    phone.accessToken,
+    desktop.sessionId,
+  );
+  const label = 'revoke-' + randomUUID();
+  let state = 'not started';
+  let second: Promise<string> | undefined;
+  try {
+    await Promise.race([paused.inside, first]);
+    second = new SessionService(
+      new PostgresSessionStore(open({ application_name: label }), accounts),
+      credentials,
+      tokens,
+      clock,
+    )
+      .revoke(desktop.accessToken, phone.sessionId)
+      .then(
+        () => 'revoked',
+        (error: SessionError) => error.code,
+      );
+    state = await lockState(database, label, second);
+  } finally {
+    paused.release();
+  }
+  const results = [await first.catch((error: { code?: string }) => error.code), await second, state];
+  assert.deepEqual(results, [false, 'UNAUTHENTICATED', 'advisory']);
+  assert.equal((await service.authenticate(phone.accessToken)).sessionId, phone.sessionId);
+});
+
+test('refresh whose token row disappears after the owner lookup is denied', async (t) => {
+  const { database, store, service, credentials, tokens, clock } = await fixture(t);
+  const grant = await service.login(input);
+  const vanishing: SessionTransaction = {
+    run: (operation) =>
+      store.run((context) =>
+        operation({
+          ...context,
+          sessions: Object.assign(Object.create(context.sessions), {
+            refreshOwner: async (digest: string) => {
+              const owner = await context.sessions.refreshOwner(digest);
+              await database.transaction((sql) =>
+                sql.query('DELETE FROM auth_refresh_tokens WHERE digest=$1', [digest]),
+              );
+              return owner;
+            },
+          }),
+        }),
+      ),
+  };
+  await assert.rejects(new SessionService(vanishing, credentials, tokens, clock).refresh(grant.refreshToken), denied);
 });
