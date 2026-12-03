@@ -579,7 +579,7 @@ test('photo delivery reaches the tournament over HTTP, moves to the next replica
   assert.equal((repeated.body as { state: string }).state, 'pending');
   mode = 'ok';
   await retryNow();
-  const client = new HttpTournamentSheets([busy.url, `${tournamentServer.url}/`], serviceKey);
+  const client = new HttpTournamentSheets([down.url, busy.url, `${tournamentServer.url}/`], serviceKey);
   assert.deepEqual(await deliver(client), { accepted: 1, rejected: 1, failed: 0, errors: [] });
   assert.equal(busyHits, 2);
   const states = await query<{ sheet_id: string; state: string }>('SELECT sheet_id, state FROM intake_photos');
