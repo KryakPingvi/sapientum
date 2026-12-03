@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { TestContext } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import pg from 'pg';
 import { PostgresDatabase } from '../src/infrastructure/postgres.js';
 
@@ -31,4 +32,28 @@ export async function testSchema(t: TestContext, ...migrations: string[]) {
   const database = open();
   for (const migration of migrations) await database.migrate(migration);
   return { database, open };
+}
+
+export function gate() {
+  let open!: () => void;
+  const opened = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return { opened, open };
+}
+
+export async function waitsForLock(database: PostgresDatabase, applicationName: string): Promise<boolean> {
+  for (let attempt = 0; attempt < 300; attempt++) {
+    const waiting = await database.transaction(async (sql) => {
+      const { rows } = await sql.query<{ waiting: boolean }>(
+        `SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+         WHERE application_name = $1 AND wait_event_type = 'Lock') AS waiting`,
+        [applicationName],
+      );
+      return rows[0]!.waiting;
+    });
+    if (waiting) return true;
+    await delay(10);
+  }
+  return false;
 }

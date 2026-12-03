@@ -15,6 +15,10 @@
     "./staff": {
       "types": "./dist/staff.d.ts",
       "import": "./dist/staff.js"
+    },
+    "./tournaments": {
+      "types": "./dist/tournaments.d.ts",
+      "import": "./dist/tournaments.js"
     }
   },
   "scripts": {
