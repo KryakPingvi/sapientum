@@ -1,0 +1,49 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import pg from 'pg';
+import { PostgresDatabase } from '../../apps/api/dist/src/infrastructure/postgres.js';
+import { createTournamentService } from './tournament-service.mjs';
+
+const url = process.env.DATABASE_URL ?? 'postgres://postgres:postgres@localhost:5432/sapientum_test';
+
+async function admin(sql) {
+  const client = new pg.Client({ connectionString: url });
+  await client.connect();
+  try {
+    await client.query(sql);
+  } finally {
+    await client.end();
+  }
+}
+
+test('two tournament replicas starting together on an empty database both come up with one open demo tournament', async (t) => {
+  const schema = `stand_${randomUUID().replaceAll('-', '')}`;
+  await admin(`CREATE SCHEMA ${schema}`);
+  const replicas = [1, 2].map(
+    () => new PostgresDatabase({ connectionString: url, options: `-c search_path=${schema}` }),
+  );
+  t.after(async () => {
+    await Promise.all(replicas.map((database) => database.close()));
+    await admin(`DROP SCHEMA ${schema} CASCADE`);
+  });
+  const identity = {
+    accounts: { exists: async (id) => ['organizer', 'jury'].includes(id) },
+    authenticator: { authenticate: async () => ({ userId: 'organizer' }) },
+  };
+  const started = await Promise.allSettled(replicas.map((database) => createTournamentService(database, identity)));
+  assert.deepEqual(
+    started.map((result) => (result.status === 'rejected' ? String(result.reason) : 'started')),
+    ['started', 'started'],
+  );
+  const { rows } = await replicas[0].transaction((sql) =>
+    sql.query(
+      `SELECT (SELECT status FROM tournaments WHERE id = 'demo') AS status,
+        (SELECT count(*)::int FROM tournament_transitions WHERE tournament_id = 'demo') AS transitions,
+        (SELECT count(*)::int FROM staff_members WHERE tournament_id = 'demo') AS members`,
+    ),
+  );
+  assert.deepEqual(rows[0], { status: 'registration-opened', transitions: 1, members: 2 });
+  const again = await createTournamentService(replicas[1], identity);
+  assert.equal(typeof again.find, 'function');
+});

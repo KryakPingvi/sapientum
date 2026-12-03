@@ -16,14 +16,22 @@ import {
   readPostgresTournamentStatus,
 } from '../../apps/api/dist/src/modules/tournaments/index.js';
 
+const raceLostOn = (code) => (error) => {
+  if (error?.code !== code) throw error;
+};
+
 function tournamentsModule(database, runtime) {
   const tournaments = new TournamentService(new PostgresTournamentStore(database), runtime);
   return {
     migrations: ['005-tournaments.sql'],
     setup: async () => {
-      if (await database.transaction((sql) => readPostgresTournamentStatus(sql, 'demo'))) return;
-      await tournaments.createDraft({ id: 'demo', name: 'Демотурнир' });
-      await tournaments.changeStatus({ actorId: 'organizer', tournamentId: 'demo', status: 'registration-opened' });
+      const status = () => database.transaction((sql) => readPostgresTournamentStatus(sql, 'demo'));
+      if (!(await status()))
+        await tournaments.createDraft({ id: 'demo', name: 'Демотурнир' }).catch(raceLostOn('ALREADY_EXISTS'));
+      if ((await status()) !== 'draft') return;
+      await tournaments
+        .changeStatus({ actorId: 'organizer', tournamentId: 'demo', status: 'registration-opened' })
+        .catch(raceLostOn('INVALID_TRANSITION'));
     },
     routes: [[/^\/tournaments\/[^/]+(?:\/status)?$/, createTournamentRoutes(tournaments)]],
   };
@@ -36,11 +44,10 @@ function staffModule(database, accounts, runtime) {
     migrations: ['001-staff.sql'],
     setup: async () => {
       if (!(await store.run(async ({ members }) => (await members.countMembers('demo')) === 0))) return;
-      await new AppointFirstAdministrator(store, accounts, runtime).execute({
-        tournamentId: 'demo',
-        userId: 'organizer',
-        actorId: 'demo-owner',
-      });
+      const appointed = await new AppointFirstAdministrator(store, accounts, runtime)
+        .execute({ tournamentId: 'demo', userId: 'organizer', actorId: 'demo-owner' })
+        .catch(raceLostOn('ALREADY_INITIALIZED'));
+      if (!appointed) return;
       await staff.add({ tournamentId: 'demo', actorId: 'organizer', userId: 'jury', roles: ['jury'] });
     },
     routes: [[/^\/tournaments\/[^/]+\/staff(?:\/|$)/, createStaffRoutes(staff)]],
