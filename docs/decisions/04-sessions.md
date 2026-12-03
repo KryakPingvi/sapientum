@@ -46,7 +46,7 @@
 
 ## 4. Ротация и обнаружение повторов refresh
 
-**Решение.** Refresh — случайные 32 байта; в БД хранится SHA-256. У сессии история хэшей использованных и действующего refresh. Обновление берёт блокировку родительской сессии, затем перечитывает состояние токена и заменяет его. Повтор использованного токена отзывает всю сессию; транзакция коммитится до возврата 401.
+**Решение.** Refresh — случайные 32 байта; в БД хранится SHA-256. У сессии история хэшей использованных и действующего refresh. Обновление берёт разделяемую блокировку аккаунта и блокировку родительской сессии (раздел 8), затем перечитывает состояние токена и заменяет его. Повтор использованного токена отзывает всю сессию; транзакция коммитится до возврата 401.
 
 **Обоснование.** История позволяет заметить повтор, а сохранение только хэша уменьшает последствия утечки БД. Прочитать состояние до ожидания блокировки недостаточно: конкурентный запрос может уже использовать токен.
 
@@ -84,46 +84,72 @@
 
 Локальный HTTP-хост читает исходные байты до 16 KiB и декодирует UTF-8 один раз. Пароль проверяется асинхронным scrypt вне SQL-транзакции. Окна PostgreSQL ограничивают частоту login между репликами, отдельный лимит параллелизма не создаёт очередь CPU-работы. Критические воспроизведения и границы перечислены в [review-11.md](../review-11.md), измерения row-lock/touch — в [performance.md](../performance.md).
 
-## 8. Единый порядок блокировок: аккаунт, затем сессия
+## 8. Порядок блокировок: аккаунт, затем сессия
 
 **Контекст.** Второе ревью #11 нашло гонку на границе бездействия. Вход проверял `maxActive` под блокировкой аккаунта. Refresh и проверка запроса продлевали `idle_expires_at` только под блокировкой строки сессии. Refresh, начатый до дедлайна и задержанный до коммита, сохранял продление уже после того, как новый вход посчитал сессию истёкшей. У аккаунта оказывалось `maxActive + 1` активных сессий.
 
-**Решение.** Каждая операция, которая создаёт или продлевает сессию, берёт блокировки в одном порядке: advisory-блокировка аккаунта, затем строка сессии `FOR UPDATE`. Вход берёт только блокировку аккаунта, потому что строки ещё нет. Refresh сначала без блокировки находит владельца токена, затем блокирует аккаунт и сессию и только после этого читает состояние токена. Проверка запроса (`authorizeAndTouchSession`), список сессий и отзыв идут через тот же метод `lockAccountThenSession`. Время для проверки сроков берётся после получения блокировок.
+**Решение.** Все операции с сессией берут блокировки в одном порядке: advisory-блокировка аккаунта, затем строка сессии `FOR UPDATE`. Режим блокировки аккаунта зависит от операции, как у проверок прав оргкомитета ([staff.md](../staff.md), раздел «Проверки»):
 
-**Обоснование.** Под блокировкой аккаунта множество активных сессий меняется только операциями, которые её держат. Время может лишь уменьшить его. Поэтому вход видит каждое продление, начатое раньше, а продление после входа уже видит новое время и отказывает истёкшей сессии. Один порядок для всех операций исключает взаимную блокировку: никто не ждёт аккаунт, держа строку сессии.
+| Операция                          | Аккаунт     | Сессия                                 |
+| --------------------------------- | ----------- | -------------------------------------- |
+| Проверка запроса, список, refresh | разделяемая | своя строка                            |
+| Вход                              | исключающая | строки ещё нет                         |
+| Отзыв одной или всех сессий       | исключающая | своя строка, затем целевая             |
+| Очистка завершённых сессий        | не берёт    | `FOR UPDATE SKIP LOCKED`, без ожидания |
 
-**Альтернативы.** Блокировать при входе строки всех сессий аккаунта: тоже дождался бы продлений, но порядок у входа и у продления оказался бы разным, и его пришлось бы помнить в двух местах. Не продлевать сессию при проверке запроса: меняет модель бездействия, которую ревью не просило менять.
+Порядок задаёт один метод `lockAccountThenSession`. Refresh сначала без блокировки находит владельца токена (`refreshOwner`), затем блокирует аккаунт и сессию и только после этого читает состояние токена (`refreshToken`). Если за это время токен или сессия исчезли, хранилище возвращает `null`, и refresh отказывает с 401. Время для проверки сроков берётся после получения блокировок.
 
-**Последствия.** Запросы разных устройств одного аккаунта теперь выполняются по очереди, раньше по очереди шли только запросы одной сессии. Транзакция короткая: проверка, `touch`, коммит. Нагрузочная проверка считает и ожидания advisory-блокировки (см. [performance.md](../performance.md)). Очистка завершённых сессий блокирует строки с `SKIP LOCKED` без блокировки аккаунта: она никого не ждёт и не меняет число активных сессий.
+**Обоснование.** Продления совместимы друг с другом и проходят параллельно: у каждого своя строка сессии. Вход ждёт, пока завершатся все уже начатые продления, и считает лимит по их результату. Продление, начатое после входа, ждёт его коммита и видит новое время, так что истёкшую сессию оно уже не продлит. Отзыв исключающий, потому что блокирует две строки: при разделяемой блокировке два устройства, закрывающие друг друга, взяли бы свои строки и ждали чужие. Порядок «аккаунт, затем сессия» одинаков у всех, поэтому никто не ждёт аккаунт, держа строку сессии.
 
-**Реализация.** `apps/api/src/modules/auth/application/session-service.ts` (`lockAccountThenSession`, `refresh`, `authorizeAndTouchSession`), `apps/api/src/modules/auth/infrastructure/postgres-session-store.ts` (`refreshOwner`, `refreshToken`).
+**Альтернативы.** Исключающая блокировка аккаунта на каждый запрос: проще, но все запросы аккаунта шли бы строго по одному, а JWT уже закрытой сессии в свои 15 минут тормозил бы владельца. Блокировать при входе строки всех сессий аккаунта: тоже дождался бы продлений, но порядок у входа и у продления оказался бы разным. Не продлевать сессию при проверке запроса: меняет модель бездействия, которую ревью не просило менять.
 
-**Проверка.** `refresh delayed past the idle deadline cannot let a new login exceed the active session limit`, `request authentication delayed past the idle deadline cannot let a new login exceed the active session limit`. Оба теста останавливают продление после записи до коммита, сдвигают часы за прежний дедлайн и проверяют через `pg_stat_activity`, что новый вход ждёт блокировку и получает `SESSION_LIMIT`. До изменения оба падали: вход возвращал новую сессию. Порядок при встречных операциях закрепляют `two own devices revoking each other serialize without deadlocking`, `concurrent refresh and logout cannot resurrect a closed session`, `refresh racing ended-session deletion returns a denial rather than a missing-row failure`.
+**Последствия.** Запросы одной сессии по-прежнему идут по очереди на её строке. Запросы разных сессий одного аккаунта идут параллельно и ждут только вход и отзыв этого аккаунта. Нагрузочная проверка считает и ожидания advisory-блокировки (см. [performance.md](../performance.md)).
+
+**Реализация.** `apps/api/src/modules/auth/application/session-service.ts` (`lockAccountThenSession`, `refresh`, `authorizeAndTouchSession`), `apps/api/src/modules/auth/infrastructure/postgres-session-store.ts` (`lockUser`, `lockUserShared`, `refreshOwner`, `refreshToken`).
+
+**Проверка.**
+
+- Гонка из ревью: `refresh delayed past the idle deadline cannot let a new login exceed the active session limit`, `request authentication delayed past the idle deadline cannot let a new login exceed the active session limit`, `login waits for a session listing that is already extending the session`. Тесты останавливают продление после записи до коммита, сдвигают часы за прежний дедлайн и проверяют через `pg_stat_activity`, что новый вход ждёт именно advisory-блокировку и получает `SESSION_LIMIT`. Без блокировки аккаунта у продлений все три падают: вход возвращает новую сессию.
+- Параллельные проверки: `sessions of one account are checked, listed and refreshed in parallel without waiting for each other`. Пока одна сессия держит проверку, другая сессия того же аккаунта проходит проверку, список и refresh без ожидания. С исключающей блокировкой на проверке тест падает: вторая сессия ждёт advisory-блокировку.
+- Встречный отзыв: `two devices revoking each other queue on the exclusive account lock instead of deadlocking`. С разделяемой блокировкой на отзыве тест падает с ошибкой PostgreSQL `40P01` (взаимная блокировка).
+- Встречные операции и исчезновение данных: `two own devices revoking each other serialize without deadlocking`, `concurrent refresh and logout cannot resurrect a closed session`, `refresh racing ended-session deletion returns a denial rather than a missing-row failure`, `refresh whose token row disappears after the owner lookup is denied`.
 
 ## 9. Обёртка аутентификации зависит от одной операции
 
 **Контекст.** `withSessionAuthentication` принимала весь `SessionService`, хотя вызывала только `authenticate`. Реплика турнира подставляла вместо сервиса сетевой объект из JavaScript, и компилятор эту замену не проверял.
 
-**Решение.** Обёртка зависит от интерфейса `SessionAuthenticator` с одним методом `authenticate(accessToken)`. Его реализуют `SessionService` в процессе идентификации и `RemoteSessionAuthenticator` в процессе турнира. Сетевой адаптер написан на TypeScript: он получает функцию вызова внутреннего API, берёт из ответа только `userId` и `sessionId` и отвечает `SERVICE_UNAVAILABLE` на ответ без них. Закрытая сессия приходит как `UNAUTHENTICATED` и даёт 401. Имя `authorizeAndTouchSession` прямо говорит, что проверка сессии продлевает активность и пишет в БД; проверка и запись остаются одной транзакцией.
+**Решение.** Обёртка зависит от интерфейса `SessionAuthenticator` с одним методом `authenticate(accessToken)`. Его реализуют `SessionService` в процессе идентификации и `RemoteSessionAuthenticator` в процессе турнира. Сетевой адаптер написан на TypeScript: он получает функцию вызова внутреннего API и берёт из ответа только `userId` и `sessionId`.
+
+Контракт ошибок `authenticate`:
+
+| Ошибка                                             | Когда                                                                                   | Ответ обёртки        |
+| -------------------------------------------------- | --------------------------------------------------------------------------------------- | -------------------- |
+| `SessionError` с кодом `UNAUTHENTICATED`           | неверный или просроченный JWT, закрытая сессия, недоступный аккаунт                     | 401                  |
+| `IdentityUnavailableError` (`SERVICE_UNAVAILABLE`) | сервис идентификации не ответил, ответил ошибкой или ответом без `userId` и `sessionId` | 503                  |
+| любая другая                                       | дефект или отказ хранилища                                                              | пробрасывается хосту |
+
+`IdentityUnavailableError` объявлена рядом с интерфейсом, а не в доменной `SessionError`: `SessionService` её не бросает. Реализации различаются при отказе БД: локальная пробрасывает ошибку пула или таймаута как есть, и хост отвечает 500; сетевая получает от процесса идентификации этот 500 и превращает его в 503. Для браузера итог одинаковый: защищённое действие на реплике турнира получает 503. Перевод ошибок пула в 503 внутри `SessionService` потребовал бы различать коды ошибок PostgreSQL, этого кода сейчас нет.
+
+`authenticate` и `list` пишут в БД: проверка продлевает бездействие сессии (`touch`). Имена публичных операций сохранены, потому что `authenticate` задаёт `SessionAuthenticator`, а побочный эффект виден во внутреннем `authorizeAndTouchSession` и записан здесь. Проверка и запись идут одной транзакцией.
 
 **Обоснование.** Интерфейс задаёт потребитель: обёртке нужна только проверка входа. Обе реализации проверяет `tsc`, а лишние поля сетевого ответа, например роли, не попадают в principal.
 
-**Последствия.** Транспорт (адрес, ключ сервиса, таймаут) остаётся в стенде, адаптер от него не зависит. Новый способ проверки входа подключается без изменений обёртки и предметных маршрутов.
+**Последствия.** Транспорт (адрес, ключ сервиса, таймаут) остаётся в стенде, адаптер от него не зависит. Клиент стенда проверяет и ответы `account` и `route`: ответ без нужных полей даёт 503, а не 500. Новый способ проверки входа подключается без изменений обёртки и предметных маршрутов.
 
 **Реализация.** `apps/api/src/modules/auth/http/with-session-authentication.ts`, `apps/api/src/modules/auth/infrastructure/remote-session-authenticator.ts`, `scripts/stand/identity-client.mjs`.
 
-**Проверка.** `authentication wrapper accepts the local service and the remote identity adapter through one narrow contract`.
+**Проверка.** `authentication wrapper accepts the local service and the remote identity adapter through one narrow contract` (обе реализации, 401, 503 при недоступной идентификации, отказ на неполный ответ). Проброс отказа хранилища у локальной реализации: `session HTTP rejects invalid routes, methods, input and CSRF, and preserves server failures`.
 
 ## 10. Стенд: сборка сервисов отдельно от протоколов
 
 **Контекст.** `scripts/dev-service.mjs` совмещал конфигурацию, миграции, демоданные, сборку двух сервисов, внутренний HTTP-клиент, два HTTP-протокола и завершение процесса. Протокол идентификации и маршруты турнира меняются независимо, а следующий PR добавит приём фото бланков.
 
-**Решение.** Точка входа `scripts/dev-service.mjs` хранит только настройки и запуск: таблицу сервисов с портом, БД и функцией старта. Сборку выполняют `createIdentityService` и `createTournamentService`, сетевые вызовы идентификации делает `createIdentityClient`, протоколы обслуживают `createIdentityHandler` и `createTournamentHandler`. В `createTournamentService` модули турнира перечислены в одном списке: у каждого миграции, подготовка демоданных и маршруты. Маршруты модулей оборачиваются `withSessionAuthentication` там же, неизвестный путь даёт 404.
+**Решение.** Точка входа `scripts/dev-service.mjs` хранит только настройки и запуск: таблицу сервисов с допустимыми портами, БД и функцией старта. Сборку выполняют `createIdentityService` и `createTournamentService`, сетевые вызовы идентификации делает `createIdentityClient`, протоколы обслуживают `createIdentityHandler` и `createTournamentHandler`. В `createTournamentService` модули турнира перечислены в одном списке: у каждого миграции, подготовка демоданных и маршруты. Маршруты модулей оборачиваются `withSessionAuthentication` там же, неизвестный путь даёт 404.
 
-**Обоснование.** Изменение протокола идентификации больше не задевает маршруты турнира, а новый модуль турнира добавляется одной записью в список. Третий сервис добавляется одной записью в таблицу точки входа и своей парой файлов сборки и обработчика.
+**Обоснование.** Изменение протокола идентификации больше не задевает маршруты турнира, а новый модуль турнира добавляется одной записью в список. Порты и адрес БД берутся из записи сервиса. Третий сервис добавляется записью в эту таблицу, своей парой файлов сборки и обработчика, контейнером БД в `infra/compose.dev.yaml` и запуском в `scripts/dev-server.mjs`.
 
 **Последствия.** Межпроцессная проверка разбита на именованные сценарии-функции. Общий запуск процессов остался, при падении в выводе стоит `not ok - <имя сценария>`. Сохранены все прежние проверки, включая ошибочные исходы: 403 без ключа сервиса, 401 и 429 при входе, 503 при остановке идентификации, 401 после logout на другой реплике.
 
 **Реализация.** `scripts/dev-service.mjs`, `scripts/stand/*.mjs`, `scripts/process-check.mjs`.
 
-**Проверка.** Сценарии `npm run dev:process-check`: `stand starts identity and two tournament replicas`, `identity rejects calls without the service key`, `organizer signs in through a replica`, `one-connection pools do not deadlock on the account directory`, `UTF-8 body sent byte by byte is stored exactly`, `login attempts are limited per account and in parallel`, `role revocation waits for an admitted confirmation`, `identity failure gives 503, restart keeps sessions`, `logout on one replica closes the session on the other`, `tournament database holds no identity tables`, `load through one and two replicas`.
+**Проверка.** Сценарии `npm run dev:process-check`: `stand starts identity and two tournament replicas`, `identity rejects calls without the service key`, `organizer signs in through a replica`, `one-connection pools do not deadlock on the account directory`, `UTF-8 body sent byte by byte is stored exactly`, `login attempts are limited per account and in parallel`, `role revocation waits for an admitted confirmation`, `identity failure gives 503, restart keeps sessions`, `logout on one replica closes the session on the other`, `tournament database holds no identity tables`, `load through one and two replicas, then three sessions of one account`.
