@@ -81,6 +81,7 @@ export class TeamService {
     status: string;
     limit: string | null;
     after: string | null;
+    viewerId: string | null;
   }): Promise<PublicTeamPage> {
     const limit = pageLimit(input.limit);
     if (input.after !== null) requireTeamId(input.after);
@@ -115,7 +116,7 @@ export class TeamService {
 
   /** Internal snapshots, bounded to 100 by default. Never expose directly through public HTTP. */
   list(
-    input: { tournamentId: string; status: string },
+    input: { tournamentId: string; status: string; viewerId?: string | null },
     limit = 100,
     after: string | null = null,
   ): Promise<readonly TeamDto[]> {
@@ -125,7 +126,7 @@ export class TeamService {
         throw new TeamError('INVALID_INPUT', 'Unknown team status.');
       }
       requireTeamId(input.tournamentId);
-      if (!(await context.tournaments.exists(input.tournamentId))) {
+      if (!(await context.tournaments.visible(input.tournamentId, input.viewerId ?? null))) {
         throw new TeamError('TOURNAMENT_NOT_FOUND', 'Tournament does not exist.');
       }
       return (await context.teams.list(input.tournamentId, status, limit, after)).map((team) => team.snapshot());

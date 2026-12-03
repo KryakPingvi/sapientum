@@ -17,8 +17,8 @@ export type TournamentStatus = 'draft' | 'registration-opened' | 'registration-c
 export interface ActivityTournamentDirectory {
   /** Holds a shared lock on the tournament row until commit. */
   status(tournamentId: string): Promise<TournamentStatus | null>;
-  /** Existence check for public reads. Takes no lock, so readers never delay a status change. */
-  exists(tournamentId: string): Promise<boolean>;
+  /** Public visibility: false for a missing tournament and for a draft unless the viewer organizes it. Takes no lock. */
+  visible(tournamentId: string, viewerId: string | null): Promise<boolean>;
 }
 
 export interface ActivityContext {

@@ -53,10 +53,16 @@ function fields(body: unknown): Record<string, unknown> {
   return body as Record<string, unknown>;
 }
 
-async function publicRead(service: ActivityService, route: Route): Promise<ActivityHttpResponse> {
+async function publicRead(
+  service: ActivityService,
+  route: Route,
+  viewerId: string | null,
+): Promise<ActivityHttpResponse> {
   const { tournamentId, activityId, query } = route;
-  if (activityId !== undefined) return { status: 200, body: await service.getPublic({ tournamentId, activityId }) };
-  const page = { tournamentId, limit: query.get('limit'), after: query.get('after') };
+  if (activityId !== undefined) {
+    return { status: 200, body: await service.getPublic({ tournamentId, activityId, viewerId }) };
+  }
+  const page = { tournamentId, limit: query.get('limit'), after: query.get('after'), viewerId };
   return { status: 200, body: await service.listPublic(page) };
 }
 
@@ -92,7 +98,8 @@ export function createActivityRoutes(service: ActivityService) {
     try {
       const route = parse(request.url);
       if (!route) return { status: 404, body: { code: 'NOT_FOUND' } };
-      if (request.method === 'GET' && route.section === undefined) return await publicRead(service, route);
+      if (request.method === 'GET' && route.section === undefined)
+        return await publicRead(service, route, request.principal?.userId ?? null);
       if (!request.principal) return { status: 401, body: { code: 'UNAUTHENTICATED' } };
       const response = await staffAction(service, route, request, request.principal.userId);
       return response ?? { status: 405, body: { code: 'METHOD_NOT_ALLOWED' } };

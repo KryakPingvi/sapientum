@@ -14,6 +14,7 @@ import {
   TournamentService,
   createTournamentRoutes,
   readPostgresTournamentStatus,
+  readPostgresTournamentVisible,
 } from '../../apps/api/dist/src/modules/tournaments/index.js';
 import {
   ActivityService,
@@ -78,7 +79,7 @@ function activitiesModule(database, runtime) {
     new PostgresActivityStore(database, (sql) => ({
       tournaments: {
         status: (tournamentId) => readPostgresTournamentStatus(sql, tournamentId),
-        exists: (tournamentId) => new PostgresTournamentRegistration(sql).exists(tournamentId),
+        visible: (tournamentId, viewerId) => readPostgresTournamentVisible(sql, tournamentId, viewerId),
       },
     })),
     runtime,

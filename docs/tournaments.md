@@ -58,7 +58,8 @@ const teams = new TeamService(
 
 ### Что модуль отдаёт другим модулям сервиса турнира
 
-- `PostgresTournamentRegistration(sql)` реализует порт `TournamentDirectory` модуля команд. `registration(id)` возвращает `null` для отсутствующего турнира и `{ open, finished }`: `open` истинно только в `registration-opened`, `finished` только в `finished`. `exists(id)` проверяет существование без блокировки, для списков.
+- `PostgresTournamentRegistration(sql)` реализует порт `TournamentDirectory` модуля команд. `registration(id)` возвращает `null` для отсутствующего турнира и `{ open, finished }`: `open` истинно только в `registration-opened`, `finished` только в `finished`. `visible(id, viewerId)` отвечает, виден ли турнир в публичных ответах, без блокировки строки.
+- `readPostgresTournamentVisible(sql, tournamentId, viewerId)` задаёт единственное правило видимости: отсутствующий турнир не виден никому, черновик виден только организатору этого турнира, остальные статусы видны всем. Его используют страница турнира, список команд и публичные ответы об активностях.
 - `readPostgresTournamentStatus(sql, tournamentId)` возвращает статус или `null`.
 
 `registration` и `readPostgresTournamentStatus` читают строку турнира с `FOR SHARE` на переданном `sql`, поэтому статус не меняется до коммита транзакции вызывающего модуля. Переход берёт ту же строку с `FOR NO KEY UPDATE` и ждёт, пока такие транзакции завершатся. Общий порядок блокировок: [locks.md](locks.md).

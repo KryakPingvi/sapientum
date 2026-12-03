@@ -42,14 +42,11 @@ export class TournamentService {
   }
 
   getPublic(tournamentId: string, viewerId: string | null = null): Promise<PublicTournamentDto> {
-    return this.transactions.run(async ({ tournaments, isOrganizer }) => {
+    return this.transactions.run(async ({ tournaments, visible }) => {
       requireTournamentId(tournamentId);
       if (viewerId !== null) requireTournamentId(viewerId);
-      const tournament = await tournaments.find(tournamentId);
-      const hidden =
-        tournament?.snapshot().status === 'draft' &&
-        (viewerId === null || !(await isOrganizer(tournamentId, viewerId)));
-      if (!tournament || hidden) throw new TournamentError('NOT_FOUND', 'Tournament does not exist.');
+      const tournament = (await visible(tournamentId, viewerId)) ? await tournaments.find(tournamentId) : null;
+      if (!tournament) throw new TournamentError('NOT_FOUND', 'Tournament does not exist.');
       const { id, name, status, version } = tournament.snapshot();
       return { id, name, status, version };
     });

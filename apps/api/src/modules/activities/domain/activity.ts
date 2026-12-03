@@ -16,7 +16,7 @@ const TASK_CODES: Readonly<Record<ActivityType, readonly string[]>> = Object.fre
 });
 
 export function requireActivityId(value: unknown): asserts value is string {
-  if (typeof value !== 'string' || value.trim().length === 0 || value.length > 200) {
+  if (typeof value !== 'string' || value.trim().length === 0 || value.length > 200 || value.includes('\0')) {
     throw new ActivityError('INVALID_INPUT', 'Identifier must be a nonempty string of at most 200 characters.');
   }
 }

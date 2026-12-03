@@ -37,6 +37,7 @@ export class ActivityService {
     tournamentId: string;
     limit: string | null;
     after: string | null;
+    viewerId: string | null;
   }): Promise<PublicActivityPage> {
     const limit = input.limit === null ? 50 : Number(input.limit);
     if ((input.limit !== null && !/^[1-9]\d{0,2}$/.test(input.limit)) || limit > 100) {
@@ -45,19 +46,20 @@ export class ActivityService {
     requireActivityId(input.tournamentId);
     if (input.after !== null) requireActivityId(input.after);
     const rows = await this.transactions.run(async (context) => {
-      if (!(await context.tournaments.exists(input.tournamentId))) {
-        throw new ActivityError('TOURNAMENT_NOT_FOUND', 'Tournament does not exist.');
-      }
+      await this.requireVisible(context, input.tournamentId, input.viewerId);
       return context.activities.list(input.tournamentId, limit + 1, input.after);
     });
     const items = rows.slice(0, limit).map((activity) => activity.publicView());
     return { items, nextCursor: rows.length > limit ? items[items.length - 1]!.id : null };
   }
 
-  getPublic(input: { tournamentId: string; activityId: string }): Promise<PublicActivityDto> {
-    return this.transactions.run(async (context) =>
-      (await this.find(context, input.tournamentId, input.activityId, 'none')).publicView(),
-    );
+  getPublic(input: { tournamentId: string; activityId: string; viewerId: string | null }): Promise<PublicActivityDto> {
+    return this.transactions.run(async (context) => {
+      requireActivityId(input.tournamentId);
+      requireActivityId(input.activityId);
+      await this.requireVisible(context, input.tournamentId, input.viewerId);
+      return (await this.find(context, input.tournamentId, input.activityId, 'none')).publicView();
+    });
   }
 
   getWithTasks(input: ActivityTarget): Promise<ActivityDto> {
@@ -123,6 +125,13 @@ export class ActivityService {
     const activity = await context.activities.find(tournamentId, activityId, lock);
     if (!activity) throw new ActivityError('NOT_FOUND', 'Activity does not exist in this tournament.');
     return activity;
+  }
+
+  private async requireVisible(context: ActivityContext, tournamentId: string, viewerId: string | null) {
+    if (viewerId !== null) requireActivityId(viewerId);
+    if (!(await context.tournaments.visible(tournamentId, viewerId))) {
+      throw new ActivityError('TOURNAMENT_NOT_FOUND', 'Tournament does not exist.');
+    }
   }
 
   private async requireTournament(context: ActivityContext, tournamentId: string): Promise<void> {

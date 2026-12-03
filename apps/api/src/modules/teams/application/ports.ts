@@ -19,8 +19,8 @@ export interface TeamAccountDirectory {
 export interface TournamentDirectory {
   /** null means missing tournament. Holds a shared lock on the tournament state until commit. */
   registration(tournamentId: string): Promise<{ open: boolean; finished: boolean } | null>;
-  /** Existence check for reads. Takes no lock, so readers never delay a status change. */
-  exists(tournamentId: string): Promise<boolean>;
+  /** Public visibility: false for a missing tournament and for a draft unless the viewer organizes it. Takes no lock. */
+  visible(tournamentId: string, viewerId: string | null): Promise<boolean>;
 }
 
 export interface TeamContext {

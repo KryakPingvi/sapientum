@@ -22,6 +22,31 @@ export async function readPostgresTournamentStatus(
   return rows[0]?.status ?? null;
 }
 
+/**
+ * The only rule of public visibility: a guest never sees a draft, an organizer of this tournament does.
+ * Reads the row without a lock, so public reads never delay a status change.
+ */
+export async function readPostgresTournamentVisible(
+  sql: SqlClient,
+  tournamentId: string,
+  viewerId: string | null,
+): Promise<boolean> {
+  const { rows } = await sql.query<{ status: TournamentStatus }>('SELECT status FROM tournaments WHERE id = $1', [
+    tournamentId,
+  ]);
+  const status = rows[0]?.status;
+  if (status === undefined) return false;
+  if (status !== 'draft') return true;
+  if (viewerId === null) return false;
+  return requirePostgresStaffPermission(sql, tournamentId, viewerId, 'tournament.manage').then(
+    () => true,
+    (error: unknown) => {
+      if (error instanceof StaffError && error.code === 'FORBIDDEN') return false;
+      throw error;
+    },
+  );
+}
+
 export class PostgresTournamentRegistration implements TournamentDirectory {
   constructor(private readonly sql: SqlClient) {}
 
@@ -30,8 +55,8 @@ export class PostgresTournamentRegistration implements TournamentDirectory {
     return status === null ? null : { open: status === 'registration-opened', finished: status === 'finished' };
   }
 
-  async exists(tournamentId: string): Promise<boolean> {
-    return (await this.sql.query('SELECT 1 FROM tournaments WHERE id = $1', [tournamentId])).rowCount === 1;
+  visible(tournamentId: string, viewerId: string | null): Promise<boolean> {
+    return readPostgresTournamentVisible(this.sql, tournamentId, viewerId);
   }
 }
 
@@ -122,14 +147,7 @@ export class PostgresTournamentStore implements TournamentTransaction {
         journal: new PostgresTournamentJournal(sql),
         requireOrganizer: (tournamentId, actorId) =>
           requirePostgresStaffPermission(sql, tournamentId, actorId, 'tournament.manage'),
-        isOrganizer: (tournamentId, userId) =>
-          requirePostgresStaffPermission(sql, tournamentId, userId, 'tournament.manage').then(
-            () => true,
-            (error: unknown) => {
-              if (error instanceof StaffError && error.code === 'FORBIDDEN') return false;
-              throw error;
-            },
-          ),
+        visible: (tournamentId, viewerId) => readPostgresTournamentVisible(sql, tournamentId, viewerId),
       }),
     );
   }
