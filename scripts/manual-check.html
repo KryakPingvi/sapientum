@@ -85,7 +85,10 @@
         required
       /><input id="leader" placeholder="ФИО руководителя" required /><button>Подать заявку</button>
     </form>
-    <p class="hint">Попробуй подать под leader. Подтверждение доступно только organizer.</p>
+    <p class="hint">
+      Попробуй подать под leader. Подтверждение, блокировка и снятие блокировки доступны только organizer. Причина
+      блокировки видна только организатору, в публичном списке есть лишь отметка «заблокирована».
+    </p>
   </section>
   <section>
     <h2>3. Команды турнира</h2>
@@ -208,12 +211,35 @@
       const teams = page.items;
       $('teams').replaceChildren();
       for (const team of teams) {
-        const element = row($('teams'), `${team.name} · ${team.organization} · ${team.status}`);
+        const element = row(
+          $('teams'),
+          `${team.name} · ${team.organization} · ${team.status}${team.blocked ? ' · заблокирована' : ''}`,
+        );
+        const path = `/tournaments/demo/teams/${encodeURIComponent(team.id)}`;
         if (team.status === 'pending')
           button(element, 'Подтвердить', async () => {
-            await call(`/tournaments/demo/teams/${team.id}/confirm`, 'POST');
+            await call(path + '/confirm', 'POST');
             await teamList();
           });
+        else if (team.blocked)
+          button(element, 'Снять блокировку', async () => {
+            await call(path + '/unblock', 'POST');
+            await teamList();
+          });
+        else {
+          const reason = document.createElement('select');
+          reason.setAttribute('aria-label', 'Причина блокировки');
+          for (const [value, title] of [
+            ['violation', 'Нарушение'],
+            ['gadget', 'Гаджет вне сумки'],
+          ])
+            reason.append(new Option(title, value));
+          element.append(reason);
+          button(element, 'Заблокировать', async () => {
+            await call(path + '/block', 'POST', { reason: reason.value });
+            await teamList();
+          });
+        }
       }
       if (!teams.length) $('teams').textContent = 'Команд пока нет.';
       if (page.nextCursor) button($('teams'), 'Следующая страница', () => teamList(page.nextCursor));
