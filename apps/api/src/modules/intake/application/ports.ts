@@ -5,6 +5,7 @@ export interface SavedPhoto extends UploadedPhotoDto {
 }
 
 export interface PhotoRepository {
+  findBySheet(sheetId: string): Promise<UploadedPhotoDto | null>;
   save(photo: { id: string; sheetId: string; bytes: Uint8Array; at: Date }): Promise<SavedPhoto>;
   read(photoId: string): Promise<Uint8Array | null>;
 }

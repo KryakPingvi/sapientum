@@ -1,9 +1,19 @@
-import type { PhotoState } from '@sapientum/contracts/sheets';
+import type { PhotoState, UploadedPhotoDto } from '@sapientum/contracts/sheets';
 import type { PostgresDatabase } from '../../../infrastructure/postgres.js';
 import type { DeliveryPolicy, OutboxEntry, PhotoOutbox, PhotoRepository, SavedPhoto } from '../application/ports.js';
 
 export class PostgresIntakeStore implements PhotoRepository, PhotoOutbox {
   constructor(private readonly database: PostgresDatabase) {}
+
+  findBySheet(sheetId: string): Promise<UploadedPhotoDto | null> {
+    return this.database.transaction(async (sql) => {
+      const { rows } = await sql.query<{ id: string; state: PhotoState }>(
+        'SELECT id, state FROM intake_photos WHERE sheet_id = $1',
+        [sheetId],
+      );
+      return rows[0] ? { photoId: rows[0].id, sheetId, state: rows[0].state } : null;
+    });
+  }
 
   save(photo: { id: string; sheetId: string; bytes: Uint8Array; at: Date }): Promise<SavedPhoto> {
     return this.database.transaction(async (sql) => {

@@ -22,7 +22,7 @@
 
 **Реализация.** `intake/application/intake-service.ts`, `intake/infrastructure/postgres-intake-store.ts`, `010-intake.sql`.
 
-**Проверка.** `upload stores one JPEG per ticket together with its outbox row, also from two copies at once`, `two dispatcher copies deliver every outbox row at least once and the tournament takes each once`.
+**Проверка.** `upload stores one JPEG per ticket together with its outbox row, answers a repeat without reading it, also from two copies at once`, `two dispatcher copies deliver every outbox row at least once and the tournament takes each once`.
 
 ## 2. Турнир владеет бланками, приём владеет только фото
 
@@ -84,13 +84,13 @@
 
 **Контекст.** Доска, раздел 06: «Жмём на телефоне, до отправки. Если жать на сервере, файл всё равно проедет по сети целиком».
 
-**Решение.** Сервер не ужимает и не перекодирует фото. Он принимает сырой JPEG до 3 МБ: считает байты при чтении потока и прекращает чтение на первом лишнем байте, проверяет сигнатуру `FF D8 FF`. Билет проверяется до чтения тела. Фото отдаётся с `Content-Type: image/jpeg`, `X-Content-Type-Options: nosniff`, `Cache-Control: private`.
+**Решение.** Сервер не ужимает и не перекодирует фото. Он принимает сырой JPEG до 3 МБ: считает байты при чтении потока и прекращает чтение на первом лишнем байте, проверяет сигнатуру `FF D8 FF`. Билет и наличие фото у этого бланка проверяются до чтения тела: повтор по тому же билету получает уже сохранённое фото, не передавая тело. Фото отдаётся с `Content-Type: image/jpeg`, `X-Content-Type-Options: nosniff`, `Cache-Control: private`.
 
-**Обоснование.** Заголовку `Content-Length` и `Content-Type` клиента верить нельзя. Без годного билета сервер не тратит сеть и память на тело. `nosniff` не даёт браузеру исполнить загруженный файл как другой тип.
+**Обоснование.** Заголовку `Content-Length` и `Content-Type` клиента верить нельзя. Без годного билета сервер не тратит память на тело. HTTP-хост процесса ограничивает число одновременных загрузок (8, ответ 503 `INTAKE_BUSY`), а недочитанный остаток тела выбрасывает не дольше 5 секунд и только потом рвёт соединение, иначе клиент получает сброс вместо ответа. `nosniff` не даёт браузеру исполнить загруженный файл как другой тип.
 
-**Реализация.** `intake/http/intake-routes.ts`, `intake/domain/sheet-photo.ts`.
+**Реализация.** `intake/http/intake-routes.ts`, `intake/domain/sheet-photo.ts`, `scripts/stand/intake-http.mjs`.
 
-**Проверка.** `upload stops reading past 3 MB, accepts exactly 3 MB and checks the JPEG signature`, `upload refuses missing, foreign, expired and mistyped tickets before reading the body`.
+**Проверка.** `upload stops reading past 3 MB, accepts exactly 3 MB and checks the JPEG signature`, `upload refuses missing, foreign, expired and mistyped tickets before reading the body`, тесты `scripts/stand/intake-http.test.mjs`.
 
 ## 7. Представитель видит только состояние своих бланков
 

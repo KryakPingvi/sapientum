@@ -19,6 +19,8 @@ export class IntakeService {
     if (input.ticket === null || (await this.tokens.verifyUpload(input.ticket, now)) !== input.sheetId) {
       throw new IntakeError('INVALID_TICKET', 'Upload ticket is missing or belongs to another sheet.');
     }
+    const existing = await this.photos.findBySheet(input.sheetId);
+    if (existing) return { ...existing, created: false };
     const bytes = await input.body();
     requireJpeg(bytes);
     return this.photos.save({ id: this.runtime.newId(), sheetId: input.sheetId, bytes, at: now });

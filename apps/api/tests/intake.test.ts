@@ -97,14 +97,25 @@ function recordingTournament(outcome: (sheetId: string) => Promise<'accepted' | 
   return { calls, tournament };
 }
 
-test('upload stores one JPEG per ticket together with its outbox row, also from two copies at once', async (t) => {
-  const { upload, query, open, tokens, runtime, ticketFor } = await intakeFixture(t);
+test('upload stores one JPEG per ticket together with its outbox row, answers a repeat without reading it, also from two copies at once', async (t) => {
+  const { upload, query, open, tokens, runtime, ticketFor, routes, store, now } = await intakeFixture(t);
   const first = await upload('sheet-1', jpeg(100, 1));
   assert.equal(first.status, 201);
-  const photo = first.body as { photoId: string; sheetId: string; state: string };
+  const photo = first.body as { photoId: string; sheetId: string; state: 'pending' };
   assert.deepEqual(photo, { photoId: photo.photoId, sheetId: 'sheet-1', state: 'pending' });
-  const again = await upload('sheet-1', jpeg(200, 2));
+  const repeated = trackedBody(jpeg(200, 2));
+  const again = await routes({
+    method: 'PUT',
+    url: '/sheets/sheet-1/photo',
+    authorization: `Bearer ${await ticketFor('sheet-1')}`,
+    body: repeated.body,
+  });
   assert.deepEqual(again, { status: 200, body: photo });
+  assert.equal(repeated.seen.chunks, 0);
+  assert.deepEqual(await store.save({ id: randomUUID(), sheetId: 'sheet-1', bytes: jpeg(), at: now() }), {
+    ...photo,
+    created: false,
+  });
   const stored = await query<{ id: string; bytes: Buffer }>('SELECT id, bytes FROM intake_photos');
   assert.equal(stored.length, 1);
   assert.deepEqual(stored[0]!.bytes, jpeg(100, 1));
@@ -237,6 +248,7 @@ test('intake HTTP adapter rejects unknown routes, methods, bad encoding and reth
   const broken = createIntakeRoutes(
     new IntakeService(
       {
+        findBySheet: async () => null,
         save: async () => {
           throw new Error('database unavailable');
         },

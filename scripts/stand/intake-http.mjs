@@ -1,5 +1,8 @@
 import { sendJson, sendFailure } from './http.mjs';
 
+export const MAX_UPLOADS_IN_FLIGHT = 8;
+export const LINGER_MS = 5000;
+
 function countedBody(request, received) {
   return {
     [Symbol.asyncIterator]() {
@@ -16,19 +19,37 @@ function countedBody(request, received) {
   };
 }
 
-function allowOrigin(request, response, pageOrigin) {
+function allowOrigin(request, response, pageOrigins) {
   const origin = request.headers.origin;
   response.setHeader('Vary', 'Origin');
   if (origin === undefined) return true;
-  if (origin !== pageOrigin) return false;
+  if (!pageOrigins.includes(origin)) return false;
   response.setHeader('Access-Control-Allow-Origin', origin);
   return true;
 }
 
-export function createIntakeHandler(routes, { pageOrigin }) {
+function lingerAndClose(request, response, lingerMs) {
+  response.on('finish', () => {
+    const timer = setTimeout(() => request.destroy(), lingerMs);
+    request.on('end', () => clearTimeout(timer));
+    request.resume();
+  });
+}
+
+export function createIntakeHandler(routes, { pageOrigins, maxUploads = MAX_UPLOADS_IN_FLIGHT, lingerMs = LINGER_MS }) {
+  let uploads = 0;
+  const closeUnreadUpload = (request, response, status, bytes) => {
+    if (request.method !== 'PUT' || request.readableEnded) return;
+    console.warn(`intake: ${status} stopped reading the upload after ${bytes} bytes`);
+    lingerAndClose(request, response, lingerMs);
+  };
   return async (request, response) => {
+    const received = { bytes: 0 };
     try {
-      if (!allowOrigin(request, response, pageOrigin)) return sendJson(response, 403, { code: 'ORIGIN_REJECTED' });
+      if (!allowOrigin(request, response, pageOrigins)) {
+        closeUnreadUpload(request, response, 403, 0);
+        return sendJson(response, 403, { code: 'ORIGIN_REJECTED' });
+      }
       if (request.method === 'OPTIONS') {
         response.writeHead(204, {
           'Access-Control-Allow-Methods': 'GET, PUT',
@@ -38,24 +59,31 @@ export function createIntakeHandler(routes, { pageOrigin }) {
         });
         return response.end();
       }
-      const received = { bytes: 0 };
-      const result = await routes({
-        method: request.method,
-        url: request.url,
-        authorization: request.headers.authorization ?? null,
-        body: countedBody(request, received),
-      });
-      if (request.method === 'PUT' && !request.readableEnded) {
-        console.warn(`intake: ${result.status} closed the upload after ${received.bytes} bytes`);
-        response.setHeader('Connection', 'close');
-        response.on('finish', () => request.destroy());
+      if (request.method === 'PUT' && uploads >= maxUploads) {
+        closeUnreadUpload(request, response, 503, 0);
+        response.setHeader('Retry-After', '2');
+        return sendJson(response, 503, { code: 'INTAKE_BUSY' });
       }
+      if (request.method === 'PUT') uploads++;
+      let result;
+      try {
+        result = await routes({
+          method: request.method,
+          url: request.url,
+          authorization: request.headers.authorization ?? null,
+          body: countedBody(request, received),
+        });
+      } finally {
+        if (request.method === 'PUT') uploads--;
+      }
+      closeUnreadUpload(request, response, result.status, received.bytes);
       if (result.body instanceof Uint8Array) {
         response.writeHead(result.status, result.headers);
         return response.end(result.body);
       }
       return sendJson(response, result.status, result.body);
     } catch (error) {
+      closeUnreadUpload(request, response, 500, received.bytes);
       sendFailure(response, error);
     }
   };
