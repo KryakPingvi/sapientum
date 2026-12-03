@@ -37,6 +37,10 @@ class PostgresSessionRepository implements SessionRepository {
     await this.sql.query("SELECT pg_advisory_xact_lock(hashtext('auth'), hashtext($1))", [userId]);
   }
 
+  async lockUserShared(userId: string): Promise<void> {
+    await this.sql.query("SELECT pg_advisory_xact_lock_shared(hashtext('auth'), hashtext($1))", [userId]);
+  }
+
   async insert(s: SessionRecord): Promise<void> {
     await this.sql.query(
       `INSERT INTO auth_sessions
@@ -124,12 +128,13 @@ class PostgresSessionRepository implements SessionRepository {
     return rows[0] ? { sessionId: rows[0].session_id, userId: rows[0].user_id } : null;
   }
 
-  async refreshToken(digest: string): Promise<RefreshRecord> {
+  async refreshToken(digest: string): Promise<RefreshRecord | null> {
     const { rows } = await this.sql.query<{ session_id: string; expires_at: Date; used_at: Date | null }>(
       'SELECT session_id, expires_at, used_at FROM auth_refresh_tokens WHERE digest = $1',
       [digest],
     );
-    const token = rows[0]!;
+    const token = rows[0];
+    if (!token) return null;
     return {
       digest,
       sessionId: token.session_id,

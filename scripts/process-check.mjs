@@ -211,6 +211,7 @@ async function roleRevocationWaitsForAdmittedConfirmation() {
   );
   assert.ok(member.roles.includes('administrator') && member.roles.includes('organizer'));
   let restore = null;
+  let restored = null;
   await withTournamentClient((locker) =>
     withTournamentClient(async (monitor) => {
       async function waitLock(granted, mode) {
@@ -254,17 +255,15 @@ async function roleRevocationWaitsForAdmittedConfirmation() {
         403,
       );
   } finally {
-    if (restore) {
-      const restored = await call(
-        1,
-        `/tournaments/demo/staff/${member.id}/roles`,
-        'PUT',
-        { roles: member.roles, expectedVersion: restore.version },
-        token,
-      );
-      assert.equal(restored.status, 200);
-    }
+    restored = await call(
+      1,
+      `/tournaments/demo/staff/${member.id}/roles`,
+      'PUT',
+      { roles: member.roles, expectedVersion: restore.version },
+      token,
+    ).catch((error) => ({ status: error.message }));
   }
+  assert.equal(restored.status, 200, 'organizer role must be restored');
 }
 
 async function identityFailureKeepsPublicPagesAndRestartKeepsSessions() {
@@ -291,9 +290,13 @@ async function tournamentDatabaseHasNoIdentityData() {
 }
 
 async function loadThroughOneAndTwoReplicas() {
-  for (const urls of [origins.slice(0, 1), origins]) {
+  for (const [urls, sessions] of [
+    [origins.slice(0, 1), 1],
+    [origins, 1],
+    [origins, 3],
+  ]) {
     const load = spawn(process.execPath, ['scripts/load-tournament.mjs'], {
-      env: { ...env, LOAD_URLS: urls.join(',') },
+      env: { ...env, LOAD_URLS: urls.join(','), LOAD_SESSIONS: String(sessions) },
       stdio: 'inherit',
     });
     assert.equal(await new Promise((resolve) => load.once('exit', resolve)), 0);
@@ -311,7 +314,7 @@ const scenarios = [
   ['identity failure gives 503, restart keeps sessions', identityFailureKeepsPublicPagesAndRestartKeepsSessions],
   ['logout on one replica closes the session on the other', logoutOnOneReplicaClosesSessionOnTheOther],
   ['tournament database holds no identity tables', tournamentDatabaseHasNoIdentityData],
-  ['load through one and two replicas', loadThroughOneAndTwoReplicas],
+  ['load through one and two replicas, then three sessions of one account', loadThroughOneAndTwoReplicas],
 ];
 
 try {

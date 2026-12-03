@@ -5,6 +5,15 @@ export interface SessionAuthenticator {
   authenticate(accessToken: string): Promise<SessionPrincipal>;
 }
 
+export class IdentityUnavailableError extends Error {
+  readonly code = 'SERVICE_UNAVAILABLE';
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'IdentityUnavailableError';
+  }
+}
+
 interface Request {
   method: string;
   url: string;
@@ -29,6 +38,7 @@ export function withSessionAuthentication(
     } catch (error) {
       if (error instanceof SessionError && error.code === 'UNAUTHENTICATED')
         return { status: 401, body: { code: error.code } };
+      if (error instanceof IdentityUnavailableError) return { status: 503, body: { code: error.code } };
       throw error;
     }
     return handler({ ...request, principal });

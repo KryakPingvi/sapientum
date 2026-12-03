@@ -13,7 +13,7 @@ export type { SessionPolicy } from './domain/session.js';
 export { JoseAccessTokens, secureSessionRuntime } from './infrastructure/jose-access-tokens.js';
 export { PostgresSessionStore } from './infrastructure/postgres-session-store.js';
 export { createSessionRoutes } from './http/session-routes.js';
-export { withSessionAuthentication } from './http/with-session-authentication.js';
+export { withSessionAuthentication, IdentityUnavailableError } from './http/with-session-authentication.js';
 export type { SessionAuthenticator } from './http/with-session-authentication.js';
 export { RemoteSessionAuthenticator } from './infrastructure/remote-session-authenticator.js';
 export type { IdentityCall } from './infrastructure/remote-session-authenticator.js';

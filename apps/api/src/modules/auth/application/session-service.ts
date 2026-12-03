@@ -35,6 +35,8 @@ export const DEFAULT_SESSION_LIMITS: Readonly<SessionLimits> = Object.freeze({
   retentionSeconds: 7 * 86400,
 });
 
+type AccountLock = 'shared' | 'exclusive';
+
 export class SessionService {
   private readonly policy: Readonly<SessionPolicy>;
   private readonly limits: Readonly<SessionLimits>;
@@ -102,7 +104,7 @@ export class SessionService {
     const now = this.runtime.now();
     const principal = await this.tokens.verify(accessToken, now);
     return this.transactions.run(async ({ sessions, accounts }) => {
-      await this.authorizeAndTouchSession(sessions, accounts, principal);
+      await this.authorizeAndTouchSession(sessions, accounts, principal, 'shared');
       return principal;
     });
   }
@@ -114,9 +116,9 @@ export class SessionService {
     const grant = await this.transactions.run(async ({ sessions, accounts }) => {
       const owner = await sessions.refreshOwner(digest);
       if (!owner) return null;
-      const session = await this.lockAccountThenSession(sessions, owner.userId, owner.sessionId);
-      if (!session) return null;
-      const token = await sessions.refreshToken(digest);
+      const session = await this.lockAccountThenSession(sessions, owner.userId, owner.sessionId, 'shared');
+      const token = session ? await sessions.refreshToken(digest) : null;
+      if (!session || !token) return null;
       const now = this.runtime.now();
       if (token.usedAt !== null) {
         await sessions.revoke(session.id, now.toISOString());
@@ -161,7 +163,7 @@ export class SessionService {
     const now = this.runtime.now();
     const principal = await this.tokens.verify(accessToken, now);
     return this.transactions.run(async ({ sessions, accounts }) => {
-      const checkedAt = await this.authorizeAndTouchSession(sessions, accounts, principal);
+      const checkedAt = await this.authorizeAndTouchSession(sessions, accounts, principal, 'shared');
       return (await sessions.list(principal.userId, limit, after)).map((session) => ({
         id: session.id,
         deviceLabel: session.deviceLabel,
@@ -188,7 +190,7 @@ export class SessionService {
     const principal = await this.tokens.verify(accessToken, this.runtime.now());
     if (sessionId !== null) sessionText(sessionId, 200);
     return this.transactions.run(async ({ sessions, accounts }) => {
-      const now = await this.authorizeAndTouchSession(sessions, accounts, principal);
+      const now = await this.authorizeAndTouchSession(sessions, accounts, principal, 'exclusive');
       if (sessionId === null) {
         await sessions.revokeAll(principal.userId, now.toISOString());
         return true;
@@ -204,8 +206,9 @@ export class SessionService {
     sessions: SessionRepository,
     accounts: SessionAccounts,
     principal: SessionPrincipal,
+    accountLock: AccountLock,
   ) {
-    const session = await this.lockAccountThenSession(sessions, principal.userId, principal.sessionId);
+    const session = await this.lockAccountThenSession(sessions, principal.userId, principal.sessionId, accountLock);
     const now = this.runtime.now();
     if (!session || !active(session, now) || !(await accounts.isEnabled(principal.userId))) throw this.denied();
     session.lastSeenAt = now.toISOString();
@@ -214,8 +217,13 @@ export class SessionService {
     return now;
   }
 
-  private async lockAccountThenSession(sessions: SessionRepository, userId: string, sessionId: string) {
-    await sessions.lockUser(userId);
+  private async lockAccountThenSession(
+    sessions: SessionRepository,
+    userId: string,
+    sessionId: string,
+    accountLock: AccountLock,
+  ) {
+    await (accountLock === 'exclusive' ? sessions.lockUser(userId) : sessions.lockUserShared(userId));
     return sessions.find(sessionId, userId);
   }
 

@@ -86,7 +86,6 @@ export function createSessionRoutes(service: SessionService) {
               UNAUTHENTICATED: 401,
               NOT_FOUND: 404,
               SESSION_LIMIT: 429,
-              SERVICE_UNAVAILABLE: 503,
             } as const
           )[error.code],
           {

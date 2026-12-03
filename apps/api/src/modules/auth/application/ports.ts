@@ -19,6 +19,7 @@ export interface RefreshRecord {
 
 export interface SessionRepository {
   lockUser(userId: string): Promise<void>;
+  lockUserShared(userId: string): Promise<void>;
   insert(session: SessionRecord): Promise<void>;
   /** Holds the session row lock until transaction completion. */
   find(id: string, userId: string): Promise<SessionRecord | null>;
@@ -31,7 +32,7 @@ export interface SessionRepository {
   revokeAll(userId: string, at: string): Promise<void>;
   insertRefresh(token: RefreshRecord): Promise<void>;
   refreshOwner(digest: string): Promise<{ sessionId: string; userId: string } | null>;
-  refreshToken(digest: string): Promise<RefreshRecord>;
+  refreshToken(digest: string): Promise<RefreshRecord | null>;
   consumeRefresh(digest: string, at: string): Promise<void>;
 }
 

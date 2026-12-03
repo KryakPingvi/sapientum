@@ -15,7 +15,7 @@ const identityOrigin = process.env.DEMO_AUTH_URL ?? 'http://127.0.0.1:3001';
 
 const services = {
   auth: {
-    port: 3001,
+    ports: [3001],
     database: 'postgres://postgres:postgres@127.0.0.1:55434/sapientum_identity',
     start: async (database) => {
       const jwtKey = process.env.DEMO_JWT_KEY_BASE64
@@ -25,7 +25,7 @@ const services = {
     },
   },
   tournament: {
-    port: 3000,
+    ports: [3000, 3002],
     database: 'postgres://postgres:postgres@127.0.0.1:55435/sapientum_tournament',
     start: async (database, port) => {
       const identity = createIdentityClient({ origin: identityOrigin, serviceKey });
@@ -37,8 +37,8 @@ const services = {
 const role = process.argv[2];
 if (!Object.hasOwn(services, role ?? '')) throw new Error(`Choose ${Object.keys(services).join(' or ')}`);
 const service = services[role];
-const port = Number(process.env.DEMO_PORT ?? service.port);
-if (![3000, 3001, 3002].includes(port)) throw new Error('Invalid demo port');
+const port = Number(process.env.DEMO_PORT ?? service.ports[0]);
+if (!service.ports.includes(port)) throw new Error(`${role} listens on ${service.ports.join(' or ')}`);
 const database = new PostgresDatabase({
   max: poolMax,
   connectionTimeoutMillis: 1000,

@@ -1,6 +1,5 @@
 import type { SessionPrincipal } from '@sapientum/contracts/sessions';
-import { SessionError } from '../domain/session.js';
-import type { SessionAuthenticator } from '../http/with-session-authentication.js';
+import { IdentityUnavailableError, type SessionAuthenticator } from '../http/with-session-authentication.js';
 
 export type IdentityCall = (operation: 'authenticate', body: { accessToken: string }) => Promise<unknown>;
 
@@ -11,7 +10,7 @@ export class RemoteSessionAuthenticator implements SessionAuthenticator {
     const result = await this.call('authenticate', { accessToken });
     const { userId, sessionId } = (result ?? {}) as Record<string, unknown>;
     if (typeof userId !== 'string' || !userId || typeof sessionId !== 'string' || !sessionId)
-      throw new SessionError('SERVICE_UNAVAILABLE', 'Invalid identity response.');
+      throw new IdentityUnavailableError('Invalid identity response.');
     return { userId, sessionId };
   }
 }

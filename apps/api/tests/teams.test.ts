@@ -9,6 +9,8 @@ import type { TeamDependencyFactory, TeamTransaction } from '../src/modules/team
 import { Team } from '../src/modules/teams/domain/team.js';
 import { testSchema } from './database.js';
 
+const T1 = `t1-${randomUUID()}`;
+const T2 = `t2-${randomUUID()}`;
 const migrations = ['001-staff.sql', '002-teams.sql'].map((name) =>
   readFileSync(new URL(`../../migrations/${name}`, import.meta.url), 'utf8'),
 );
@@ -16,7 +18,7 @@ const runtime = { newId: randomUUID, now: () => new Date().toISOString() };
 const accounts = { exists: async (id: string) => ['admin', 'leader', 'alice', 'bob'].includes(id) };
 const application = {
   actorId: 'leader',
-  tournamentId: 't1',
+  tournamentId: T1,
   name: 'Сапиенты',
   organization: 'Школа 1',
   leaderName: 'Иван Иванов',
@@ -27,8 +29,8 @@ const forbidden = (error: unknown) => error instanceof StaffError && error.code 
 async function fixture(t: TestContext) {
   const { database, open } = await testSchema(t, ...migrations);
   const registration = new Map([
-    ['t1', { open: true }],
-    ['t2', { open: true }],
+    [T1, { open: true }],
+    [T2, { open: true }],
   ]);
   const dependencies: TeamDependencyFactory = () => ({
     accounts,
@@ -38,7 +40,7 @@ async function fixture(t: TestContext) {
   const service = new TeamService(store, runtime);
   const staff = new StaffService(new PostgresStaffStore(database), accounts, runtime);
   const bootstrap = new AppointFirstAdministrator(new PostgresStaffStore(database), accounts, runtime);
-  const administrator = await bootstrap.execute({ tournamentId: 't1', userId: 'admin', actorId: 'owner' });
+  const administrator = await bootstrap.execute({ tournamentId: T1, userId: 'admin', actorId: 'owner' });
   return {
     database,
     open,
@@ -71,24 +73,24 @@ test('team application trims fields, uses the account as leader and persists acr
     (team as { name: string }).name = 'tampered';
   }, TypeError);
   const restarted = new TeamService(new PostgresTeamStore(open(), dependencies), runtime);
-  assert.deepEqual(await restarted.list({ tournamentId: 't1', status: 'all' }), [team]);
+  assert.deepEqual(await restarted.list({ tournamentId: T1, status: 'all' }), [team]);
   await service.submit({ ...application, name: 'Другая команда' });
-  assert.equal((await service.list({ tournamentId: 't1', status: 'all' })).length, 2);
+  assert.equal((await service.list({ tournamentId: T1, status: 'all' })).length, 2);
 });
 
 test('registration and existing account are required, tournaments remain isolated', async (t) => {
   const { service, registration } = await fixture(t);
-  registration.set('t1', { open: false });
+  registration.set(T1, { open: false });
   await assert.rejects(service.submit(application), isError('REGISTRATION_CLOSED'));
   await assert.rejects(service.submit({ ...application, tournamentId: 'missing' }), isError('TOURNAMENT_NOT_FOUND'));
   await assert.rejects(service.list({ tournamentId: 'missing', status: 'all' }), isError('TOURNAMENT_NOT_FOUND'));
   await assert.rejects(
-    service.submit({ ...application, tournamentId: 't2', actorId: 'missing' }),
+    service.submit({ ...application, tournamentId: T2, actorId: 'missing' }),
     isError('USER_NOT_FOUND'),
   );
-  await service.submit({ ...application, tournamentId: 't2' });
-  assert.deepEqual(await service.list({ tournamentId: 't1', status: 'all' }), []);
-  assert.equal((await service.list({ tournamentId: 't2', status: 'pending' })).length, 1);
+  await service.submit({ ...application, tournamentId: T2 });
+  assert.deepEqual(await service.list({ tournamentId: T1, status: 'all' }), []);
+  assert.equal((await service.list({ tournamentId: T2, status: 'pending' })).length, 1);
 });
 
 test('case-insensitive team names are unique per tournament including concurrent applications', async (t) => {
@@ -101,47 +103,47 @@ test('case-insensitive team names are unique per tournament including concurrent
   assert.equal(results.filter((result) => result.status === 'fulfilled').length, 1);
   const rejected = results.find((result) => result.status === 'rejected');
   assert.ok(rejected?.status === 'rejected' && isError('DUPLICATE_NAME')(rejected.reason));
-  assert.equal((await service.list({ tournamentId: 't1', status: 'all' })).length, 1);
-  await service.submit({ ...application, tournamentId: 't2' });
+  assert.equal((await service.list({ tournamentId: T1, status: 'all' })).length, 1);
+  await service.submit({ ...application, tournamentId: T2 });
 });
 
 test('only an active tournament organizer confirms a pending team, even after registration closes', async (t) => {
   const { service, staff, administrator, registration } = await fixture(t);
   const team = await service.submit(application);
-  const input = { actorId: 'admin', tournamentId: 't1', teamId: team.id };
+  const input = { actorId: 'admin', tournamentId: T1, teamId: team.id };
   await staff.setRoles({
     actorId: 'admin',
-    tournamentId: 't1',
+    tournamentId: T1,
     memberId: administrator.id,
     roles: ['administrator', 'jury', 'author', 'representative'],
     expectedVersion: 1,
   });
   await assert.rejects(service.confirm(input), forbidden);
-  const organizer = await staff.add({ actorId: 'admin', tournamentId: 't1', userId: 'alice', roles: ['organizer'] });
-  await assert.rejects(service.confirm({ ...input, tournamentId: 't2', actorId: 'alice' }), forbidden);
+  const organizer = await staff.add({ actorId: 'admin', tournamentId: T1, userId: 'alice', roles: ['organizer'] });
+  await assert.rejects(service.confirm({ ...input, tournamentId: T2, actorId: 'alice' }), forbidden);
   await assert.rejects(service.confirm({ ...input, actorId: 'leader' }), forbidden);
-  await staff.exclude({ actorId: 'admin', tournamentId: 't1', memberId: organizer.id, expectedVersion: 1 });
+  await staff.exclude({ actorId: 'admin', tournamentId: T1, memberId: organizer.id, expectedVersion: 1 });
   await assert.rejects(service.confirm({ ...input, actorId: 'alice' }), forbidden);
-  await staff.add({ actorId: 'admin', tournamentId: 't1', userId: 'bob', roles: ['organizer'] });
-  registration.set('t1', { open: false });
+  await staff.add({ actorId: 'admin', tournamentId: T1, userId: 'bob', roles: ['organizer'] });
+  registration.set(T1, { open: false });
   const confirmed = await service.confirm({ ...input, actorId: 'bob' });
   assert.equal(confirmed.status, 'confirmed');
   assert.equal(confirmed.confirmedBy, 'bob');
   assert.ok(confirmed.confirmedAt);
-  assert.deepEqual(await service.list({ tournamentId: 't1', status: 'pending' }), []);
-  assert.deepEqual(await service.list({ tournamentId: 't1', status: 'confirmed' }), [confirmed]);
+  assert.deepEqual(await service.list({ tournamentId: T1, status: 'pending' }), []);
+  assert.deepEqual(await service.list({ tournamentId: T1, status: 'confirmed' }), [confirmed]);
   await assert.rejects(service.confirm({ ...input, actorId: 'bob' }), isError('ALREADY_CONFIRMED'));
 });
 
 test('confirmation rejects foreign, absent teams and missing tournaments', async (t) => {
   const { service, registration } = await fixture(t);
-  const foreign = await service.submit({ ...application, tournamentId: 't2' });
+  const foreign = await service.submit({ ...application, tournamentId: T2 });
   for (const teamId of ['missing', foreign.id]) {
-    await assert.rejects(service.confirm({ actorId: 'admin', tournamentId: 't1', teamId }), isError('NOT_FOUND'));
+    await assert.rejects(service.confirm({ actorId: 'admin', tournamentId: T1, teamId }), isError('NOT_FOUND'));
   }
-  registration.delete('t1');
+  registration.delete(T1);
   await assert.rejects(
-    service.confirm({ actorId: 'admin', tournamentId: 't1', teamId: foreign.id }),
+    service.confirm({ actorId: 'admin', tournamentId: T1, teamId: foreign.id }),
     isError('TOURNAMENT_NOT_FOUND'),
   );
 });
@@ -149,7 +151,7 @@ test('confirmation rejects foreign, absent teams and missing tournaments', async
 test('two connections cannot confirm a team twice, storage also rejects stale confirmation', async (t) => {
   const { service, store, open, dependencies } = await fixture(t);
   const team = await service.submit(application);
-  const input = { actorId: 'admin', tournamentId: 't1', teamId: team.id };
+  const input = { actorId: 'admin', tournamentId: T1, teamId: team.id };
   const second = new TeamService(new PostgresTeamStore(open(), dependencies), runtime);
   const results = await Promise.allSettled([service.confirm(input), second.confirm(input)]);
   assert.equal(results.filter((result) => result.status === 'fulfilled').length, 1);
@@ -240,7 +242,7 @@ test('application rejects invalid fields, identifiers and filters without writin
     await assert.rejects(service.submit({ ...application, actorId: value }), isError('INVALID_INPUT'));
     await assert.rejects(service.list({ tournamentId: value, status: 'all' }), isError('INVALID_INPUT'));
     await assert.rejects(
-      service.confirm({ actorId: 'admin', tournamentId: 't1', teamId: value }),
+      service.confirm({ actorId: 'admin', tournamentId: T1, teamId: value }),
       isError('INVALID_INPUT'),
     );
   }
@@ -251,8 +253,8 @@ test('application rejects invalid fields, identifiers and filters without writin
   );
   const domain = Team.submit({ ...application, id: 'id', leaderId: 'leader', at: runtime.now() });
   assert.throws(() => domain.confirm('', runtime.now()), isError('INVALID_INPUT'));
-  await assert.rejects(service.list({ tournamentId: 't1', status: 'unknown' }), isError('INVALID_INPUT'));
-  assert.deepEqual(await service.list({ tournamentId: 't1', status: 'all' }), []);
+  await assert.rejects(service.list({ tournamentId: T1, status: 'unknown' }), isError('INVALID_INPUT'));
+  assert.deepEqual(await service.list({ tournamentId: T1, status: 'all' }), []);
 });
 
 test('team transaction rolls back failures and does not turn unrelated SQL failures into name conflicts', async (t) => {
@@ -272,7 +274,7 @@ test('team transaction rolls back failures and does not turn unrelated SQL failu
     }),
     /failure after insert/,
   );
-  assert.equal((await service.list({ tournamentId: 't1', status: 'all' })).length, 1);
+  assert.equal((await service.list({ tournamentId: T1, status: 'all' })).length, 1);
   // Exercise the non-unique-error path as well as PostgreSQL constraints.
   await database.migrate("ALTER TABLE teams ADD CONSTRAINT reject_insert CHECK (name <> 'Rejected')");
   await assert.rejects(
@@ -283,7 +285,7 @@ test('team transaction rolls back failures and does not turn unrelated SQL failu
 
 test('public HTTP lists need no session and writes trust only the session principal', async (t) => {
   const { routes } = await fixture(t);
-  const base = { url: '/tournaments/t1/teams', principal: null };
+  const base = { url: `/tournaments/${T1}/teams`, principal: null };
   assert.deepEqual(await routes({ ...base, method: 'GET' }), { status: 200, body: { items: [], nextCursor: null } });
   assert.equal((await routes({ ...base, method: 'POST', body: application })).status, 401);
   const response = await routes({
@@ -295,7 +297,7 @@ test('public HTTP lists need no session and writes trust only the session princi
   assert.equal(response.status, 201);
   const team = response.body as { id: string; leaderId: string };
   assert.equal(team.leaderId, 'leader');
-  const confirm = { method: 'POST', url: `/tournaments/t1/teams/${team.id}/confirm`, principal: null };
+  const confirm = { method: 'POST', url: `/tournaments/${T1}/teams/${team.id}/confirm`, principal: null };
   assert.equal((await routes(confirm)).status, 401);
   assert.equal((await routes({ ...confirm, principal: { userId: 'leader' }, body: { actorId: 'admin' } })).status, 403);
   assert.equal((await routes({ ...confirm, principal: { userId: 'admin' } })).status, 200);
@@ -306,20 +308,20 @@ test('public HTTP lists need no session and writes trust only the session princi
 
 test('HTTP adapter returns validation and domain errors and rethrows infrastructure failures', async (t) => {
   const { routes, registration } = await fixture(t);
-  const base = { method: 'POST', url: '/tournaments/t1/teams', principal: { userId: 'leader' }, body: application };
+  const base = { method: 'POST', url: `/tournaments/${T1}/teams`, principal: { userId: 'leader' }, body: application };
   for (const body of [undefined, null, [], 'text', 42, {}, { ...application, name: '' }]) {
     assert.equal((await routes({ ...base, body })).status, 400);
   }
-  for (const url of ['/tournaments/%XX/teams', '/tournaments/t1/teams/%XX/confirm', '/tournaments/%20/teams']) {
+  for (const url of ['/tournaments/%XX/teams', `/tournaments/${T1}/teams/%XX/confirm`, '/tournaments/%20/teams']) {
     assert.equal((await routes({ ...base, url })).status, 400);
   }
   assert.equal((await routes({ ...base, url: '/other' })).status, 404);
   assert.equal((await routes({ ...base, method: 'PUT' })).status, 405);
-  assert.equal((await routes({ ...base, method: 'GET', url: '/tournaments/t1/teams/id/confirm' })).status, 405);
+  assert.equal((await routes({ ...base, method: 'GET', url: `/tournaments/${T1}/teams/id/confirm` })).status, 405);
   assert.equal((await routes({ ...base, method: 'GET', url: `${base.url}?status=invalid` })).status, 400);
   assert.equal((await routes({ ...base, principal: { userId: 'missing' } })).status, 404);
   assert.equal((await routes({ ...base, url: '/tournaments/missing/teams' })).status, 404);
-  registration.set('t1', { open: false });
+  registration.set(T1, { open: false });
   assert.equal((await routes(base)).status, 409);
   const fail: TeamTransaction = {
     run: async () => {
@@ -341,7 +343,7 @@ test('public pages whitelist fields, bound results and traverse tied timestamps 
   const first = await service.submit(application);
   const second = await service.submit({ ...application, name: 'Second' });
   const third = await service.submit({ ...application, name: 'Third' });
-  const request = (query = '') => routes({ method: 'GET', url: '/tournaments/t1/teams' + query, principal: null });
+  const request = (query = '') => routes({ method: 'GET', url: `/tournaments/${T1}/teams` + query, principal: null });
   const page = await request('?limit=2');
   const body = page.body as { items: { id: string }[]; nextCursor: string | null };
   assert.equal(body.items.length, 2);
@@ -358,7 +360,7 @@ test('public pages whitelist fields, bound results and traverse tied timestamps 
     assert.equal((await request('?limit=' + limit)).status, 400);
   assert.equal((await request('?after=%20')).status, 400);
   assert.equal(((await request('?limit=100&after=zzzz')).body as typeof body).items.length, 0);
-  await service.confirm({ tournamentId: 't1', actorId: 'admin', teamId: first.id });
+  await service.confirm({ tournamentId: T1, actorId: 'admin', teamId: first.id });
   const filtered = (await request('?status=confirmed&limit=1')).body as typeof body;
   assert.equal(filtered.items[0]!.id, first.id);
   assert.equal(filtered.nextCursor, null);
@@ -400,9 +402,9 @@ test('independent confirmations hold compatible permission locks while exclusion
       runtime,
     );
   const results = Promise.allSettled([
-    paused(store).confirm({ tournamentId: 't1', actorId: 'admin', teamId: one.id }),
+    paused(store).confirm({ tournamentId: T1, actorId: 'admin', teamId: one.id }),
     paused(new PostgresTeamStore(open(), dependencies)).confirm({
-      tournamentId: 't1',
+      tournamentId: T1,
       actorId: 'admin',
       teamId: two.id,
     }),
