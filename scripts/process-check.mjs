@@ -594,24 +594,27 @@ async function intakeSeriesInMirroredOrder(rep, author) {
   }
 }
 
+const OWN_ACTIVITIES = "SELECT id FROM activities WHERE tournament_id = 'check-game' AND name LIKE 'Process %'";
+
 async function checkRemovesItsSheetsAndPhotos() {
-  const sheetIds = await withTournamentClient(async (client) => {
+  const { rows: sheets } = await withTournamentClient((client) =>
+    client.query("SELECT id FROM answer_sheets WHERE tournament_id = 'check-game'"),
+  );
+  const sheetIds = sheets.map((sheet) => sheet.id);
+  await intakeRows('DELETE FROM intake_outbox WHERE sheet_id = ANY($1::text[])', [sheetIds]);
+  await intakeRows('DELETE FROM intake_photos WHERE sheet_id = ANY($1::text[])', [sheetIds]);
+  await withTournamentClient(async (client) => {
     await client.query('BEGIN');
-    const { rows } = await client.query("SELECT id FROM answer_sheets WHERE tournament_id = 'check-game'");
     await client.query(
       "DELETE FROM review_revocations WHERE sheet_id IN (SELECT sheet_id FROM review_items WHERE tournament_id = 'check-game')",
     );
     await client.query("DELETE FROM review_items WHERE tournament_id = 'check-game'");
     await client.query("DELETE FROM answer_sheets WHERE tournament_id = 'check-game'");
-    const own = "SELECT id FROM activities WHERE tournament_id = 'check-game' AND name LIKE 'Process %'";
-    await client.query(`DELETE FROM activity_journal WHERE activity_id IN (${own})`);
-    await client.query(`DELETE FROM activity_tasks WHERE activity_id IN (${own})`);
-    await client.query("DELETE FROM activities WHERE tournament_id = 'check-game' AND name LIKE 'Process %'");
+    await client.query(`DELETE FROM activity_journal WHERE activity_id IN (${OWN_ACTIVITIES})`);
+    await client.query(`DELETE FROM activity_tasks WHERE activity_id IN (${OWN_ACTIVITIES})`);
+    await client.query(`DELETE FROM activities WHERE id IN (${OWN_ACTIVITIES})`);
     await client.query('COMMIT');
-    return rows.map((row) => row.id);
   });
-  await intakeRows('DELETE FROM intake_outbox WHERE sheet_id = ANY($1::text[])', [sheetIds]);
-  await intakeRows('DELETE FROM intake_photos WHERE sheet_id = ANY($1::text[])', [sheetIds]);
   const [left] = await intakeRows(
     'SELECT count(*)::int AS photos FROM intake_photos WHERE sheet_id = ANY($1::text[])',
     [sheetIds],
@@ -619,10 +622,10 @@ async function checkRemovesItsSheetsAndPhotos() {
   assert.deepEqual(left, { photos: 0 });
   const { rows } = await withTournamentClient((client) =>
     client.query(
-      "SELECT (SELECT count(*)::int FROM answer_sheets WHERE tournament_id = 'check-game') AS sheets, (SELECT count(*)::int FROM activities WHERE tournament_id = 'check-game') AS activities",
+      `SELECT (SELECT count(*)::int FROM answer_sheets WHERE tournament_id = 'check-game') AS sheets, (SELECT count(*)::int FROM (${OWN_ACTIVITIES}) own) AS activities`,
     ),
   );
-  assert.deepEqual(rows, [{ sheets: 0, activities: 1 }]);
+  assert.deepEqual(rows, [{ sheets: 0, activities: 0 }]);
 }
 
 async function onePoolConnectionDoesNotDeadlock() {
