@@ -1,0 +1,711 @@
+<!doctype html>
+<html lang="ru">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Sapientum: проверка бланков</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    html,
+    body {
+      height: 100%;
+    }
+    body {
+      margin: 0;
+      font: 16px/1.45 system-ui;
+      color: #18202b;
+      background: #f4f6f8;
+      display: flex;
+      flex-direction: column;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px 16px;
+      padding: 8px 20px;
+      background: white;
+      border-bottom: 1px solid #dae0e8;
+    }
+    h1 {
+      font-size: 18px;
+      margin: 0;
+    }
+    h2 {
+      font-size: 17px;
+      margin: 0 0 8px;
+    }
+    input,
+    select,
+    button {
+      font: inherit;
+      padding: 6px 10px;
+      max-width: 100%;
+    }
+    button {
+      cursor: pointer;
+    }
+    button:disabled {
+      cursor: default;
+    }
+    form {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+      margin: 0;
+    }
+    .hint {
+      color: #526070;
+      font-size: 14px;
+    }
+    .tabs button[aria-selected='true'] {
+      background: #18202b;
+      color: white;
+      border-color: #18202b;
+    }
+    main {
+      flex: 1;
+      min-height: 0;
+      padding: 10px 20px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    section {
+      background: white;
+      padding: 12px 16px;
+      border: 1px solid #dae0e8;
+      border-radius: 12px;
+    }
+    #notice:empty {
+      display: none;
+    }
+    #notice {
+      padding: 8px 14px;
+      border-radius: 10px;
+      background: #fff6db;
+      border: 1px solid #ecd58b;
+    }
+    #notice.error {
+      background: #fde8e8;
+      border-color: #efb4b4;
+    }
+    #check {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    #card {
+      flex: 1;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      gap: 12px;
+      outline: none;
+    }
+    #check[hidden],
+    #card[hidden],
+    #empty[hidden],
+    #review[hidden],
+    #summary[hidden],
+    #retry[hidden] {
+      display: none;
+    }
+    .photo {
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      padding: 8px;
+    }
+    .photo img {
+      flex: 1;
+      min-height: 0;
+      width: 100%;
+      object-fit: contain;
+      background: #eef1f4;
+      border-radius: 8px;
+    }
+    .task {
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px 14px;
+      font-size: 14px;
+      color: #526070;
+    }
+    .meta b {
+      color: #18202b;
+    }
+    .text {
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      overflow: auto;
+      margin: 0;
+    }
+    #statement {
+      flex: 1 1 auto;
+      min-height: 3em;
+    }
+    #answer {
+      flex: 0 1 auto;
+      max-height: 30%;
+      padding: 8px 10px;
+      background: #eef6ee;
+      border-radius: 8px;
+    }
+    .label {
+      font-size: 13px;
+      color: #526070;
+      margin: 0;
+    }
+    .verdicts {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+    .verdicts button {
+      padding: 14px;
+      font-size: 20px;
+      font-weight: 600;
+      border-radius: 10px;
+      border: 2px solid;
+    }
+    #correct {
+      background: #e3f4e5;
+      border-color: #3c8a46;
+      color: #1d5a26;
+    }
+    #wrong {
+      background: #fbe5e5;
+      border-color: #b33b3b;
+      color: #7d1f1f;
+    }
+    .verdicts small {
+      display: block;
+      font-size: 13px;
+      font-weight: 400;
+    }
+    #lease.expired {
+      color: #b33b3b;
+      font-weight: 600;
+    }
+    #empty {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      align-items: center;
+      text-align: center;
+      gap: 8px;
+    }
+    #summary {
+      flex: 1;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      gap: 10px;
+    }
+    #summary > section {
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    #summary h2 {
+      margin: 0;
+    }
+    .bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px 12px;
+      align-items: center;
+    }
+    #held,
+    #checked {
+      min-height: 0;
+      overflow: auto;
+    }
+    .row {
+      display: grid;
+      gap: 2px 12px;
+      align-items: center;
+      padding: 7px 0;
+      border-top: 1px solid #e3e8ee;
+      overflow-wrap: anywhere;
+    }
+    #held .row {
+      grid-template-columns: minmax(0, 1fr) auto;
+    }
+    #checked .row {
+      grid-template-columns: 5.5em minmax(0, 1fr) minmax(0, 1.4fr) 5.5em;
+    }
+    .row div > span {
+      display: block;
+    }
+    .row .late {
+      color: #b33b3b;
+    }
+    .late {
+      color: #b33b3b;
+    }
+  </style>
+  <header>
+    <h1>Проверка бланков</h1>
+    <form id="login">
+      <select id="account" aria-label="Аккаунт">
+        <option>jury</option>
+        <option>organizer</option></select
+      ><input
+        id="password"
+        type="password"
+        value="demo12345"
+        aria-label="Пароль"
+        autocomplete="current-password"
+      /><button>Войти</button>
+    </form>
+    <span id="identity" class="hint">Без входа</span>
+    <div class="tabs" role="tablist">
+      <button id="tab-review" role="tab" aria-selected="true">Проверка</button
+      ><button id="tab-summary" role="tab" aria-selected="false">Сводка организатора</button>
+    </div>
+  </header>
+  <main>
+    <div id="notice" role="status" aria-live="polite"></div>
+    <div id="review">
+      <section>
+        <form id="filter">
+          <select id="activity" aria-label="Активность">
+            <option value="">Все активности</option></select
+          ><input id="teams" placeholder="Команды через запятую" aria-label="Команды" size="24" /><input
+            id="tasks"
+            placeholder="Коды задач через запятую"
+            aria-label="Коды задач"
+            size="24"
+          /><button>Применить фильтр</button>
+          <span class="hint">Пустое поле: все.</span>
+        </form>
+      </section>
+    </div>
+    <div id="check">
+      <div id="card" tabindex="-1" hidden>
+        <section class="photo">
+          <img id="photo" alt="Фото бланка" />
+          <a id="photo-link" class="hint" target="_blank" rel="noopener noreferrer">Открыть фото отдельно</a>
+        </section>
+        <section class="task">
+          <div class="meta">
+            <span>Активность: <b id="activity-name"></b></span><span>Задача: <b id="task-code"></b></span
+            ><span>Бланк: <b id="blank-code"></b></span><span id="lease"></span>
+          </div>
+          <p class="label">Формулировка<span id="more"> · длинная, листать клавишами ↑ ↓</span></p>
+          <p id="statement" class="text"></p>
+          <p class="label">Эталонный ответ<span id="more-answer"> · длинный, листать Shift+↑ ↓</span></p>
+          <p id="answer" class="text"></p>
+          <div class="verdicts">
+            <button id="correct">Верно<small>клавиша ← или 1</small></button
+            ><button id="wrong">Неверно<small>клавиша → или 2</small></button>
+          </div>
+          <button id="retry" hidden>Отправить ещё раз</button>
+        </section>
+      </div>
+      <section id="empty">
+        <h2 id="empty-title">Войдите под учёткой жюри</h2>
+        <p id="empty-text" class="hint">После входа здесь появится первый бланк.</p>
+        <button id="again">Проверить очередь</button>
+      </section>
+    </div>
+    <div id="summary" hidden>
+      <section>
+        <div class="bar">
+          <h2>На руках у проверяющих</h2>
+          <button id="load-held">Обновить</button>
+        </div>
+        <p class="hint">Забранный бланк вернётся в очередь, этому проверяющему он больше не придёт.</p>
+        <div id="held"></div>
+      </section>
+      <section>
+        <div class="bar">
+          <h2>Проверенные</h2>
+          <button id="load-checked">С начала</button>
+        </div>
+        <div id="checked"></div>
+      </section>
+    </div>
+  </main>
+  <script>
+    const tournament = 'demo';
+    const base = '/tournaments/' + tournament + '/reviews';
+    let token = '',
+      csrf = '',
+      card = null,
+      pending = null,
+      busy = false,
+      queueEmpty = false,
+      polledAt = 0;
+    const $ = (id) => document.getElementById(id);
+    const LABEL = { correct: 'Верно', wrong: 'Неверно' };
+    const MESSAGES = {
+      LEASE_EXPIRED: 'Аренда истекла, бланк вернулся в очередь. Показан следующий.',
+      LEASE_NOT_HELD: 'Этот бланк уже не у вас: аренда истекла или его забрал организатор. Показан следующий.',
+      ALREADY_CHECKED: 'Этот бланк уже проверен. Показан следующий.',
+      TASK_UNAVAILABLE: 'У задачи этого бланка нет формулировки или ответа. Сообщите организатору.',
+      HOLDER_CHANGED: 'Бланк уже у другого проверяющего или вернулся в очередь. Список обновлён.',
+      FORBIDDEN: 'Нет права на это действие в турнире.',
+      UNAUTHENTICATED: 'Сессия закончилась. Войдите заново.',
+      INVALID_INPUT: 'Проверьте фильтр: в списках не больше 200 команд и 100 кодов задач.',
+      NOT_FOUND: 'Бланк не найден в очереди турнира.',
+    };
+
+    class HttpError extends Error {
+      constructor(status, code) {
+        super(code || String(status));
+        this.status = status;
+        this.code = code || '';
+      }
+    }
+
+    function say(text, error = false) {
+      $('notice').textContent = text;
+      $('notice').className = error ? 'error' : '';
+    }
+    function explain(error) {
+      if (error instanceof HttpError) return MESSAGES[error.code] || 'Сервер ответил ошибкой ' + error.status + '.';
+      return 'Нет связи с сервером.';
+    }
+
+    async function call(path, method = 'GET', body) {
+      const headers = { 'X-CSRF-Token': csrf };
+      if (token) headers.Authorization = 'Bearer ' + token;
+      if (body !== undefined) headers['Content-Type'] = 'application/json';
+      const response = await fetch(path, {
+        method,
+        headers,
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      });
+      const data = response.status === 204 ? null : await response.json().catch(() => null);
+      if (!response.ok) throw new HttpError(response.status, data && data.code);
+      return data;
+    }
+
+    function list(value) {
+      return value
+        .split(',')
+        .map((item) => item.trim())
+        .filter(Boolean);
+    }
+    function filter() {
+      const value = { teamIds: list($('teams').value), taskCodes: list($('tasks').value) };
+      if ($('activity').value) value.activityId = $('activity').value;
+      return value;
+    }
+    function time(value) {
+      return new Date(value).toLocaleTimeString('ru-RU');
+    }
+    function safeUrl(value) {
+      try {
+        const url = new URL(value, location.href);
+        return url.protocol === 'https:' || url.protocol === 'http:' ? url.href : '';
+      } catch {
+        return '';
+      }
+    }
+
+    function setBusy(value) {
+      busy = value;
+      $('correct').disabled = value;
+      $('wrong').disabled = value;
+      $('retry').disabled = value;
+    }
+
+    function showEmpty(title, text) {
+      card = null;
+      $('card').hidden = true;
+      $('empty').hidden = false;
+      $('empty-title').textContent = title;
+      $('empty-text').textContent = text;
+    }
+
+    function render(response) {
+      card = response.card;
+      queueEmpty = !card;
+      if (!card) {
+        showEmpty(
+          'Очередь пуста',
+          'Бланков под этот фильтр сейчас нет. Новые появятся сами, страница проверяет очередь каждые 10 секунд.',
+        );
+        return;
+      }
+      $('empty').hidden = true;
+      $('card').hidden = false;
+      const url = safeUrl(card.photoUrl);
+      $('photo').src = url;
+      $('photo-link').href = url || '#';
+      $('activity-name').textContent = card.activityName;
+      $('task-code').textContent = card.taskCode;
+      $('blank-code').textContent = card.blankCode;
+      $('statement').textContent = card.statement;
+      $('answer').textContent = card.answer;
+      $('statement').scrollTop = 0;
+      $('answer').scrollTop = 0;
+      $('more').hidden = $('statement').scrollHeight <= $('statement').clientHeight;
+      $('more-answer').hidden = $('answer').scrollHeight <= $('answer').clientHeight;
+      tick();
+      $('card').focus();
+    }
+
+    function tick() {
+      if (!card) return;
+      const left = Date.parse(card.leaseExpiresAt) - Date.now();
+      const lease = $('lease');
+      if (left <= 0) {
+        lease.textContent = 'Аренда истекла';
+        lease.className = 'expired';
+      } else {
+        const seconds = Math.ceil(left / 1000);
+        lease.textContent = 'Аренда: ' + Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+        lease.className = '';
+      }
+    }
+
+    async function takeNext() {
+      if (!token || busy || pending) return;
+      polledAt = Date.now();
+      setBusy(true);
+      try {
+        render(await call(base + '/next', 'POST', filter()));
+      } catch (error) {
+        if (error instanceof HttpError && (error.status === 401 || error.status === 403)) {
+          showEmpty('Нет доступа к проверке', explain(error));
+        } else say(explain(error), true);
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    async function judge(verdict) {
+      if (!card || busy) return;
+      if (pending && pending.verdict !== verdict) {
+        say('Сначала повторите отправку «' + LABEL[pending.verdict] + '»: сервер мог её уже принять.', true);
+        return;
+      }
+      pending = { sheetId: card.sheetId, verdict };
+      setBusy(true);
+      try {
+        const response = await call(base + '/' + encodeURIComponent(pending.sheetId) + '/verdict', 'POST', {
+          verdict,
+          ...filter(),
+        });
+        pending = null;
+        $('retry').hidden = true;
+        say('');
+        render(response);
+      } catch (error) {
+        if (!(error instanceof HttpError) || error.status >= 500) {
+          $('retry').hidden = false;
+          $('retry').textContent = 'Отправить «' + LABEL[verdict] + '» ещё раз';
+          say(
+            'Нет связи: вердикт «' +
+              LABEL[verdict] +
+              '» не подтверждён. Нажмите «Отправить ещё раз» или ту же клавишу.',
+            true,
+          );
+          return;
+        }
+        pending = null;
+        $('retry').hidden = true;
+        say(explain(error), !['LEASE_EXPIRED', 'LEASE_NOT_HELD', 'ALREADY_CHECKED'].includes(error.code));
+        setBusy(false);
+        if (['LEASE_EXPIRED', 'LEASE_NOT_HELD', 'ALREADY_CHECKED'].includes(error.code)) await takeNext();
+        return;
+      } finally {
+        setBusy(false);
+        $('card').focus();
+      }
+    }
+
+    document.addEventListener('keydown', (event) => {
+      if (event.altKey || event.ctrlKey || event.metaKey) return;
+      if (event.shiftKey && !['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown'].includes(event.key)) return;
+      if (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement) return;
+      if ($('review').hidden || !card) return;
+      const scroll = { ArrowUp: -40, ArrowDown: 40, PageUp: -200, PageDown: 200 }[event.key];
+      if (scroll) {
+        event.preventDefault();
+        $(event.shiftKey ? 'answer' : 'statement').scrollBy(0, scroll);
+        return;
+      }
+      if (event.repeat) return;
+      const verdict = { ArrowLeft: 'correct', 1: 'correct', ArrowRight: 'wrong', 2: 'wrong' }[event.key];
+      if (!verdict) return;
+      event.preventDefault();
+      judge(verdict);
+    });
+    $('correct').onclick = () => judge('correct');
+    $('wrong').onclick = () => judge('wrong');
+    $('retry').onclick = () => pending && judge(pending.verdict);
+    $('again').onclick = () => takeNext();
+    $('filter').onsubmit = (event) => {
+      event.preventDefault();
+      say('Фильтр применится к следующему бланку.');
+      if (!card) takeNext();
+    };
+
+    function row(parent, parts) {
+      const element = document.createElement('div');
+      element.className = 'row';
+      for (const [text, className] of parts) {
+        const span = document.createElement('span');
+        span.textContent = text;
+        if (className) span.className = className;
+        element.append(span);
+      }
+      parent.append(element);
+      return element;
+    }
+    function button(parent, title, action) {
+      const b = document.createElement('button');
+      b.textContent = title;
+      b.onclick = action;
+      parent.append(b);
+    }
+
+    async function heldList() {
+      try {
+        const page = await call(base + '/held?limit=100');
+        $('held').replaceChildren();
+        const now = Date.now();
+        for (const item of page.items) {
+          const minutes = Math.floor((now - Date.parse(item.leasedAt)) / 60000);
+          const expired = Date.parse(item.leaseExpiresAt) <= now;
+          const element = row($('held'), []);
+          const who = document.createElement('div');
+          const lines = [
+            [item.reviewerId, ''],
+            ['Бланк ' + item.blankCode + ', задача ' + item.taskCode, 'hint'],
+            [
+              'С ' +
+                time(item.leasedAt) +
+                ', ' +
+                minutes +
+                ' мин · ' +
+                (expired ? 'аренда истекла' : 'аренда до ' + time(item.leaseExpiresAt)),
+              expired ? 'hint late' : 'hint',
+            ],
+          ];
+          for (const [text, className] of lines) {
+            const line = document.createElement('span');
+            line.textContent = text;
+            line.className = className;
+            who.append(line);
+          }
+          element.append(who);
+          button(element, 'Забрать', async () => {
+            try {
+              await call(base + '/' + encodeURIComponent(item.sheetId) + '/revoke', 'POST', {
+                reviewerId: item.reviewerId,
+              });
+              say('Бланк ' + item.blankCode + ' забран у ' + item.reviewerId + ' и вернулся в очередь.');
+            } catch (error) {
+              say(explain(error), true);
+            }
+            await heldList();
+          });
+        }
+        if (!page.items.length) $('held').textContent = 'Сейчас ни у кого нет бланков.';
+        if (page.nextCursor) row($('held'), [['Показаны первые 100.']]);
+      } catch (error) {
+        $('held').textContent = explain(error);
+      }
+    }
+
+    async function checkedList(after = null) {
+      try {
+        const page = await call(base + '/checked?limit=20' + (after ? '&after=' + encodeURIComponent(after) : ''));
+        $('checked').replaceChildren();
+        for (const item of page.items) {
+          row($('checked'), [
+            [time(item.checkedAt)],
+            [item.reviewerId],
+            ['бланк ' + item.blankCode + ', задача ' + item.taskCode],
+            [LABEL[item.verdict]],
+          ]);
+        }
+        if (!page.items.length) $('checked').textContent = 'Проверенных бланков пока нет.';
+        if (page.nextCursor) button($('checked'), 'Следующая страница', () => checkedList(page.nextCursor));
+      } catch (error) {
+        $('checked').textContent = explain(error);
+      }
+    }
+    $('load-held').onclick = heldList;
+    $('load-checked').onclick = () => checkedList();
+
+    function selectTab(summary) {
+      $('tab-review').setAttribute('aria-selected', String(!summary));
+      $('tab-summary').setAttribute('aria-selected', String(summary));
+      $('review').hidden = summary;
+      $('check').hidden = summary;
+      $('summary').hidden = !summary;
+      if (summary) {
+        heldList();
+        checkedList();
+      }
+    }
+    $('tab-review').onclick = () => selectTab(false);
+    $('tab-summary').onclick = () => selectTab(true);
+
+    async function activities() {
+      try {
+        const page = await call('/tournaments/' + tournament + '/activities?limit=100');
+        for (const activity of page.items) {
+          const option = document.createElement('option');
+          option.value = activity.id;
+          option.textContent = activity.name;
+          $('activity').append(option);
+        }
+      } catch {
+        $('activity').title = 'Список активностей недоступен';
+      }
+    }
+
+    $('login').onsubmit = async (event) => {
+      event.preventDefault();
+      try {
+        const data = await call('/auth/login', 'POST', {
+          login: $('account').value,
+          password: $('password').value,
+          deviceLabel: 'Рабочее место жюри',
+        });
+        token = data.accessToken;
+        $('identity').textContent = 'Вход: ' + $('account').value;
+        say('');
+        if ($('account').value === 'organizer') selectTab(true);
+        else await takeNext();
+      } catch (error) {
+        say(error instanceof HttpError && error.status === 401 ? 'Неверный логин или пароль.' : explain(error), true);
+      }
+    };
+
+    setInterval(() => {
+      tick();
+      if (queueEmpty && !card && !$('review').hidden && !document.hidden && Date.now() - polledAt >= 10_000) takeNext();
+    }, 1000);
+
+    (async () => {
+      try {
+        csrf = (await call('/dev/context')).csrf;
+      } catch {
+        say('Стенд недоступен: страница работает только с запущенным сервером.', true);
+      }
+      await activities();
+    })();
+  </script>
+</html>
