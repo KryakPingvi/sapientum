@@ -112,6 +112,10 @@ export class AnswerSheet {
     return this.state.state === 'awaiting-photo' && now.getTime() >= Date.parse(this.state.expiresAt);
   }
 
+  isHeldBy(actorId: string, now: Date): boolean {
+    return this.state.state === 'awaiting-photo' && !this.isExpired(now) && this.state.requestedBy === actorId;
+  }
+
   release(at: Date): AnswerSheet {
     if (!this.isExpired(at)) throw new SubmissionError('BLANK_TAKEN', 'This blank is already reserved or submitted.');
     return this.reject('reservation-expired', at, null);

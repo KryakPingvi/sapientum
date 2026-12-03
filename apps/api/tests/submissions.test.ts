@@ -301,10 +301,42 @@ test('one blank code may repeat across tasks, as in domino attempts and crosses 
   await service.requestTicket({ ...request, activityId: 'a2', blankCode: 'answer', taskCode: 'c1' });
   await service.requestTicket({ ...request, activityId: 'a2', blankCode: 'answer', taskCode: 'c2' });
   await assert.rejects(
-    service.requestTicket({ ...request, activityId: 'a2', blankCode: 'answer', taskCode: 'c2' }),
+    service.requestTicket({ ...request, actorId: 'rep2', activityId: 'a2', blankCode: 'answer', taskCode: 'c2' }),
     isError('BLANK_TAKEN'),
   );
   assert.equal((await sheetRows()).length, 4);
+});
+
+test('a lost ticket response is recovered: the same representative gets a new ticket for the same reservation', async (t) => {
+  const { iso, request, service, tick, world, sheetRows } = await fixture(t);
+  const first = await service.requestTicket(request);
+  const ruleCalls = world.ruleCalls.length;
+  tick(60_000);
+  const again = await service.requestTicket(request);
+  assert.deepEqual(again.sheet, first.sheet);
+  assert.notEqual(again.ticket, first.ticket);
+  const verifier = new JoseIntakeTokens(key, issuer);
+  const expiresAt = Date.parse(first.sheet.expiresAt);
+  assert.equal(await verifier.verifyUpload(again.ticket, new Date(expiresAt - 1000)), first.sheet.id);
+  await assert.rejects(verifier.verifyUpload(again.ticket, new Date(expiresAt)));
+  assert.equal(world.ruleCalls.length, ruleCalls);
+  await assert.rejects(service.requestTicket({ ...request, actorId: 'rep2' }), isError('BLANK_TAKEN'));
+  const otherTask = await service.requestTicket({ ...request, taskCode: '8' });
+  assert.notEqual(otherTask.sheet.id, first.sheet.id);
+  await service.photoReady({ sheetId: first.sheet.id, photoId: 'p1', uploadedAt: iso() });
+  await assert.rejects(service.requestTicket(request), isError('BLANK_TAKEN'));
+  tick(RESERVATION_MS);
+  const renewed = await service.requestTicket({ ...request, taskCode: '8' });
+  assert.notEqual(renewed.sheet.id, otherTask.sheet.id);
+  assert.equal(renewed.sheet.reservedAt, iso());
+  assert.deepEqual(
+    (await sheetRows()).map((row) => [row.id, row.state]),
+    [
+      [first.sheet.id, 'submitted'],
+      [otherTask.sheet.id, 'rejected'],
+      [renewed.sheet.id, 'awaiting-photo'],
+    ],
+  );
 });
 
 test('an expired unused reservation is released, its late photo is refused and an unreleased one still accepts it', async (t) => {
@@ -560,7 +592,13 @@ test('representative HTTP trusts only the session principal and maps refusals to
   assert.equal((created.body as { sheet: { state: string } }).sheet.state, 'awaiting-photo');
   assert.equal(typeof (created.body as { ticket: unknown }).ticket, 'string');
   assert.equal((await sheetRows())[0]!.requested_by, 'rep');
-  assert.deepEqual((await routes(base)).body, {
+  const again = await routes(base);
+  assert.equal(again.status, 201);
+  assert.equal(
+    (again.body as { sheet: { id: string } }).sheet.id,
+    (created.body as { sheet: { id: string } }).sheet.id,
+  );
+  assert.deepEqual((await routes({ ...base, principal: { userId: 'rep2' } })).body, {
     code: 'BLANK_TAKEN',
     message: 'This blank is already reserved or submitted.',
   });
