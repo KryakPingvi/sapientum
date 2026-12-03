@@ -7,7 +7,7 @@ import type {
 } from '@sapientum/contracts/activities';
 import type { PostgresDatabase, SqlClient } from '../../../infrastructure/postgres.js';
 import type { ActivityGame, ResultsActivityDirectory } from '../../results/index.js';
-import type { ReviewTask, ReviewTaskReader } from '../../reviews/index.js';
+import type { ReviewTask, ReviewTaskKey, ReviewTaskReader } from '../../reviews/index.js';
 import { StaffError, requirePostgresStaffPermission } from '../../staff/index.js';
 import type {
   ActivityContext,
@@ -214,6 +214,17 @@ export class PostgresActivityReviewTasks implements ReviewTaskReader {
       [tournamentId, activityId, taskCode],
     );
     return rows[0] ?? null;
+  }
+
+  async filledTasks(tournamentId: string, activityIds: readonly string[]): Promise<readonly ReviewTaskKey[]> {
+    const { rows } = await this.sql.query<ReviewTaskKey>(
+      `SELECT task.activity_id AS "activityId", task.code AS "taskCode"
+       FROM activity_tasks task JOIN activities activity ON activity.id = task.activity_id
+       WHERE activity.tournament_id = $1 AND task.activity_id = ANY($2::text[])
+         AND task.statement IS NOT NULL AND task.answer IS NOT NULL`,
+      [tournamentId, activityIds],
+    );
+    return rows;
   }
 }
 

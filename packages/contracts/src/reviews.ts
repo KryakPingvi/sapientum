@@ -46,6 +46,7 @@ export interface ReviewRevocationDto {
 export interface CheckedReviewDto {
   readonly sheetId: string;
   readonly activityId: string;
+  readonly teamId: string;
   readonly blankCode: string;
   readonly taskCode: string;
   readonly reviewerId: string;
@@ -68,6 +69,7 @@ export interface PendingReviewDto {
   readonly waiting: number;
   readonly held: number;
   readonly revoked: number;
+  readonly unavailable: number;
 }
 
 export interface ReviewPage<T> {

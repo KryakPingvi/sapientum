@@ -15,6 +15,7 @@ import type {
   ReviewQueue,
   ReviewRepository,
   ReviewSummaryReader,
+  ReviewTaskKey,
   ReviewTaskReader,
   ReviewTransaction,
   ReviewVerdictReader,
@@ -166,6 +167,7 @@ class PostgresReviewSummary implements ReviewSummaryReader {
     return rows.map((row) => ({
       sheetId: row.sheet_id,
       activityId: row.activity_id,
+      teamId: row.team_id,
       blankCode: row.blank_code,
       taskCode: row.task_code,
       reviewerId: row.reviewer_id!,
@@ -196,7 +198,7 @@ class PostgresReviewSummary implements ReviewSummaryReader {
     now: string,
     limit: number,
     after: string | null,
-  ): Promise<readonly PendingReviewDto[]> {
+  ): Promise<readonly Omit<PendingReviewDto, 'unavailable'>[]> {
     const { rows } = await this.sql.query<{ activity_id: string; waiting: number; held: number; revoked: number }>(
       `SELECT r.activity_id, count(*)::int AS waiting,
          count(*) FILTER (WHERE r.lease_expires_at > $2)::int AS held,
@@ -213,6 +215,23 @@ class PostgresReviewSummary implements ReviewSummaryReader {
       held: row.held,
       revoked: row.revoked,
     }));
+  }
+
+  async unavailable(
+    tournamentId: string,
+    activityIds: readonly string[],
+    filled: readonly ReviewTaskKey[],
+  ): Promise<readonly { activityId: string; unavailable: number }[]> {
+    const { rows } = await this.sql.query<{ activityId: string; unavailable: number }>(
+      `SELECT r.activity_id AS "activityId", count(*)::int AS unavailable FROM review_items r
+       WHERE r.tournament_id = $1 AND r.verdict IS NULL AND r.activity_id = ANY($2::text[])
+         AND NOT EXISTS (
+           SELECT 1 FROM unnest($3::text[], $4::text[]) AS f(activity_id, task_code)
+           WHERE f.activity_id = r.activity_id AND f.task_code = r.task_code)
+       GROUP BY r.activity_id`,
+      [tournamentId, activityIds, filled.map((task) => task.activityId), filled.map((task) => task.taskCode)],
+    );
+    return rows;
   }
 }
 

@@ -93,20 +93,36 @@ export class ReviewService {
     const now = this.runtime.now();
     return this.summary(
       input,
-      (summary, limit, after) => summary.pending(input.tournamentId, now, limit, after),
+      async (summary, limit, after, context) => {
+        const rows = await summary.pending(input.tournamentId, now, limit, after);
+        const activityIds = rows.map((row) => row.activityId);
+        const filled = await context.tasks.filledTasks(input.tournamentId, activityIds);
+        const counts = new Map(
+          (await summary.unavailable(input.tournamentId, activityIds, filled)).map((row) => [
+            row.activityId,
+            row.unavailable,
+          ]),
+        );
+        return rows.map((row) => ({ ...row, unavailable: counts.get(row.activityId) ?? 0 }));
+      },
       (item) => item.activityId,
     );
   }
 
   private async summary<T extends { sheetId: string } | { activityId: string }>(
     input: PageInput,
-    read: (summary: ReviewSummaryReader, limit: number, after: string | null) => Promise<readonly T[]>,
+    read: (
+      summary: ReviewSummaryReader,
+      limit: number,
+      after: string | null,
+      context: ReviewContext,
+    ) => Promise<readonly T[]>,
     cursor: (item: T) => string = (item) => (item as { sheetId: string }).sheetId,
   ): Promise<ReviewPage<T>> {
     const { limit, after } = parseReviewPage(input);
     return this.transactions.run(async (context) => {
       await this.requirePermission(context, input, 'tournament.manage');
-      const rows = await read(context.summary, limit + 1, after);
+      const rows = await read(context.summary, limit + 1, after, context);
       const items = rows.slice(0, limit);
       return { items, nextCursor: rows.length > limit ? cursor(items[items.length - 1]!) : null };
     });

@@ -43,7 +43,17 @@ export interface ReviewRepository {
 export interface ReviewSummaryReader {
   checked(tournamentId: string, limit: number, after: string | null): Promise<readonly CheckedReviewDto[]>;
   held(tournamentId: string, limit: number, after: string | null): Promise<readonly HeldReviewDto[]>;
-  pending(tournamentId: string, now: string, limit: number, after: string | null): Promise<readonly PendingReviewDto[]>;
+  pending(
+    tournamentId: string,
+    now: string,
+    limit: number,
+    after: string | null,
+  ): Promise<readonly Omit<PendingReviewDto, 'unavailable'>[]>;
+  unavailable(
+    tournamentId: string,
+    activityIds: readonly string[],
+    filled: readonly ReviewTaskKey[],
+  ): Promise<readonly { activityId: string; unavailable: number }[]>;
 }
 
 export interface ReviewTask {
@@ -53,8 +63,14 @@ export interface ReviewTask {
   answer: string | null;
 }
 
+export interface ReviewTaskKey {
+  activityId: string;
+  taskCode: string;
+}
+
 export interface ReviewTaskReader {
   readTask(tournamentId: string, activityId: string, taskCode: string): Promise<ReviewTask | null>;
+  filledTasks(tournamentId: string, activityIds: readonly string[]): Promise<readonly ReviewTaskKey[]>;
 }
 
 export interface ReviewPhotoLinks {
