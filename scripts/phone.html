@@ -214,6 +214,8 @@
   <script>
     const MAX_SIDE = 1600;
     const MAX_BYTES = 3 * 1024 * 1024;
+    const CONNECT_MS = 10_000;
+    const SLOWEST_BYTES_PER_MS = 50;
     const QUALITIES = [0.8, 0.6];
     const params = new URLSearchParams(location.search);
     const tournamentId = params.get('tournament') || 'game';
@@ -293,6 +295,7 @@
             method: 'PUT',
             headers: { Authorization: 'Bearer ' + sheet.ticket, 'Content-Type': 'image/jpeg' },
             body: photo.blob,
+            signal: AbortSignal.timeout(CONNECT_MS + Math.ceil(photo.blob.size / SLOWEST_BYTES_PER_MS)),
           });
           if (response.status < 500) {
             if (index > 0) intakeUrls = [...intakeUrls.slice(index), ...intakeUrls.slice(0, index)];

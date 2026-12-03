@@ -14,7 +14,6 @@ const requireKey = (name) => {
   if (!value || value.length < 32) throw new Error(`${name} (32+ characters) is required`);
   return value;
 };
-const serviceKey = requireKey('DEMO_SERVICE_KEY');
 const poolMax = Number(process.env.DEMO_POOL_MAX ?? 10);
 if (!Number.isSafeInteger(poolMax) || poolMax < 1 || poolMax > 50) throw new Error('DEMO_POOL_MAX must be 1..50');
 const identityOrigin = process.env.DEMO_AUTH_URL ?? 'http://127.0.0.1:3001';
@@ -32,14 +31,19 @@ const services = {
       const jwtKey = process.env.DEMO_JWT_KEY_BASE64
         ? Buffer.from(process.env.DEMO_JWT_KEY_BASE64, 'base64')
         : randomBytes(32);
-      return { handler: createIdentityHandler(await createIdentityService(database, { jwtKey }), serviceKey) };
+      return {
+        handler: createIdentityHandler(
+          await createIdentityService(database, { jwtKey }),
+          requireKey('DEMO_SERVICE_KEY'),
+        ),
+      };
     },
   },
   tournament: {
     ports: [3000, 3002],
     database: 'postgres://postgres:postgres@127.0.0.1:55435/sapientum_tournament',
     start: async (database, port) => {
-      const identity = createIdentityClient({ origin: identityOrigin, serviceKey });
+      const identity = createIdentityClient({ origin: identityOrigin, serviceKey: requireKey('DEMO_SERVICE_KEY') });
       const tournament = await createTournamentService(database, identity, {
         sheetKey: sheetKey(),
         intakeServiceKey: requireKey('DEMO_INTAKE_SERVICE_KEY'),

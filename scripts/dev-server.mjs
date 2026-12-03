@@ -1,6 +1,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { serviceEnv } from './stand/service-env.mjs';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const cached = spawnSync('docker', ['image', 'inspect', 'postgres:16'], { stdio: 'ignore' }).status === 0;
 const docker = spawnSync(
@@ -19,8 +20,7 @@ const docker = spawnSync(
   { cwd: root, stdio: 'inherit' },
 );
 if (docker.status !== 0) throw new Error('Check Docker Desktop and the Docker error above.');
-const env = {
-  ...process.env,
+const secrets = {
   DEMO_SERVICE_KEY: randomBytes(32).toString('hex'),
   DEMO_JWT_KEY_BASE64: randomBytes(32).toString('base64'),
   DEMO_SHEET_KEY_BASE64: randomBytes(32).toString('base64'),
@@ -37,7 +37,7 @@ function stop(code = 0) {
 const start = (role, port) => {
   const child = spawn(process.execPath, ['scripts/dev-service.mjs', role], {
     cwd: root,
-    env: { ...env, ...(port ? { DEMO_PORT: String(port) } : {}) },
+    env: { ...serviceEnv(role, process.env, secrets), ...(port ? { DEMO_PORT: String(port) } : {}) },
     stdio: 'inherit',
   });
   children.push(child);
@@ -55,7 +55,7 @@ for (let i = 0; i < 100 && !stopping; i++) {
   try {
     const response = await fetch('http://127.0.0.1:3001/internal/account', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Service-Key': env.DEMO_SERVICE_KEY },
+      headers: { 'Content-Type': 'application/json', 'X-Service-Key': secrets.DEMO_SERVICE_KEY },
       body: JSON.stringify({ id: 'organizer' }),
       signal: AbortSignal.timeout(500),
     });

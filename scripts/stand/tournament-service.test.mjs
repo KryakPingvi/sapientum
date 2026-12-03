@@ -111,3 +111,45 @@ test('a second start does not run an applied migration again', async (t) => {
   const { rows } = await database.transaction((sql) => sql.query('SELECT name FROM stand_migrations ORDER BY name'));
   assert.ok(rows.some((row) => row.name === '008-activity-status.sql'));
 });
+
+test('a stand starts over a game the organizer has finished and leaves an existing game as it is', async (t) => {
+  const schema = `stand_${randomUUID().replaceAll('-', '')}`;
+  await admin(`CREATE SCHEMA ${schema}`);
+  const database = new PostgresDatabase({ connectionString: url, options: `-c search_path=${schema}` });
+  t.after(async () => {
+    await database.close();
+    await admin(`DROP SCHEMA ${schema} CASCADE`);
+  });
+  const identity = {
+    accounts: { exists: async (id) => ['organizer', 'jury', 'author', 'leader', 'rep'].includes(id) },
+    authenticator: { authenticate: async () => ({ userId: 'organizer' }) },
+  };
+  const sheets = { sheetKey: randomBytes(32), intakeServiceKey: 'i'.repeat(40) };
+  await createTournamentService(database, identity, sheets);
+  const games = () =>
+    database.transaction(async (sql) => {
+      const { rows } = await sql.query(
+        `SELECT t.id, t.status, t.version,
+           (SELECT count(*)::int FROM activities a WHERE a.tournament_id = t.id) AS activities,
+           (SELECT count(*)::int FROM teams m WHERE m.tournament_id = t.id) AS teams
+         FROM tournaments t WHERE t.id IN ('game', 'check-game') ORDER BY t.id`,
+      );
+      return rows;
+    });
+  await database.transaction(async (sql) => {
+    await sql.query("UPDATE tournaments SET status = 'finished', version = version + 1 WHERE id = 'game'");
+    await sql.query("DELETE FROM activity_journal WHERE activity_id = 'check-game-bonuses'");
+    await sql.query("DELETE FROM activity_tasks WHERE activity_id = 'check-game-bonuses'");
+    await sql.query("DELETE FROM activities WHERE id = 'check-game-bonuses'");
+  });
+  const before = await games();
+  assert.deepEqual(
+    before.map(({ id, status, activities, teams }) => [id, status, activities, teams]),
+    [
+      ['check-game', 'started', 0, 3],
+      ['game', 'finished', 1, 3],
+    ],
+  );
+  await createTournamentService(database, identity, sheets);
+  assert.deepEqual(await games(), before);
+});

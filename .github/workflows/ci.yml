@@ -64,7 +64,7 @@ jobs:
 
       - name: Check separate processes, failures and replicas
         run: |
-          node --test scripts/dev-security.test.mjs scripts/stand/tournament-service.test.mjs scripts/stand/intake-http.test.mjs
+          node --test scripts/dev-security.test.mjs scripts/stand/tournament-service.test.mjs scripts/stand/intake-http.test.mjs scripts/stand/service-env.test.mjs
           npm run dev:process-check
 
       - name: Generate coverage summary

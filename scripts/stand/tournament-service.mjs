@@ -178,7 +178,8 @@ async function seedGame(game, title, runtime, { tournaments, staff, staffStore, 
       .changeStatus({ actorId: 'organizer', tournamentId: game, status: to, expectedVersion: tournament.version })
       .catch(raceLostOn('VERSION_CONFLICT', 'INVALID_TRANSITION'));
   };
-  if (!(await read())) await tournaments.createDraft({ id: game, name: title }).catch(raceLostOn('ALREADY_EXISTS'));
+  const created = await tournaments.createDraft({ id: game, name: title }).catch(raceLostOn('ALREADY_EXISTS'));
+  if (!created) return;
   await new AppointFirstAdministrator(staffStore, accounts, runtime)
     .execute({ tournamentId: game, userId: 'organizer', actorId: 'demo-owner' })
     .catch(raceLostOn('ALREADY_INITIALIZED'));
@@ -196,10 +197,10 @@ async function seedGame(game, title, runtime, { tournaments, staff, staffStore, 
       const id = `${game}-team-${index + 1}`;
       await new TeamService(teamStore, withId(runtime, id))
         .submit({ actorId: 'leader', tournamentId: game, name, organization: 'Школа 57', leaderName: 'Ирина Петрова' })
-        .catch(raceLostOn('DUPLICATE_NAME', '23505'));
+        .catch(raceLostOn('DUPLICATE_NAME', '23505', 'REGISTRATION_CLOSED', 'TOURNAMENT_FINISHED'));
       await new TeamService(teamStore, runtime)
         .confirm({ actorId: 'organizer', tournamentId: game, teamId: id })
-        .catch(raceLostOn('ALREADY_CONFIRMED'));
+        .catch(raceLostOn('ALREADY_CONFIRMED', 'NOT_FOUND', 'TOURNAMENT_FINISHED'));
     }
   }
   await move('registration-opened', 'registration-closed');
@@ -208,11 +209,11 @@ async function seedGame(game, title, runtime, { tournaments, staff, staffStore, 
   const activities = new ActivityService(activityStore, withId(runtime, activityId));
   await activities
     .create({ actorId: 'organizer', tournamentId: game, name: 'Бонусы', type: 'bonuses' })
-    .catch(raceLostOn('23505'));
+    .catch(raceLostOn('23505', 'TOURNAMENT_FINISHED'));
   const target = { tournamentId: game, activityId };
-  const { tasks, status } = await activities.getWithTasks({ ...target, actorId: 'author' });
-  if (status !== 'draft') return;
-  for (const task of tasks.filter((item) => item.statement === null))
+  const card = await activities.getWithTasks({ ...target, actorId: 'author' }).catch(raceLostOn('NOT_FOUND'));
+  if (card?.status !== 'draft') return;
+  for (const task of card.tasks.filter((item) => item.statement === null))
     await activities
       .writeTask({
         ...target,
@@ -227,7 +228,7 @@ async function seedGame(game, title, runtime, { tournaments, staff, staffStore, 
     .catch(raceLostOn('INVALID_TRANSITION'));
   await activities
     .changeStatus({ ...target, actorId: 'organizer', status: 'running' })
-    .catch(raceLostOn('INVALID_TRANSITION'));
+    .catch(raceLostOn('INVALID_TRANSITION', 'TOURNAMENT_NOT_STARTED', 'TOURNAMENT_FINISHED'));
 }
 
 export async function createTournamentService(database, identity, sheets) {

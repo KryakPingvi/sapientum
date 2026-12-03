@@ -4,6 +4,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import pg from 'pg';
 import { request as httpRequest } from 'node:http';
+import { serviceEnv } from './stand/service-env.mjs';
 
 const env = {
   ...process.env,
@@ -26,7 +27,7 @@ const stand = { auth: null, adminToken: '', sessionId: '' };
 
 function start(role, port, overrides = {}) {
   const child = spawn(process.execPath, ['scripts/dev-service.mjs', role], {
-    env: { ...env, ...overrides, DEMO_PORT: String(port) },
+    env: { ...serviceEnv(role, env, env), ...overrides, DEMO_PORT: String(port) },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let output = '';
