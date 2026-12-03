@@ -801,6 +801,36 @@ test('a running activity cannot go back and its tasks stay frozen', async (t) =>
   assert.equal((await service.getPublic({ ...organizer, viewerId: null })).status, 'running');
 });
 
+test('a failed journal append rolls back the status change', async (t) => {
+  const { store, service, create } = await fixture(t);
+  const activity = await create('bonuses');
+  await fillTasks(service, activity.id);
+  const author = { actorId: 'author', tournamentId: T1, activityId: activity.id };
+  const failing = new ActivityService(
+    {
+      run: (operation) =>
+        store.run((context) =>
+          operation({
+            ...context,
+            journal: Object.assign(Object.create(context.journal), {
+              append: async () => {
+                throw new Error('journal is down');
+              },
+            }),
+          }),
+        ),
+    },
+    runtime,
+  );
+  await assert.rejects(failing.changeStatus({ ...author, status: 'planned' }), /journal is down/);
+  assert.equal(
+    (await service.getPublic({ tournamentId: T1, activityId: activity.id, viewerId: null })).status,
+    'draft',
+  );
+  assert.deepEqual(await service.journal({ ...author, limit: null, after: null }), { items: [], nextCursor: null });
+  await service.writeTask({ ...author, code: '3-1', statement: 'Правка', answer: '1', expectedVersion: 2 });
+});
+
 test('every status transition is journaled with actor, time and both statuses', async (t) => {
   const { service, create, tournaments } = await fixture(t);
   const activity = await create('bonuses');
