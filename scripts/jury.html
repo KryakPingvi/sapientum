@@ -314,6 +314,34 @@
     .late {
       color: #b33b3b;
     }
+    @media (max-width: 700px) {
+      html,
+      body {
+        height: auto;
+      }
+      header,
+      main {
+        padding-left: 10px;
+        padding-right: 10px;
+      }
+      #card,
+      #summary {
+        grid-template-columns: minmax(0, 1fr);
+      }
+      .photo img {
+        flex: none;
+        height: min(65vh, 520px);
+      }
+      #statement,
+      #answer {
+        flex: none;
+        max-height: none;
+        overflow: visible;
+      }
+      .verdicts button {
+        padding: 12px 6px;
+      }
+    }
   </style>
   <header>
     <h1>Проверка бланков</h1>
