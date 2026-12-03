@@ -85,7 +85,7 @@ function activitiesModule(database, runtime) {
     runtime,
   );
   return {
-    migrations: ['007-activities.sql'],
+    migrations: ['007-activities.sql', '008-activity-status.sql'],
     routes: [[/^\/tournaments\/[^/]+\/activities(?:\/|$)/, createActivityRoutes(activities)]],
   };
 }

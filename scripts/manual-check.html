@@ -128,7 +128,8 @@
     <div id="activity"></div>
     <p class="hint">
       Создаёт активность organizer. Ячейки задач с кодами видят и заполняют только составитель (author) и организатор.
-      Руководитель команды видит название, тип и статус, а запрос задач получает 403.
+      Запланировать и вернуть в черновик может author, запустить может organizer и только когда турнир идёт. Вне
+      черновика ячейки заморожены. Руководитель команды видит название, тип и статус, а запрос задач получает 403.
     </p>
   </section>
   <section>
@@ -354,6 +355,14 @@
     $('load-staff').onclick = run(staffList);
     const ACTIVITY_TYPES = { bonuses: 'Бонусы', domino: 'Домино', crosses: 'Крестики' };
     const ACTIVITY_STATUSES = { draft: 'Черновик', planned: 'Запланирована', running: 'Идёт' };
+    const ACTIVITY_TRANSITIONS = {
+      draft: [['planned', 'Запланировать']],
+      planned: [
+        ['draft', 'Вернуть в черновик'],
+        ['running', 'Запустить'],
+      ],
+      running: [],
+    };
     const activityPath = (id) => '/tournaments/demo/activities/' + encodeURIComponent(id);
     async function activityList(after = null) {
       const page = await call('/tournaments/demo/activities' + (after ? '?after=' + encodeURIComponent(after) : ''));
@@ -392,12 +401,31 @@
       $('activity').append(summary);
       const actions = document.createElement('div');
       $('activity').append(actions);
-      button(actions, 'Заполнить пустые ячейки примером', async () => {
-        for (const task of activity.tasks)
-          if (task.statement === null)
-            await call(`${activityPath(id)}/tasks/${encodeURIComponent(task.code)}`, 'PUT', sampleTask(task));
-        await activityTasks(id);
-      });
+      for (const [status, title] of ACTIVITY_TRANSITIONS[activity.status])
+        button(actions, title, async () => {
+          await call(activityPath(id) + '/status', 'POST', { status });
+          await activityList();
+          await activityTasks(id);
+        });
+      const journal = await call(activityPath(id) + '/journal');
+      const history = document.createElement('ol');
+      history.setAttribute('aria-label', 'Журнал переходов');
+      for (const entry of journal.items) {
+        const item = document.createElement('li');
+        item.textContent = `${ACTIVITY_STATUSES[entry.from]} → ${ACTIVITY_STATUSES[entry.to]} · ${entry.actorId} · ${new Date(entry.at).toLocaleString('ru-RU')}`;
+        history.append(item);
+      }
+      const historyTitle = document.createElement('p');
+      historyTitle.textContent = journal.items.length ? 'Журнал переходов:' : 'Журнал переходов пуст.';
+      $('activity').append(historyTitle, history);
+      const draft = activity.status === 'draft';
+      if (draft)
+        button(actions, 'Заполнить пустые ячейки примером', async () => {
+          for (const task of activity.tasks)
+            if (task.statement === null)
+              await call(`${activityPath(id)}/tasks/${encodeURIComponent(task.code)}`, 'PUT', sampleTask(task));
+          await activityTasks(id);
+        });
       const swap = document.createElement('div');
       const choices = [0, 1].map((index) => {
         const select = document.createElement('select');
@@ -418,19 +446,21 @@
         });
         await activityTasks(id);
       });
-      $('activity').append(swap);
+      if (draft) $('activity').append(swap);
       for (const task of activity.tasks) {
         const element = row($('activity'), `${task.code} · версия ${task.version}`);
         const statement = field(element, task.statement, 'Формулировка', true);
         const answer = field(element, task.answer, 'Ответ', false);
-        button(element, 'Сохранить', async () => {
-          await call(`${activityPath(id)}/tasks/${encodeURIComponent(task.code)}`, 'PUT', {
-            statement: statement.value,
-            answer: answer.value,
-            expectedVersion: task.version,
+        statement.readOnly = answer.readOnly = !draft;
+        if (draft)
+          button(element, 'Сохранить', async () => {
+            await call(`${activityPath(id)}/tasks/${encodeURIComponent(task.code)}`, 'PUT', {
+              statement: statement.value,
+              answer: answer.value,
+              expectedVersion: task.version,
+            });
+            await activityTasks(id);
           });
-          await activityTasks(id);
-        });
       }
     }
     $('create-activity').onsubmit = run(async () => {
