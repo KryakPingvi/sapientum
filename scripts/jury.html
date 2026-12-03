@@ -953,7 +953,7 @@
                 (activityNames.get(item.activityId) || item.activityId) +
                   ': бланков на задачи без формулировки или ответа: ' +
                   item.unavailable +
-                  '. Их не получит никто, пока составитель не заполнит задачу.',
+                  '. Их не получит никто: у задачи нет формулировки или ответа.',
                 'late',
               ],
             ]).classList.add('alone');
@@ -1069,7 +1069,7 @@
 
     $('logout').onclick = async () => {
       try {
-        if (sessionId) await call('/auth/sessions/' + encodeURIComponent(sessionId), 'DELETE', undefined, false);
+        if (sessionId) await call('/auth/sessions/' + encodeURIComponent(sessionId), 'DELETE');
         signedOut();
         say('Вы вышли, сессия на сервере закрыта.');
       } catch (error) {
