@@ -11,7 +11,7 @@
 
 ### 1. Отдельный пакет без ввода-вывода
 
-**Контекст.** Правила игр нужны нескольким частям сервиса. В этой ветке пакетом пользуются активности: ячейки задач они берут из `taskCodes`. Следом подключатся приём бланков (`acceptSheet`, можно ли принять бланк) и итоги (`score` и рейтинги). Правила не зависят от базы и HTTP, а ошибки в них стоят командам мест.
+**Контекст.** Правила игр нужны нескольким частям сервиса: активности берут ячейки задач из `taskCodes`, приём бланков спрашивает `acceptSheet`, можно ли принять бланк, итоги считают `score` и рейтинги. Правила не зависят от базы и HTTP, а ошибки в них стоят командам мест.
 
 **Решение.** Пакет `@sapientum/game-rules` с чистыми функциями `taskCodes`, `blankCodes`, `acceptSheet`, `score`, `activityRating`, `tournamentRating`. Каждая игра реализует интерфейс `GameRules`. Общие функции выбирают реализацию по `GameType` и сами проверяют коды задачи и бланка. Пакет собирается до `@sapientum/api`, его покрытие входит в общий отчёт.
 
@@ -91,7 +91,7 @@
 
 **Контекст.** Положение о турнире: место `n` даёт `100 - 2(n - 1)`, не меньше 0; равные очки получают рейтинг верхнего места. Итог турнира положение считает как сумму рейтингов за игры Бонусы и Домино, доска (раздел 10) как сумму «за обе игры», issue #15 как сумму рейтингов команды за активности.
 
-**Решение.** `activityRating` сортирует команды по очкам и даёт равным одно верхнее место. `tournamentRating` складывает рейтинги и тоже даёт равным суммам общее место. Какие команды учитывать (подтверждённые и незаблокированные), решает вызывающий.
+**Решение.** `activityRating` сортирует команды по очкам и даёт равным одно верхнее место. `tournamentRating` складывает рейтинги. Равные суммы разводит тай-брейк Домино: очки за доминошки по порядку `0-0`, `6-6`, `6-5` и вниз до `1-0`. Общее место получают только команды, у которых совпали и сумма, и все эти очки. Какие команды учитывать (подтверждённые и незаблокированные), решает вызывающий.
 
 **Решили сами.** В итог турнира входят рейтинги всех завершённых активностей турнира, как в issue #15. В турнире бывает больше двух активностей: есть Крестики-нолики (issue #17), а одна игра может идти несколькими активностями. Для турнира из Бонусов и Домино правило совпадает с положением. `tournamentRating` складывает те рейтинги, которые ему передали; какие активности завершены, решает вызывающий.
 
@@ -99,7 +99,7 @@
 
 **Реализация.** `src/rating/rating.ts`.
 
-**Проверка.** `activity rating follows the tournament regulations example with a shared second place`, `activity rating drops by two per place and never goes below zero, negative points included`, `three teams sharing a place keep it and the next team takes the place after all of them`, `tournament rating is the sum of activity ratings and equal sums share the upper place`.
+**Проверка.** `activity rating follows the tournament regulations example with a shared second place`, `activity rating drops by two per place and never goes below zero, negative points included`, `three teams sharing a place keep it and the next team takes the place after all of them`, `tournament rating is the sum of activity ratings and equal sums share the upper place`, `equal tournament ratings are split by domino points from 0-0 down to 1-0`.
 
 ## Завершение активности и набор бонусов
 
@@ -113,9 +113,11 @@
 
 **Обоснование.** Время загрузки уже решает окно резерва (решение 5 из [09-sheet-intake.md](09-sheet-intake.md)). Если сравнивать с временем доставки, фото, застрявшее в очереди приёма из-за отказа турнира, пропало бы.
 
+**Допущение.** `uploadedAt` ставят часы приёма, время завершения ставят часы турнира. Сравнение верно, пока часы обоих процессов синхронизированы (NTP на машинах стенда и сервера). Своего механизма сверки часов нет.
+
 **Реализация.** `TRANSITIONS`, `STATUS_ACTOR` в `domain/activity.ts`; `RunningActivities.finishedAt` и `AnswerSheet.receivePhoto` в модуле приёма, миграция `014-sheet-activity-finished.sql`.
 
-**Проверка.** `organizer finishes only a running activity, finished is final and journaled`, `after the finish no blank is reserved, a photo taken before it still counts and a later one is refused`, `finishing the activity waits for a reservation that holds it, and the next reservation is refused`.
+**Проверка.** `organizer finishes only a running activity, finished is final and journaled`, `after the finish no blank is reserved, a photo taken before it still counts and a later one is refused`, `finishing the activity waits for a reservation that holds it, and the next reservation is refused`, `finishing the activity waits for a photo being accepted, and the accepted sheet stays in the queue`, `organizer finishes only a running activity, finished is final and journaled` (переход из `planned` тоже запрещён).
 
 ### 9. Набор бонусов задаёт составитель в черновике
 
@@ -153,32 +155,34 @@
 
 **Контекст.** Два члена жюри могут одновременно проверять бланки одной команды. Организатор может завершить активность, пока идёт вердикт.
 
-**Решение.** Начисление держит строку активности `FOR SHARE`, затем строку `team_scores` команды `FOR UPDATE` (строку создаёт `INSERT … ON CONFLICT DO NOTHING`) и только после этого читает бланки. Завершение берёт строку активности `FOR NO KEY UPDATE`. Строку активности вердикт берёт после бланка в очереди, против общего порядка; почему цикла нет, разобрано в [locks.md](../locks.md), раздел «Начисление и итоги».
+**Решение.** Начисление читает активность без блокировки, берёт строку `team_scores` команды `FOR UPDATE` (строку создаёт `INSERT … ON CONFLICT DO NOTHING`) и только после этого читает бланки. Завершение активности начисление не ждёт.
 
-**Обоснование.** Второй вердикт той же команды ждёт первый и читает бланки уже с его вердиктом. Без этого он записал бы очки без соседа. Завершение ждёт начатый вердикт, поэтому рейтинг считается по очкам, записанным до завершения.
+**Обоснование.** Второй вердикт той же команды ждёт первый и читает бланки уже с его вердиктом. Без этого он записал бы очки без соседа. Блокировка активности ничего бы не защищала: рейтинг не хранится и считается при чтении (решение 12), поэтому вердикт, пришедший после завершения, меняет его так же, как пришедший до.
 
-**Проверка.** `two jurors checking neighbouring cells of one team at once both count in the score` падает, если строку очков не блокировать; `finishing waits for a verdict that holds the activity, and a later verdict still changes the rating` падает без `FOR SHARE` на активности.
+**Проверка.** `two jurors checking neighbouring cells of one team at once both count in the score` падает, если строку очков не блокировать.
 
 ### 12. Места и рейтинг считаются при чтении
 
 **Контекст.** «Активность завершена, начислить рейтинг» (доска, раздел 10). Вердикт может прийти после завершения: бланк сдан раньше, а жюри не успело. Апелляция тоже пересчитывает очки после завершения (раздел 09).
 
-**Решение.** Места, рейтинг за активность и итоги турнира не хранятся. Чтение берёт играющие команды, сохранённые суммы и статусы активностей в одном снимке `REPEATABLE READ, READ ONLY`, считает `activityRating` и `tournamentRating` и отдаёт страницу. Рейтинг виден только у завершённой активности, итоги складывают только завершённые.
+**Решение.** Места, рейтинг за активность и итоги турнира не хранятся. Чтение берёт играющие команды, сохранённые суммы и статусы активностей в одном снимке `REPEATABLE READ, READ ONLY`, считает `activityRating` и `tournamentRating` и отдаёт таблицу целиком. Рейтинг виден только у завершённой активности, итоги складывают только завершённые. Активность, не завершённая к концу турнира, в итоги не входит: организатор завершает её сам.
 
-**Обоснование.** Хранимый рейтинг пришлось бы пересчитывать для всех команд при каждом позднем вердикте, апелляции и блокировке. Места по 100 суммам считаются быстрее, чем читается страница бланков. Блокировка команды сразу убирает её из мест без отдельного события.
+**Обоснование.** Хранимый рейтинг пришлось бы пересчитывать для всех команд при каждом позднем вердикте, апелляции и блокировке. Места по 100 суммам считаются быстрее, чем читаются бланки одной команды. Блокировка команды сразу убирает её из мест без отдельного события.
 
 **Решили сами.** Поздний вердикт меняет рейтинг завершённой активности. Доска этого не запрещает, апелляции требуют того же.
 
-**Проверка.** `finishing waits for a verdict that holds the activity, and a later verdict still changes the rating`, `tournament results sum the ratings of finished activities only`, `blocked and unconfirmed teams are left out of the table and the rating`.
+**Проверка.** `a verdict after the finish still changes the points and the rating`, `tournament results sum the ratings of finished activities only`, `blocked and unconfirmed teams are left out of the table and the rating`.
 
 ### 13. Публичная таблица и остаток бонусов
 
 **Контекст.** Таблицу смотрят родители по ссылке (раздел 08), ответы не должны видеть ни родители, ни представители. Жюри видит остаток бонусов «2 из 6».
 
-**Решение.** Таблица активности и итоги открыты всем: команда, учебное заведение, очки по кодам задач, место и рейтинг. Формулировок, ответов и кодов бланков в них нет. Пока турнир в черновике, таблицу и итоги видят только сотрудники турнира: гость получает `NOT_FOUND`, как у самого турнира (`readPostgresTournamentVisible`). Остаток бонусов отдаётся по праву `reviews.check` и только для активности Бонусов. Жюри запрашивает его по id бланка с карточки: карточка проверки команду не называет, и путь по бланку её не раскрывает. Страницы ограничены `limit` от 1 до 100, курсор равен позиции в таблице.
+**Решение.** Таблица активности и итоги открыты всем: команда, учебное заведение, очки по кодам задач, место и рейтинг. Формулировок, ответов и кодов бланков в них нет. Пока турнир в черновике, таблицу и итоги видит только сотрудник с правом `tournament.manage`: остальные получают `NOT_FOUND`, как у самого турнира (`readPostgresTournamentVisible`). Таблица и итоги отдаются одним ответом со всеми играющими командами. Предела на число команд в турнире нет, на турнир рассчитано около 100 команд. Остаток бонусов отдаётся по праву `reviews.check`, только для активности Бонусов и только тому, кто сейчас держит бланк в аренде. Жюри запрашивает его по id бланка с карточки: карточка проверки команду не называет, и путь по бланку её не раскрывает. В остаток входят все живые бланки команды у приёма, и резервы, ждущие фото, тоже: так же их считает приём.
 
-**Обоснование.** Места меняются после каждого вердикта, поэтому курсор по команде не дал бы связной таблицы. Позиция устойчива внутри одного снимка.
+**Обоснование.** Места меняются после каждого вердикта. Каждая страница читалась бы своим снимком, и если между страницами команды поменялись местами, одна показалась бы дважды, а другая пропала. Сервер всё равно читает и считает всех, поэтому ответ целиком ничего не добавляет к его работе. Остаток бонусов называет команду бланка, поэтому его видит только проверяющий этого бланка.
+
+**Альтернативы.** Страницы с курсором, в котором записана версия снимка, и 409 при её смене. Это сложнее и нужно, только если команд станет столько, что ответ целиком окажется тяжёлым.
 
 **Решили сами.** Если в турнире несколько активностей Домино, тай-брейк складывает очки за каждую доминошку по всем. В положении игра Домино одна.
 
-**Проверка.** `the bonus set chosen by the author defines the blanks, the points and the balance`, `tables and tournament results are bounded pages over every playing team`, `HTTP adapter publishes tables and results and keeps bonus balance for the jury`, `a draft tournament hides its table and results from guests and shows them to its organizer`.
+**Проверка.** `the bonus set chosen by the author defines the blanks, the points and the balance`, `tables and tournament results return every playing team in one answer`, `bonus balance is shown only to the juror holding the sheet and counts reservations waiting for a photo`, `HTTP adapter publishes tables and results and keeps bonus balance for the jury`, `a draft tournament hides its table and results from guests and shows them to its organizer`.
