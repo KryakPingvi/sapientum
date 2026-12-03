@@ -511,7 +511,16 @@
       token = data.accessToken;
       sessionId = data.sessionId;
     }
-    async function enter(name) {
+    function subject(accessToken) {
+      try {
+        const payload = accessToken.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+        return JSON.parse(decodeURIComponent(escape(atob(payload)))).sub || '';
+      } catch {
+        return '';
+      }
+    }
+    async function enter() {
+      const name = subject(token);
       $('who').textContent = name ? 'Вы вошли как ' + name : 'Вы вошли';
       $('login-section').hidden = true;
       $('work').hidden = false;
@@ -816,8 +825,7 @@
       token = data.accessToken;
       sessionId = data.sessionId;
       $('login-password').value = '';
-      localStorage.setItem('phone.login', $('login-name').value.trim());
-      await enter($('login-name').value.trim());
+      await enter();
     });
     $('photo').onchange = guard(null, 'sheet-message', async () => {
       const file = $('photo').files[0];
@@ -880,6 +888,7 @@
           { teamId: $('team').value, ...codes },
         ).catch(async (error) => {
           if (error.code === 'ACTIVITY_NOT_RUNNING') await loadChoices().catch(() => {});
+          if (error.code === 'BLANK_TAKEN') await loadSheets().catch(() => {});
           if (error.code === 'BLANK_TAKEN' && mode !== 'bonuses' && TAKEN[codes.blankCode])
             throw new Problem(TAKEN[codes.blankCode], error.code);
           throw error;
@@ -919,7 +928,7 @@
           () => false,
         );
       })();
-      if (restored) await guard(null, 'account-message', () => enter(localStorage.getItem('phone.login') ?? ''))();
+      if (restored) await guard(null, 'account-message', () => enter())();
       else $('login-section').hidden = false;
     })();
   </script>
