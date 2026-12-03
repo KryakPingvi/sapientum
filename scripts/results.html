@@ -204,12 +204,24 @@
       }
       table {
         --place: 3.25rem;
+        --team: 140px;
         --total: 3.5rem;
         font-size: 14px;
       }
       th,
       td {
         padding: 6px;
+      }
+      .team {
+        box-shadow: 1px 0 0 #c9d2dd;
+      }
+      .team .name {
+        overflow-wrap: break-word;
+      }
+      .total,
+      thead .total {
+        position: static;
+        box-shadow: none;
       }
       .toolbar label {
         flex-basis: 100%;
@@ -298,6 +310,18 @@
       element.append(name, org);
     }
 
+    const narrow = matchMedia('(max-width: 480px)');
+    function fitNames(table) {
+      for (const name of table.querySelectorAll('.name')) {
+        name.textContent = name.title;
+        if (!narrow.matches) continue;
+        const limit = 2 * parseFloat(getComputedStyle(name).lineHeight) + 1;
+        const words = name.title.split(' ');
+        for (let count = words.length - 1; count > 0 && name.scrollHeight > limit; count--)
+          name.textContent = words.slice(0, count).join(' ') + '…';
+      }
+    }
+
     function renderTable(page) {
       const table = $('table');
       table.replaceChildren();
@@ -331,6 +355,7 @@
         const empty = cell(row, 'Подтверждённых команд пока нет.', 'hint');
         empty.colSpan = page.taskCodes.length + 3;
       }
+      fitNames(table);
     }
 
     function renderCrosses(page) {
@@ -448,6 +473,7 @@
           cell(row, String(standing.rating), 'num total');
           for (const activity of standing.activities) cell(row, String(activity.rating), 'num');
         }
+        fitNames(table);
       } catch (error) {
         $('results-error').textContent = 'Итоги не загрузились: ' + error.message;
         $('results-error').hidden = false;
@@ -472,6 +498,7 @@
     $('refresh').addEventListener('click', refresh);
     $('activity').addEventListener('change', loadTable);
     $('crosses-team').addEventListener('change', drawGrid);
+    narrow.addEventListener('change', () => ['table', 'results'].forEach((id) => fitNames($(id))));
     refresh();
   </script>
 </html>
