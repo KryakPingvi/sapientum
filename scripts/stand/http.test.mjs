@@ -57,3 +57,35 @@ test('a pool that cannot get a connection answers 503 DATABASE_BUSY with Retry-A
   assert.equal(crash.headers.get('retry-after'), null);
   assert.deepEqual(await crash.json(), { code: 'INTERNAL_ERROR' });
 });
+
+test('a statement or lock timeout answers 503 DATABASE_BUSY with Retry-After: the transaction rolled back whole', async (t) => {
+  const errors = t.mock.method(console, 'error', () => {});
+  const answers = [];
+  for (const [code, message] of [
+    ['57014', 'canceling statement due to statement timeout'],
+    ['55P03', 'canceling statement due to lock timeout'],
+  ]) {
+    const failure = Object.assign(new Error(message), { code });
+    const port = await listen(
+      t,
+      http.createServer((request, response) => sendFailure(response, failure)),
+    );
+    const response = await fetch(`http://127.0.0.1:${port}/`);
+    answers.push({
+      status: response.status,
+      retryAfter: response.headers.get('retry-after'),
+      body: await response.json(),
+    });
+  }
+  assert.deepEqual(answers, [
+    { status: 503, retryAfter: '2', body: { code: 'DATABASE_BUSY' } },
+    { status: 503, retryAfter: '2', body: { code: 'DATABASE_BUSY' } },
+  ]);
+  assert.deepEqual(
+    errors.mock.calls.map((call) => call.arguments[0]),
+    [
+      'database busy: canceling statement due to statement timeout',
+      'database busy: canceling statement due to lock timeout',
+    ],
+  );
+});

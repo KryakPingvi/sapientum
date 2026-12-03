@@ -24,6 +24,7 @@ import {
 import {
   ActivityService,
   PostgresActivityIntake,
+  PostgresTournamentActivities,
   PostgresActivityReviewTasks,
   PostgresActivityStore,
   createActivityRoutes,
@@ -65,7 +66,10 @@ const raceLostOn =
   };
 
 function tournamentsModule(database, runtime) {
-  const tournaments = new TournamentService(new PostgresTournamentStore(database), runtime);
+  const tournaments = new TournamentService(
+    new PostgresTournamentStore(database, (sql) => ({ activities: new PostgresTournamentActivities(sql) })),
+    runtime,
+  );
   return {
     tournaments,
     migrations: ['005-tournaments.sql'],

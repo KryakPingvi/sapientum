@@ -61,13 +61,13 @@
 
 **Контекст.** По доске в сервисе активностей «лежат ответы, которых не должны видеть ни родители, ни представители». Issue: остальным доступны название, тип и статус.
 
-**Решение.** Публичные пути `GET /tournaments/:id/activities` и `GET …/activities/:a` отдают `PublicActivityDto` из четырёх полей: `id`, `name`, `type`, `status`. Задачи отдаёт только `GET …/activities/:a/tasks`. Он требует сессию и право `tasks.manage` или `tournament.manage` в этом турнире; жюри, представитель и сотрудник другого турнира получают 403. Право проверяется в транзакции чтения через `requirePostgresStaffPermission`. Публичные пути отдают активности только видимого турнира: черновик турнира видит лишь его организатор, остальным оба пути отвечают 404 `TOURNAMENT_NOT_FOUND`. Правило общее для турнира, команд и активностей и задано одним читателем `readPostgresTournamentVisible` модуля турниров (см. 05-tournament-status.md).
+**Решение.** Публичные пути `GET /tournaments/:id/activities` и `GET …/activities/:a` отдают `PublicActivityCardDto`: `id`, `name`, `type`, `status` и коды `blankCodes` и `taskCodes` из пакета правил, у Бонусов по набору бонусов этой активности. Набор не секрет: карточки бонусов печатаются и раздаются командам, а по кодам телефон представителя показывает выбор бланка и задачи вместо ввода текстом. Задачи отдаёт только `GET …/activities/:a/tasks`. Он требует сессию и право `tasks.manage` или `tournament.manage` в этом турнире; жюри, представитель и сотрудник другого турнира получают 403. Право проверяется в транзакции чтения через `requirePostgresStaffPermission`. Публичные пути отдают активности только видимого турнира: черновик турнира видит лишь его организатор, остальным оба пути отвечают 404 `TOURNAMENT_NOT_FOUND`. Правило общее для турнира, команд и активностей и задано одним читателем `readPostgresTournamentVisible` модуля турниров (см. 05-tournament-status.md).
 
 **Обоснование.** Отдельный путь для задач не смешивает публичный ответ и ответ с секретами: ошибка в проверке права не превращает публичную карточку в утечку. Жюри формулировки и ответы получит из модуля проверки, а не из редактора активности.
 
 **Реализация.** `ActivityService.getWithTasks`, `ActivityService.getPublic`, `ActivityService.listPublic`, `http/activity-routes.ts`, `infrastructure/postgres-activity-store.ts`.
 
-**Проверка.** `statements and answers are visible only to an author or organizer of this tournament`, `HTTP adapter hides tasks from the public and trusts only the session principal`, `a draft tournament and its activities are hidden from guests and shown to its organizer`.
+**Проверка.** `statements and answers are visible only to an author or organizer of this tournament`, `HTTP adapter hides tasks from the public and trusts only the session principal` (ключи публичной карточки сверены списком), `author sets the bonus set of a bonuses activity only while it is a draft` (коды бланков карточки идут за набором), `a draft tournament and its activities are hidden from guests and shown to its organizer`.
 
 ## 6. Права и личность из сессии
 

@@ -88,3 +88,15 @@
 **Реализация.** `http/tournament-routes.ts`, `TournamentService.getPublic`, `readPostgresTournamentVisible` в `infrastructure/postgres-tournament-store.ts`.
 
 **Проверка.** `public HTTP status needs no session and transitions trust only the session principal`, `a draft is hidden from guests in the tournament and its team list, and shown to its organizer`, `a draft tournament and its activities are hidden from guests and shown to its organizer`, `tournament HTTP adapter maps validation and domain errors and rethrows infrastructure failures`.
+
+## 7. Турнир не завершается, пока идёт активность
+
+**Контекст.** Приёмка на стенде: организатор нажал «Завершить турнир», пока шли Крестики и в очереди лежали непроверенные бланки, после этого итоги турнира поменялись. Итоги складывают рейтинги завершённых активностей ([11-bonuses-results.md](11-bonuses-results.md), решение 12), поэтому активность, завершённая после турнира, меняет уже объявленный результат.
+
+**Решение.** Переход в `finished` отклоняется с 409 `ACTIVITIES_RUNNING`, если у турнира есть активность в `running`. Модуль турниров спрашивает порт `TournamentActivities.runningCount`, его реализует `PostgresTournamentActivities` модуля активностей, стенд собирает адаптер в `scripts/stand/tournament-service.mjs`, как у соседних модулей. Счёт идёт после блокировки строки турнира `FOR NO KEY UPDATE`, порядок с запуском активности описан в [locks.md](../locks.md).
+
+**Решили сами.** Доска и issue не говорят, что делать с идущими активностями при завершении турнира. Мы не закрываем их сами: завершение активности необратимо и отсекает бланки, снятые позже, поэтому его делает организатор явно. Непроверенные бланки завершению не мешают: вердикт после завершения тоже меняет очки, так и задумано для апелляций.
+
+**Реализация.** `TournamentService.changeStatus`, `application/ports.ts`, `activities/infrastructure/postgres-tournament-activities.ts`.
+
+**Проверка.** `a tournament finish waits for an admitted activity launch and is refused while the activity runs`: завершение ждёт допущенный запуск, получает `ACTIVITIES_RUNNING`, после завершения активности проходит, а запуск после него получает `TOURNAMENT_NOT_STARTED`. Без проверки числа идущих активностей тест падает.

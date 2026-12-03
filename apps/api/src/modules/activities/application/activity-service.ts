@@ -2,6 +2,7 @@ import type {
   ActivityDto,
   ActivityJournalPage,
   ActivityTaskDto,
+  PublicActivityCardDto,
   PublicActivityDto,
   PublicActivityPage,
 } from '@sapientum/contracts/activities';
@@ -58,16 +59,20 @@ export class ActivityService {
       await this.requireVisible(context, input.tournamentId, input.viewerId);
       return context.activities.list(input.tournamentId, limit + 1, input.after);
     });
-    const items = rows.slice(0, limit).map((activity) => activity.publicView());
+    const items = rows.slice(0, limit).map((activity) => activity.publicCard());
     return { items, nextCursor: rows.length > limit ? items[items.length - 1]!.id : null };
   }
 
-  getPublic(input: { tournamentId: string; activityId: string; viewerId: string | null }): Promise<PublicActivityDto> {
+  getPublic(input: {
+    tournamentId: string;
+    activityId: string;
+    viewerId: string | null;
+  }): Promise<PublicActivityCardDto> {
     return this.transactions.run(async (context) => {
       requireActivityId(input.tournamentId);
       requireActivityId(input.activityId);
       await this.requireVisible(context, input.tournamentId, input.viewerId);
-      return (await this.find(context, input.tournamentId, input.activityId, 'none')).publicView();
+      return (await this.find(context, input.tournamentId, input.activityId, 'none')).publicCard();
     });
   }
 

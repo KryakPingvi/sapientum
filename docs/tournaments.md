@@ -22,15 +22,17 @@
 - Переход передаёт версию, которую видел организатор. Если турнир с тех пор менялся, ответ `VERSION_CONFLICT`: запоздавший клик не закроет регистрацию, которую уже закрыли и снова открыли.
 - Черновик виден только организатору этого турнира, остальные получают 404.
 - Активность можно запустить только в статусе `started`. Модуль активностей проверяет это через `readPostgresTournamentStatus` (ветка статусов активности, #5).
+- Турнир нельзя завершить, пока у него есть активность в статусе `running`: ответ 409 `ACTIVITIES_RUNNING`. Число идущих активностей модуль турниров узнаёт через порт `TournamentActivities`, его реализует `PostgresTournamentActivities` модуля активностей.
 - Создания турнира через HTTP нет. `TournamentService.createDraft({ id, name })` заводит турнир в `draft` для тестов и заготовки стенда. Название: 1–200 символов после удаления краевых пробелов, без нулевого символа. Повтор идентификатора даёт `ALREADY_EXISTS`.
 
 ## Подключение
 
-Миграции применяются по порядку: `001-staff.sql`, `002-teams.sql`, `005-tournaments.sql`, `006-team-blocks.sql`. Модулю турниров нужна только миграция `005`, права он проверяет через модуль оргкомитета; `006` нужна модулю команд из примера, потому что его запросы читают блокировки.
+Миграции применяются по порядку: `001-staff.sql`, `002-teams.sql`, `005-tournaments.sql`, `006-team-blocks.sql`. Модулю турниров нужна миграция `005`, а для запрета завершения при идущей активности ещё `007-activities.sql` и `008-activity-status.sql`; права он проверяет через модуль оргкомитета; `006` нужна модулю команд из примера, потому что его запросы читают блокировки.
 
 ```ts
 import { randomUUID } from 'node:crypto';
 import { PostgresDatabase } from './infrastructure/postgres.js';
+import { PostgresTournamentActivities } from './modules/activities/index.js';
 import { PostgresTeamStore, TeamService } from './modules/teams/index.js';
 import {
   PostgresTournamentRegistration,
@@ -41,7 +43,10 @@ import {
 
 const database = new PostgresDatabase({ connectionString: process.env.DATABASE_URL });
 const runtime = { newId: randomUUID, now: () => new Date().toISOString() };
-const tournaments = new TournamentService(new PostgresTournamentStore(database), runtime);
+const tournaments = new TournamentService(
+  new PostgresTournamentStore(database, (sql) => ({ activities: new PostgresTournamentActivities(sql) })),
+  runtime,
+);
 await tournaments.createDraft({ id: 'demo', name: 'Турнир 5 класса' });
 const handleTournamentRequest = createTournamentRoutes(tournaments);
 
@@ -85,6 +90,7 @@ const teams = new TeamService(
 | 404  | `NOT_FOUND`                              | Нет турнира или маршрута                                    |
 | 405  | `METHOD_NOT_ALLOWED`                     | Неподдерживаемый метод известного маршрута                  |
 | 409  | `INVALID_TRANSITION`, `VERSION_CONFLICT` | Переход не разрешён из текущего статуса или строка изменена |
+| 409  | `ACTIVITIES_RUNNING`                     | Завершение турнира, пока идёт активность                    |
 
 Права проверяются до чтения турнира, поэтому посторонний пользователь получает 403 и для несуществующего турнира. Непредвиденные ошибки БД передаются серверу.
 

@@ -15,10 +15,11 @@ const DATABASE_WAITS = new Set([
   'timeout exceeded when trying to connect',
   'Connection terminated due to connection timeout',
 ]);
+const DATABASE_TIMEOUT_CODES = new Set(['57014', '55P03']);
 export const DATABASE_RETRY_SECONDS = 2;
 
 function databaseBusy(error) {
-  return error instanceof Error && DATABASE_WAITS.has(error.message);
+  return error instanceof Error && (DATABASE_WAITS.has(error.message) || DATABASE_TIMEOUT_CODES.has(error.code));
 }
 
 export function failureStatus(error) {
