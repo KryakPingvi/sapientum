@@ -1,0 +1,32 @@
+import type { PlayingTeamDto, TeamStatus } from '@sapientum/contracts/teams';
+import type { SqlClient } from '../../../infrastructure/postgres.js';
+import { TeamError } from '../domain/team-error.js';
+
+export async function postgresTeamCanPlay(sql: SqlClient, tournamentId: string, teamId: string): Promise<boolean> {
+  const team = await sql.query<{ status: TeamStatus }>(
+    'SELECT status FROM teams WHERE tournament_id = $1 AND id = $2 FOR SHARE',
+    [tournamentId, teamId],
+  );
+  if (team.rows[0]?.status !== 'confirmed') return false;
+  const blocks = await sql.query('SELECT 1 FROM team_blocks WHERE team_id = $1 AND unblocked_at IS NULL', [teamId]);
+  return blocks.rowCount === 0;
+}
+
+export async function listPostgresPlayingTeams(
+  sql: SqlClient,
+  tournamentId: string,
+  limit: number,
+  after: string | null,
+): Promise<readonly PlayingTeamDto[]> {
+  if (!Number.isInteger(limit) || limit < 1 || limit > 1000) {
+    throw new TeamError('INVALID_INPUT', 'limit must be an integer from 1 to 1000.');
+  }
+  const { rows } = await sql.query<PlayingTeamDto>(
+    `SELECT t.id, t.name, t.organization FROM teams t
+     WHERE t.tournament_id = $1 AND t.status = 'confirmed' AND ($2::text IS NULL OR t.id > $2)
+     AND NOT EXISTS (SELECT 1 FROM team_blocks b WHERE b.team_id = t.id AND b.unblocked_at IS NULL)
+     ORDER BY t.id LIMIT $3`,
+    [tournamentId, after, limit],
+  );
+  return rows;
+}

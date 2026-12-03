@@ -45,6 +45,29 @@ export class TeamService {
     });
   }
 
+  block(input: { actorId: string; tournamentId: string; teamId: string; reason: unknown }): Promise<TeamDto> {
+    return this.transactions.run(async (context) => {
+      const before = await this.lockForOrganizer(context, input);
+      const { team, block } = before.block({
+        id: this.runtime.newId(),
+        reason: input.reason,
+        actorId: input.actorId,
+        at: this.runtime.now(),
+      });
+      await context.teams.insertBlock(team, block);
+      return team.snapshot();
+    });
+  }
+
+  unblock(input: { actorId: string; tournamentId: string; teamId: string }): Promise<TeamDto> {
+    return this.transactions.run(async (context) => {
+      const before = await this.lockForOrganizer(context, input);
+      const { team, release } = before.unblock(input.actorId, this.runtime.now());
+      await context.teams.closeBlock(team, release);
+      return team.snapshot();
+    });
+  }
+
   async listPublic(input: {
     tournamentId: string;
     status: string;
@@ -57,9 +80,13 @@ export class TeamService {
     }
     if (input.after !== null) requireTeamId(input.after);
     const rows = await this.list(input, limit + 1, input.after);
-    const items = rows
-      .slice(0, limit)
-      .map(({ id, name, organization, status }) => ({ id, name, organization, status }));
+    const items = rows.slice(0, limit).map(({ id, name, organization, status, block }) => ({
+      id,
+      name,
+      organization,
+      status,
+      blocked: block !== null,
+    }));
     return { items, nextCursor: rows.length > limit ? items[items.length - 1]!.id : null };
   }
 
@@ -80,6 +107,19 @@ export class TeamService {
       }
       return (await context.teams.list(input.tournamentId, status, limit, after)).map((team) => team.snapshot());
     });
+  }
+
+  private async lockForOrganizer(
+    context: TeamContext,
+    input: { actorId: string; tournamentId: string; teamId: string },
+  ) {
+    requireTeamId(input.tournamentId);
+    requireTeamId(input.actorId);
+    await context.requireOrganizer(input.tournamentId, input.actorId);
+    requireTeamId(input.teamId);
+    const team = await context.teams.findForUpdate(input.tournamentId, input.teamId);
+    if (!team) throw new TeamError('NOT_FOUND', 'Team does not exist in this tournament.');
+    return team;
   }
 
   private async registration(context: TeamContext, tournamentId: string) {
