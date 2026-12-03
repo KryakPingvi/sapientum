@@ -1,11 +1,11 @@
 # 11. Пакет правил игр и Бонусы: начисление и итоги
 
-|                   |                                        |
-| ----------------- | -------------------------------------- |
-| Issue             | #15                                    |
-| Раздел доски      | 05 «Игра», 08 «Начисление», 10 «Итоги» |
-| Код               | `packages/game-rules`                  |
-| Правила и примеры | [docs/game-rules.md](../game-rules.md) |
+|                   |                                                                                          |
+| ----------------- | ---------------------------------------------------------------------------------------- |
+| Issue             | #15                                                                                      |
+| Раздел доски      | 05 «Игра», 08 «Начисление», 10 «Итоги»                                                   |
+| Код               | `packages/game-rules`, `apps/api/src/modules/results`, `apps/api/src/modules/activities` |
+| Правила и примеры | [docs/game-rules.md](../game-rules.md), [docs/results.md](../results.md)                 |
 
 ## Правила игры в коде
 
@@ -100,3 +100,83 @@
 **Реализация.** `src/rating/rating.ts`.
 
 **Проверка.** `activity rating follows the tournament regulations example with a shared second place`, `activity rating drops by two per place and never goes below zero, negative points included`, `three teams sharing a place keep it and the next team takes the place after all of them`, `tournament rating is the sum of activity ratings and equal sums share the upper place`.
+
+## Завершение активности и набор бонусов
+
+Код: `apps/api/src/modules/activities`, миграция `012-activity-finish-bonuses.sql`.
+
+### 8. Статус «Завершена»
+
+**Контекст.** Организатор завершает активность, после этого начисляется рейтинг (доска, раздел 10).
+
+**Решение.** Переход `running` → `finished` делает организатор, он пишется в журнал активности, как остальные переходы. Из `finished` переходов нет. Приём бланков проверяет статус `running` через `readPostgresActivityState`, поэтому завершённая активность бланков не принимает.
+
+**Реализация.** `TRANSITIONS`, `STATUS_ACTOR` в `domain/activity.ts`.
+
+**Проверка.** `organizer finishes only a running activity, finished is final and journaled`.
+
+### 9. Набор бонусов задаёт составитель в черновике
+
+**Контекст.** Набор бонусов это настройка активности (решение 3, доска, раздел 08). От набора зависят коды бланков, которые печатают заранее.
+
+**Решение.** Новая активность Бонусов получает `DEFAULT_BONUSES`. Составитель меняет набор командой `setBonuses`, только пока активность в `draft`, иначе `NOT_DRAFT`. Набор проверяет `isBonusSet`. У других типов активности набора нет, попытка его задать даёт `INVALID_INPUT`. `readPostgresActivityState` возвращает `config` для `acceptSheet` и `score`.
+
+**Обоснование.** После перевода в `planned` бланки печатают, и новый набор разошёлся бы с напечатанными кодами.
+
+**Реализация.** `Activity.withBonuses`, `Activity.gameConfig`, `ActivityService.setBonuses`, `PUT /tournaments/:id/activities/:a/bonuses`.
+
+**Проверка.** `author sets the bonus set of a bonuses activity only while it is a draft`, `HTTP adapter sets bonuses for an author`, `the bonus set chosen by the author defines the blanks, the points and the balance`.
+
+## Модуль итогов
+
+Код: `apps/api/src/modules/results`, миграция `013-results.sql`. Поведение и HTTP-контракт: [docs/results.md](../results.md).
+
+### 10. Очки хранятся и пересчитываются в транзакции вердикта
+
+**Контекст.** «Бланк проверен, начислить очки» и «Очки изменились, обновить табло» (доска, раздел 08). В Крестиках верный ответ меняет очки соседей, считать нужно по всем задачам команды разом и сразу. На турнир около 100 команд и больше 3000 бланков.
+
+**Решение.** Таблица `team_scores` хранит по строке на команду и активность: сумму и очки по задачам. Модуль проверки вызывает порт `ReviewScoring.sheetChecked` в той же транзакции, где сохраняет вердикт. Порт создаёт фабрика `ReviewDependencyFactory`, привязанная к SQL-клиенту транзакции, как у модулей команд и активностей. `TeamScoring` перечитывает все бланки команды в активности через `PostgresReviewVerdicts.forTeam` и сохраняет результат `score`.
+
+**Обоснование.** Вердикт и очки не расходятся: отказ подсчёта отменяет вердикт, бланк остаётся у проверяющего. Пересчёт всей команды не зависит от порядка вердиктов. Чтение таблицы не трогает бланки, поэтому его цена не растёт с их числом. Модуль итогов работает в сервисе турнира с общей базой ([03-service-boundaries.md](03-service-boundaries.md)), сетевого вызова внутри транзакции нет. Решение 6 из [10-review-queue.md](10-review-queue.md) о вызовах после коммита касается соседей за сетью.
+
+**Альтернативы.** Считать очки при каждом чтении таблицы: 3000 бланков и `score` на каждый показ табло. Пересчитывать после коммита вердикта: при сбое между шагами вердикт есть, а очков нет, и нужна очередь повторов.
+
+**Последствия.** `PostgresReviewStore` принимает фабрику зависимостей вторым аргументом. Если начисление вынесут в отдельный сервис, порт `ReviewScoring` заменится записью события в той же транзакции. Внешних ключей на активности и команды у `team_scores` нет, как у других таблиц, которые ссылаются на чужие модули.
+
+**Реализация.** `application/team-scoring.ts`, `PostgresScoreRepository`, `postgresTeamScoring`; в модуле проверки `ReviewScoring`, `ReviewService.verdict`.
+
+**Проверка.** `bonuses end to end: sheets, verdicts, public table, bonus balance for the jury, finish and rating`, `domino end to end: equal activity ratings are ordered by the domino tie-break`, `crosses end to end: verdicts in any order rescore neighbouring cells retroactively`, `scoring runs inside the verdict transaction and needs an existing activity`.
+
+### 11. Порядок блокировок при начислении
+
+**Контекст.** Два члена жюри могут одновременно проверять бланки одной команды. Организатор может завершить активность, пока идёт вердикт.
+
+**Решение.** Начисление держит строку активности `FOR SHARE`, затем строку `team_scores` команды `FOR UPDATE` (строку создаёт `INSERT … ON CONFLICT DO NOTHING`) и только после этого читает бланки. Завершение берёт строку активности `FOR UPDATE`.
+
+**Обоснование.** Второй вердикт той же команды ждёт первый и читает бланки уже с его вердиктом. Без этого он записал бы очки без соседа. Завершение ждёт начатый вердикт, поэтому рейтинг считается по очкам, записанным до завершения.
+
+**Проверка.** `two jurors checking neighbouring cells of one team at once both count in the score` падает, если строку очков не блокировать; `finishing waits for a verdict that holds the activity, and a later verdict still changes the rating` падает без `FOR SHARE` на активности.
+
+### 12. Места и рейтинг считаются при чтении
+
+**Контекст.** «Активность завершена, начислить рейтинг» (доска, раздел 10). Вердикт может прийти после завершения: бланк сдан раньше, а жюри не успело. Апелляция тоже пересчитывает очки после завершения (раздел 09).
+
+**Решение.** Места, рейтинг за активность и итоги турнира не хранятся. Чтение берёт играющие команды, сохранённые суммы и статусы активностей в одном снимке `REPEATABLE READ, READ ONLY`, считает `activityRating` и `tournamentRating` и отдаёт страницу. Рейтинг виден только у завершённой активности, итоги складывают только завершённые.
+
+**Обоснование.** Хранимый рейтинг пришлось бы пересчитывать для всех команд при каждом позднем вердикте, апелляции и блокировке. Места по 100 суммам считаются быстрее, чем читается страница бланков. Блокировка команды сразу убирает её из мест без отдельного события.
+
+**Решили сами.** Поздний вердикт меняет рейтинг завершённой активности. Доска этого не запрещает, апелляции требуют того же.
+
+**Проверка.** `finishing waits for a verdict that holds the activity, and a later verdict still changes the rating`, `tournament results sum the ratings of finished activities only`, `blocked and unconfirmed teams are left out of the table and the rating`.
+
+### 13. Публичная таблица и остаток бонусов
+
+**Контекст.** Таблицу смотрят родители по ссылке (раздел 08), ответы не должны видеть ни родители, ни представители. Жюри видит остаток бонусов «2 из 6».
+
+**Решение.** Таблица активности и итоги открыты всем: команда, учебное заведение, очки по кодам задач, место и рейтинг. Формулировок, ответов и кодов бланков в них нет. Остаток бонусов отдаётся по праву `reviews.check` и только для активности Бонусов. Страницы ограничены `limit` от 1 до 100, курсор равен позиции в таблице.
+
+**Обоснование.** Места меняются после каждого вердикта, поэтому курсор по команде не дал бы связной таблицы. Позиция устойчива внутри одного снимка.
+
+**Решили сами.** Если в турнире несколько активностей Домино, тай-брейк складывает очки за каждую доминошку по всем. В положении игра Домино одна.
+
+**Проверка.** `the bonus set chosen by the author defines the blanks, the points and the balance`, `tables and tournament results are bounded pages over every playing team`, `HTTP adapter publishes tables and results and keeps bonus balance for the jury`.

@@ -15,7 +15,7 @@
 | [08-activity-status.md](08-activity-status.md)     | #5 Статусы активности                          |     | `apps/api/src/modules/activities`                                 |
 | [09-sheet-intake.md](09-sheet-intake.md)           | #13 Приём бланка                               |     | `apps/api/src/modules/submissions`, `apps/api/src/modules/intake` |
 | [10-review-queue.md](10-review-queue.md)           | #14 Проверка бланков жюри                      |     | `apps/api/src/modules/reviews`                                    |
-| [11-bonuses-results.md](11-bonuses-results.md)     | #15 Начисление и итоги: Бонусы                 |     | `packages/game-rules`                                             |
+| [11-bonuses-results.md](11-bonuses-results.md)     | #15 Начисление и итоги: Бонусы                 |     | `packages/game-rules`, `apps/api/src/modules/results`             |
 | [12-domino.md](12-domino.md)                       | #16 Начисление: Домино                         |     | `packages/game-rules/src/domino`                                  |
 | [13-crosses.md](13-crosses.md)                     | #17 Начисление: Крестики-нолики                |     | `packages/game-rules/src/crosses`                                 |
 
