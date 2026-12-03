@@ -142,6 +142,30 @@ async function organizerSignsIn() {
   );
 }
 
+async function restore(attempt) {
+  let last = null;
+  for (let i = 0; i < 10; i++) {
+    last = await attempt().catch((error) => ({ status: error.message }));
+    if (last.status === 200) return last;
+    await delay(500);
+  }
+  return last;
+}
+
+function reopenDemoRegistration() {
+  return restore(async () => {
+    const { body } = await call(0, '/tournaments/demo');
+    if (body.status === 'registration-opened') return { status: 200 };
+    return call(
+      0,
+      '/tournaments/demo/status',
+      'POST',
+      { status: 'registration-opened', expectedVersion: body.version },
+      stand.adminToken,
+    );
+  });
+}
+
 async function closedRegistrationRejectsApplicationsOnEveryReplica() {
   const move = (replica, status, expectedVersion) =>
     call(replica, '/tournaments/demo/status', 'POST', { status, expectedVersion }, stand.adminToken);
@@ -160,7 +184,7 @@ async function closedRegistrationRejectsApplicationsOnEveryReplica() {
     }
     assert.equal((await call(1, '/tournaments/demo')).body.status, 'registration-closed');
   } finally {
-    reopened = await move(0, 'registration-opened', closed.body.version).catch((error) => ({ status: error.message }));
+    reopened = await reopenDemoRegistration();
   }
   assert.equal(reopened.status, 200, 'registration must be reopened');
 }
@@ -171,10 +195,6 @@ async function blockOnOneReplicaIsVisibleOnTheOther() {
   assert.equal(created.status, 201);
   const path = `/tournaments/demo/teams/${created.body.id}`;
   assert.equal((await call(0, path + '/confirm', 'POST', {}, token)).status, 200);
-  const blocked = await call(1, path + '/block', 'POST', { reason: 'gadget' }, token);
-  assert.equal(blocked.status, 200);
-  assert.equal(blocked.body.block.reason, 'gadget');
-  assert.equal((await call(0, path + '/block', 'POST', { reason: 'violation' }, token)).body.code, 'ALREADY_BLOCKED');
   const listed = async (replica) => {
     let after = '';
     for (;;) {
@@ -184,22 +204,34 @@ async function blockOnOneReplicaIsVisibleOnTheOther() {
       after = '&after=' + encodeURIComponent(page.nextCursor);
     }
   };
-  const publicTeam = await listed(0);
-  assert.equal(publicTeam.blocked, true);
-  assert.equal(JSON.stringify(publicTeam).includes('gadget'), false);
-  const reasons = async (replica) => {
-    let after = '';
-    for (;;) {
-      const page = (await call(replica, '/tournaments/demo/teams/blocks?limit=100' + after, 'GET', undefined, token))
-        .body;
-      const entry = page.items.find((item) => item.teamId === created.body.id);
-      if (entry || !page.nextCursor) return entry;
-      after = '&after=' + encodeURIComponent(page.nextCursor);
-    }
-  };
-  assert.equal((await reasons(1)).reason, 'gadget');
-  assert.equal((await call(1, '/tournaments/demo/teams/blocks')).status, 401);
-  assert.equal((await call(0, path + '/unblock', 'POST', {}, token)).status, 200);
+  const blocked = await call(1, path + '/block', 'POST', { reason: 'gadget' }, token);
+  assert.equal(blocked.status, 200);
+  let unblocked = null;
+  try {
+    assert.equal(blocked.body.block.reason, 'gadget');
+    assert.equal((await call(0, path + '/block', 'POST', { reason: 'violation' }, token)).body.code, 'ALREADY_BLOCKED');
+    const publicTeam = await listed(0);
+    assert.equal(publicTeam.blocked, true);
+    assert.equal(JSON.stringify(publicTeam).includes('gadget'), false);
+    const reasons = async (replica) => {
+      let after = '';
+      for (;;) {
+        const page = (await call(replica, '/tournaments/demo/teams/blocks?limit=100' + after, 'GET', undefined, token))
+          .body;
+        const entry = page.items.find((item) => item.teamId === created.body.id);
+        if (entry || !page.nextCursor) return entry;
+        after = '&after=' + encodeURIComponent(page.nextCursor);
+      }
+    };
+    assert.equal((await reasons(1)).reason, 'gadget');
+    assert.equal((await call(1, '/tournaments/demo/teams/blocks')).status, 401);
+  } finally {
+    unblocked = await restore(async () => {
+      const result = await call(0, path + '/unblock', 'POST', {}, token);
+      return result.body?.code === 'NOT_BLOCKED' ? { status: 200 } : result;
+    });
+  }
+  assert.equal(unblocked.status, 200, 'the team must be unblocked');
   assert.equal((await listed(1)).blocked, false);
 }
 
@@ -715,58 +747,61 @@ async function roleRevocationWaitsForAdmittedConfirmation() {
     (item) => item.userId === 'organizer',
   );
   assert.ok(member.roles.includes('administrator') && member.roles.includes('organizer'));
-  let restore = null;
   let restored = null;
-  await withTournamentClient((locker) =>
-    withTournamentClient(async (monitor) => {
-      async function waitLock(granted, mode) {
-        for (let i = 0; i < 100; i++) {
-          const { rows } = await monitor.query(
-            "SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype='advisory' AND classid=hashtext('staff')::oid AND objid=hashtext('demo')::oid AND granted=$1 AND mode=$2) AS present",
-            [granted, mode],
-          );
-          if (rows[0].present) return;
-          await delay(20);
-        }
-        throw new Error('Expected lock not observed: ' + mode);
-      }
-      await locker.query('BEGIN');
-      try {
-        await locker.query('SELECT id FROM teams WHERE id=$1 FOR UPDATE', [created.body.id]);
-        const confirmation = call(0, `/tournaments/demo/teams/${created.body.id}/confirm`, 'POST', {}, token);
-        await waitLock(true, 'ShareLock');
-        const revocation = call(
-          1,
-          `/tournaments/demo/staff/${member.id}/roles`,
-          'PUT',
-          { roles: ['administrator'], expectedVersion: member.version },
-          token,
-        );
-        await waitLock(false, 'ExclusiveLock');
-        await locker.query('COMMIT');
-        assert.equal((await confirmation).status, 200);
-        const revoked = await revocation;
-        assert.equal(revoked.status, 200);
-        restore = revoked.body;
-      } finally {
-        await locker.query('ROLLBACK').catch(() => {});
-      }
-    }),
-  );
   try {
+    await withTournamentClient((locker) =>
+      withTournamentClient(async (monitor) => {
+        async function waitLock(granted, mode) {
+          for (let i = 0; i < 100; i++) {
+            const { rows } = await monitor.query(
+              "SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype='advisory' AND classid=hashtext('staff')::oid AND objid=hashtext('demo')::oid AND granted=$1 AND mode=$2) AS present",
+              [granted, mode],
+            );
+            if (rows[0].present) return;
+            await delay(20);
+          }
+          throw new Error('Expected lock not observed: ' + mode);
+        }
+        await locker.query('BEGIN');
+        try {
+          await locker.query('SELECT id FROM teams WHERE id=$1 FOR UPDATE', [created.body.id]);
+          const confirmation = call(0, `/tournaments/demo/teams/${created.body.id}/confirm`, 'POST', {}, token);
+          await waitLock(true, 'ShareLock');
+          const revocation = call(
+            1,
+            `/tournaments/demo/staff/${member.id}/roles`,
+            'PUT',
+            { roles: ['administrator'], expectedVersion: member.version },
+            token,
+          );
+          await waitLock(false, 'ExclusiveLock');
+          await locker.query('COMMIT');
+          assert.equal((await confirmation).status, 200);
+          assert.equal((await revocation).status, 200);
+        } finally {
+          await locker.query('ROLLBACK').catch(() => {});
+        }
+      }),
+    );
     for (const replica of [0, 1])
       assert.equal(
         (await call(replica, `/tournaments/demo/teams/${other.body.id}/confirm`, 'POST', {}, token)).status,
         403,
       );
   } finally {
-    restored = await call(
-      1,
-      `/tournaments/demo/staff/${member.id}/roles`,
-      'PUT',
-      { roles: member.roles, expectedVersion: restore.version },
-      token,
-    ).catch((error) => ({ status: error.message }));
+    restored = await restore(async () => {
+      const current = (await call(1, '/tournaments/demo/staff', 'GET', undefined, token)).body.find(
+        (item) => item.id === member.id,
+      );
+      if (member.roles.every((role) => current.roles.includes(role))) return { status: 200 };
+      return call(
+        1,
+        `/tournaments/demo/staff/${member.id}/roles`,
+        'PUT',
+        { roles: member.roles, expectedVersion: current.version },
+        token,
+      );
+    });
   }
   assert.equal(restored.status, 200, 'organizer role must be restored');
 }
