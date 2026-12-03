@@ -23,7 +23,7 @@ export class TournamentService {
     status: unknown;
     expectedVersion: unknown;
   }): Promise<TournamentDto> {
-    return this.transactions.run(async ({ tournaments, journal, requireOrganizer }) => {
+    return this.transactions.run(async ({ tournaments, journal, activities, requireOrganizer }) => {
       requireTournamentId(input.tournamentId);
       requireTournamentId(input.actorId);
       await requireOrganizer(input.tournamentId, input.actorId);
@@ -35,6 +35,12 @@ export class TournamentService {
         input.actorId,
         this.runtime.now(),
       );
+      if (tournament.snapshot().status === 'finished' && (await activities.runningCount(input.tournamentId)) > 0) {
+        throw new TournamentError(
+          'ACTIVITIES_RUNNING',
+          'Finish every running activity before finishing the tournament.',
+        );
+      }
       await tournaments.update(tournament, before.snapshot().version);
       await journal.append(transition);
       return tournament.snapshot();

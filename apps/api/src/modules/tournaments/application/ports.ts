@@ -11,9 +11,14 @@ export interface TournamentJournal {
   append(transition: TournamentTransition): Promise<void>;
 }
 
+export interface TournamentActivities {
+  runningCount(tournamentId: string): Promise<number>;
+}
+
 export interface TournamentContext {
   tournaments: TournamentRepository;
   journal: TournamentJournal;
+  activities: TournamentActivities;
   requireOrganizer(tournamentId: string, actorId: string): Promise<void>;
   /** Public visibility: a draft is visible only to an organizer of this tournament. */
   visible(tournamentId: string, viewerId: string | null): Promise<boolean>;

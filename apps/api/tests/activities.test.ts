@@ -1,3 +1,4 @@
+import type { SqlClient } from '../src/infrastructure/postgres.js';
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -10,6 +11,7 @@ import {
   ActivityError,
   ActivityService,
   PostgresActivityStore,
+  PostgresTournamentActivities,
   createActivityRoutes,
   type ActivityDependencyFactory,
   type ActivityTransaction,
@@ -17,6 +19,7 @@ import {
 import type { TournamentStatus } from '@sapientum/contracts/tournaments';
 import {
   PostgresTournamentStore,
+  TournamentError,
   TournamentService,
   readPostgresTournamentStatus,
   readPostgresTournamentVisible,
@@ -32,6 +35,7 @@ const migrations = [
   '008-activity-status.sql',
   '012-activity-finish-bonuses.sql',
 ].map((name) => readFileSync(new URL(`../../migrations/${name}`, import.meta.url), 'utf8'));
+const tournamentActivities = (sql: SqlClient) => ({ activities: new PostgresTournamentActivities(sql) });
 const runtime = { newId: randomUUID, now: () => new Date().toISOString() };
 const people = ['admin', 'organizer', 'author', 'second-author', 'jury', 'representative', 'outsider'];
 const accounts = { exists: async (id: string) => people.includes(id) };
@@ -964,7 +968,7 @@ test('HTTP adapter changes status and reads the journal for the session principa
   assert.equal((await routes({ method: 'GET', url: `${item}/status`, principal: author })).status, 405);
 });
 
-test('activity launch and tournament status change wait for each other on the tournament row', async (t) => {
+test('a tournament finish waits for an admitted activity launch and is refused while the activity runs', async (t) => {
   const { database, open, service, store, create, tournaments } = await fixture(t);
   const version = async () =>
     (
@@ -1007,7 +1011,10 @@ test('activity launch and tournament status change wait for each other on the to
   const launchResult = Promise.allSettled([launch]);
   await read.opened;
   const finishing = `finishing-${randomUUID()}`;
-  const organizer = new TournamentService(new PostgresTournamentStore(open({ application_name: finishing })), runtime);
+  const organizer = new TournamentService(
+    new PostgresTournamentStore(open({ application_name: finishing }), tournamentActivities),
+    runtime,
+  );
   const finish = organizer.changeStatus({
     actorId: 'organizer',
     tournamentId: T1,
@@ -1022,15 +1029,18 @@ test('activity launch and tournament status change wait for each other on the to
     await Promise.all([launchResult, finishResult]);
   }
   assert.equal((await launch).status, 'running');
-  assert.equal((await finish).status, 'finished');
-  await assert.rejects(service.changeStatus(second), isError('TOURNAMENT_NOT_STARTED'));
-  await tournaments.set(T1, 'started');
+  await assert.rejects(
+    finish,
+    (error: unknown) => error instanceof TournamentError && error.code === 'ACTIVITIES_RUNNING',
+  );
+  assert.equal(await database.transaction((sql) => readPostgresTournamentStatus(sql, T1)), 'started');
+  await service.changeStatus({ ...first, status: 'finished' });
   const appended = gate();
   const hold = gate();
   const pausedFinish = new TournamentService(
     {
       run: (operation) =>
-        new PostgresTournamentStore(database).run((context) =>
+        new PostgresTournamentStore(database, tournamentActivities).run((context) =>
           operation({
             ...context,
             journal: {
