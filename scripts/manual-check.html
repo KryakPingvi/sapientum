@@ -528,8 +528,14 @@
         error.setAttribute('role', 'alert');
         error.id = 'bonuses-error';
         set.setAttribute('aria-describedby', error.id);
+        const mark = document.createElement('span');
+        mark.className = 'unsaved';
+        mark.textContent = draft && edits.has(key) ? 'не сохранено' : '';
         if (draft) {
-          set.oninput = () => edits.set(key, { set: set.value });
+          set.oninput = () => {
+            edits.set(key, { set: set.value });
+            mark.textContent = 'не сохранено';
+          };
           button(bonuses, 'Сохранить набор', async () => {
             error.textContent = '';
             let parsed;
@@ -544,7 +550,7 @@
             await activityTasks(id);
           });
         }
-        bonuses.append(error);
+        bonuses.append(mark, error);
       }
       if (draft)
         button(actions, 'Заполнить пустые ячейки примером', async () => {
@@ -571,6 +577,11 @@
           firstVersion: version(first),
           secondVersion: version(second),
         });
+        const [firstEdit, secondEdit] = [first, second].map((code) => edits.get(id + '/' + code));
+        edits.delete(id + '/' + first);
+        edits.delete(id + '/' + second);
+        if (firstEdit) edits.set(id + '/' + second, firstEdit);
+        if (secondEdit) edits.set(id + '/' + first, secondEdit);
         await activityTasks(id);
       });
       if (draft) $('activity').append(swap);
