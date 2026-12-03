@@ -341,7 +341,7 @@ test('an expired unused reservation is released, its late photo is refused and a
   assert.deepEqual((await queued()).map((row) => row.photo_id).sort(), ['p-new', 'p-slow']);
 });
 
-test('a sheet is submitted at its upload time and an upload outside the reservation is refused', async (t) => {
+test('a sheet is submitted at its upload time, never before its reservation, and a late upload is refused', async (t) => {
   const { request, service, tick, queued } = await fixture(t);
   const late = await service.requestTicket(request);
   tick(25 * 60 * 1000);
@@ -353,20 +353,26 @@ test('a sheet is submitted at its upload time and an upload outside the reservat
   assert.equal(submitted.state, 'submitted');
   assert.equal(submitted.submittedAt, '2026-12-03T10:04:00.000Z');
   assert.equal((await queued())[0]!.payload.submittedAt, '2026-12-03T10:04:00.000Z');
+  const early = await service.requestTicket({ ...request, blankCode: 'B3' });
+  const skewed = await service.photoReady({
+    sheetId: early.sheet.id,
+    photoId: 'p-early',
+    uploadedAt: new Date(Date.parse(early.sheet.reservedAt) - 5000).toISOString(),
+  });
+  assert.equal(skewed.state, 'submitted');
+  assert.equal(skewed.submittedAt, early.sheet.reservedAt);
+  assert.equal((await queued())[1]!.payload.submittedAt, early.sheet.reservedAt);
   const after = await service.requestTicket({ ...request, blankCode: 'B2' });
-  const before = await service.requestTicket({ ...request, blankCode: 'B3' });
-  const outside = [
-    [after.sheet.id, after.sheet.expiresAt],
-    [before.sheet.id, new Date(Date.parse(before.sheet.reservedAt) - 1).toISOString()],
-  ];
-  for (const [sheetId, uploadedAt] of outside) {
-    const refused = await service.photoReady({ sheetId: sheetId!, photoId: `p-${sheetId}`, uploadedAt });
-    assert.equal(refused.state, 'rejected');
-    assert.equal(refused.rejectReason, 'upload-outside-reservation');
-    assert.equal(refused.rejectedAt, '2026-12-03T10:25:00.000Z');
-    assert.equal(refused.submittedAt, null);
-  }
-  assert.equal((await queued()).length, 1);
+  const refused = await service.photoReady({
+    sheetId: after.sheet.id,
+    photoId: 'p-after',
+    uploadedAt: after.sheet.expiresAt,
+  });
+  assert.equal(refused.state, 'rejected');
+  assert.equal(refused.rejectReason, 'upload-outside-reservation');
+  assert.equal(refused.rejectedAt, '2026-12-03T10:25:00.000Z');
+  assert.equal(refused.submittedAt, null);
+  assert.equal((await queued()).length, 2);
 });
 
 test('game rules get the activity game, its config and the live history of the team in order', async (t) => {

@@ -130,15 +130,12 @@ export class AnswerSheet {
       return { sheet: this, changed: false };
     }
     if (this.state.state === 'rejected') return { sheet: this, changed: false };
-    const uploaded = uploadedAt.getTime();
-    if (uploaded < Date.parse(this.state.reservedAt) || uploaded >= Date.parse(this.state.expiresAt)) {
+    if (uploadedAt.getTime() >= Date.parse(this.state.expiresAt)) {
       return { sheet: this.reject('upload-outside-reservation', decidedAt, photoId), changed: true };
     }
     if (!photo.teamCanPlay) return { sheet: this.reject('team-not-eligible', decidedAt, photoId), changed: true };
-    return {
-      sheet: new AnswerSheet({ ...this.state, state: 'submitted', photoId, submittedAt: uploadedAt.toISOString() }),
-      changed: true,
-    };
+    const submittedAt = new Date(Math.max(uploadedAt.getTime(), Date.parse(this.state.reservedAt))).toISOString();
+    return { sheet: new AnswerSheet({ ...this.state, state: 'submitted', photoId, submittedAt }), changed: true };
   }
 
   private reject(reason: SheetRejectReason, at: Date, photoId: string | null): AnswerSheet {
