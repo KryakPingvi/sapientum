@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS answer_sheets (
   photo_id TEXT,
   submitted_at TIMESTAMPTZ,
   rejected_at TIMESTAMPTZ,
-  reject_reason TEXT CHECK (reject_reason IN ('reservation-expired', 'team-not-eligible')),
+  reject_reason TEXT CHECK (reject_reason IN ('reservation-expired', 'team-not-eligible', 'upload-outside-reservation')),
   CHECK (
     (state = 'awaiting-photo' AND photo_id IS NULL AND submitted_at IS NULL AND rejected_at IS NULL AND reject_reason IS NULL)
     OR (state = 'submitted' AND photo_id IS NOT NULL AND submitted_at IS NOT NULL AND rejected_at IS NULL AND reject_reason IS NULL)

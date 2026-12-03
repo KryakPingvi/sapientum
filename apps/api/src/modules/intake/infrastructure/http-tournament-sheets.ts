@@ -12,11 +12,11 @@ export class HttpTournamentSheets implements TournamentSheets {
     this.baseUrl = new URL(baseUrl).href.replace(/\/+$/, '');
   }
 
-  async photoReady(sheetId: string, photoId: string): Promise<'accepted' | 'rejected'> {
+  async photoReady(sheetId: string, photoId: string, uploadedAt: Date): Promise<'accepted' | 'rejected'> {
     const response = await fetch(`${this.baseUrl}/internal/sheets/${encodeURIComponent(sheetId)}/photo`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Service-Key': this.serviceKey },
-      body: JSON.stringify({ photoId }),
+      body: JSON.stringify({ photoId, uploadedAt: uploadedAt.toISOString() }),
       signal: AbortSignal.timeout(this.timeoutMs),
     });
     await response.arrayBuffer();

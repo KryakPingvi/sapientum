@@ -13,11 +13,10 @@ export class PostgresIntakeStore implements PhotoRepository, PhotoOutbox {
         [photo.id, photo.sheetId, Buffer.from(photo.bytes), photo.at],
       );
       if (inserted.rowCount === 1) {
-        await sql.query('INSERT INTO intake_outbox (photo_id, sheet_id, next_attempt_at) VALUES ($1, $2, $3)', [
-          photo.id,
-          photo.sheetId,
-          photo.at,
-        ]);
+        await sql.query(
+          'INSERT INTO intake_outbox (photo_id, sheet_id, uploaded_at, next_attempt_at) VALUES ($1, $2, $3, $3)',
+          [photo.id, photo.sheetId, photo.at],
+        );
         return { photoId: photo.id, sheetId: photo.sheetId, state: 'pending', created: true };
       }
       const { rows } = await sql.query<{ id: string; state: PhotoState }>(
@@ -37,17 +36,22 @@ export class PostgresIntakeStore implements PhotoRepository, PhotoOutbox {
 
   claim(now: Date, policy: DeliveryPolicy): Promise<readonly OutboxEntry[]> {
     return this.database.transaction(async (sql) => {
-      const { rows } = await sql.query<{ photo_id: string; sheet_id: string; attempts: number }>(
+      const { rows } = await sql.query<{ photo_id: string; sheet_id: string; uploaded_at: Date; attempts: number }>(
         `UPDATE intake_outbox o SET attempts = o.attempts + 1,
            next_attempt_at = $1::timestamptz
              + least($3::float8, $4::float8 * power(2, o.attempts)) * interval '1 millisecond'
          FROM (SELECT photo_id FROM intake_outbox WHERE next_attempt_at <= $1
                ORDER BY next_attempt_at, photo_id LIMIT $2 FOR UPDATE SKIP LOCKED) due
          WHERE o.photo_id = due.photo_id
-         RETURNING o.photo_id, o.sheet_id, o.attempts`,
+         RETURNING o.photo_id, o.sheet_id, o.uploaded_at, o.attempts`,
         [now, policy.batch, policy.maxRetryMs, policy.firstRetryMs],
       );
-      return rows.map((row) => ({ photoId: row.photo_id, sheetId: row.sheet_id, attempts: row.attempts }));
+      return rows.map((row) => ({
+        photoId: row.photo_id,
+        sheetId: row.sheet_id,
+        uploadedAt: row.uploaded_at,
+        attempts: row.attempts,
+      }));
     });
   }
 

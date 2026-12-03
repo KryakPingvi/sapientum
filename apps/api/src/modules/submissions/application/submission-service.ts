@@ -1,5 +1,5 @@
 import type { RepresentativeSheetList, UploadTicketResponse } from '@sapientum/contracts/sheets';
-import { AnswerSheet, requireSheetId, type AnswerSheetSnapshot } from '../domain/answer-sheet.js';
+import { AnswerSheet, requireInstant, requireSheetId, type AnswerSheetSnapshot } from '../domain/answer-sheet.js';
 import { SubmissionError } from '../domain/submission-error.js';
 import type { SubmissionRuntime, SubmissionTransaction, UploadTickets } from './ports.js';
 
@@ -48,17 +48,19 @@ export class SubmissionService {
     });
   }
 
-  async photoReady(input: { sheetId: unknown; photoId: unknown }): Promise<AnswerSheetSnapshot> {
+  async photoReady(input: { sheetId: unknown; photoId: unknown; uploadedAt: unknown }): Promise<AnswerSheetSnapshot> {
     const { sheetId, photoId } = input;
     requireSheetId(sheetId, 'sheetId');
     requireSheetId(photoId, 'photoId');
+    const uploadedAt = requireInstant(input.uploadedAt, 'uploadedAt');
     return this.transactions.run(async (context) => {
       const seen = (await context.sheets.find(sheetId))?.snapshot();
       if (!seen) throw new SubmissionError('SHEET_NOT_FOUND', 'Sheet does not exist.');
       const canPlay = seen.state === 'awaiting-photo' && (await context.teams.canPlay(seen.tournamentId, seen.teamId));
       await context.sheets.lockTeam(seen.tournamentId, seen.activityId, seen.teamId);
       const current = (await context.sheets.find(sheetId))!;
-      const { sheet, changed } = current.receivePhoto(photoId, this.runtime.now(), canPlay);
+      const decidedAt = this.runtime.now();
+      const { sheet, changed } = current.receivePhoto({ photoId, uploadedAt, decidedAt, teamCanPlay: canPlay });
       const s = sheet.snapshot();
       if (!changed) return s;
       await context.sheets.update(sheet);

@@ -12,6 +12,7 @@ export interface PhotoRepository {
 export interface OutboxEntry {
   readonly photoId: string;
   readonly sheetId: string;
+  readonly uploadedAt: Date;
   readonly attempts: number;
 }
 
@@ -28,7 +29,7 @@ export interface PhotoOutbox {
 }
 
 export interface TournamentSheets {
-  photoReady(sheetId: string, photoId: string): Promise<'accepted' | 'rejected'>;
+  photoReady(sheetId: string, photoId: string, uploadedAt: Date): Promise<'accepted' | 'rejected'>;
 }
 
 export interface IntakeTokens {

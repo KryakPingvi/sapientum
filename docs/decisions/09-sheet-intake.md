@@ -44,7 +44,7 @@
 
 **Обоснование.** Второй телефон получает отказ при запросе билета, а не после загрузки 3 МБ. Блокировка пары делает правила, которые смотрят на историю, верными при одновременной сдаче разных бланков одной команды: одного уникального индекса для этого мало. Сдачи разных команд не ждут друг друга.
 
-**Решили сами.** Просроченный резерв освобождается, когда этот же бланк запрашивают снова: старая строка получает `rejected` с причиной `reservation-expired`. Незанятый просроченный резерв всё ещё принимает фото, чтобы не потерять фото, застрявшее в очереди при отказе турнира. У команды в активности не больше 200 живых бланков: это граница чтения истории, в поддерживаемых играх бланков меньше.
+**Решили сами.** Просроченный резерв освобождается, когда этот же бланк запрашивают снова: старая строка получает `rejected` с причиной `reservation-expired`. Незанятый просроченный резерв всё ещё принимает доставку фото, загруженного внутри резерва, чтобы не потерять фото, застрявшее в очереди при отказе турнира. У команды в активности не больше 200 живых бланков: это граница чтения истории, в поддерживаемых играх бланков меньше.
 
 **Реализация.** `SubmissionService.requestTicket`, `AnswerSheet.reserve`, `AnswerSheet.release`, `PostgresAnswerSheetRepository.lockTeam`, `PostgresSheetHistory`.
 
@@ -74,11 +74,11 @@
 
 **Обоснование.** Доставка «хотя бы один раз» с идемпотентным получателем не требует распределённой транзакции. Соединение с базой не держится во время сетевого вызова: ревью PR #11 уже находило зависание пула, когда транзакция ждёт внешний ресурс. `SKIP LOCKED` позволяет нескольким копиям приёма разбирать очередь, не ожидая друг друга.
 
-**Последствия.** Если вызов идёт дольше паузы, строку может взять вторая копия; турнир примет повтор. Турнир при «фото готово» проверяет команду ещё раз, а активность нет: бланк, сданный вовремя, принимается и после завершения активности, если доставку задержал отказ турнира.
+**Последствия.** Если вызов идёт дольше паузы, строку может взять вторая копия; турнир примет повтор. Турнир при «фото готово» проверяет команду ещё раз. Время сдачи приходит вместе с вызовом, об этом решение 8.
 
 **Реализация.** `intake/application/outbox-dispatcher.ts`, `intake/infrastructure/postgres-intake-store.ts`, `intake/infrastructure/http-tournament-sheets.ts`, `submissions/http/internal-sheet-routes.ts`.
 
-**Проверка.** `a dispatcher skips an outbox row locked by another copy instead of waiting for it`, `tournament outage keeps the photo and retries it with a growing, capped delay`, `a tournament refusal marks the photo rejected, stops retrying and keeps the photo`, `photo delivery reaches the tournament over HTTP, survives its outage and is not queued twice`, `concurrent repeated photo ready calls from intake copies queue the sheet only once`, `a team blocked in the middle of a submission gets the sheet rejected instead of queued`, `internal photo ready route requires the service key, is idempotent and refuses rejected sheets`.
+**Проверка.** `a dispatcher skips an outbox row locked by another copy instead of waiting for it`, `tournament outage keeps the photo and retries it with a growing, capped delay`, `a tournament refusal marks the photo rejected, stops retrying and keeps the photo`, `photo delivery reaches the tournament over HTTP, keeps the upload time through a long outage and is not queued twice`, `concurrent repeated photo ready calls from intake copies queue the sheet only once`, `a team blocked in the middle of a submission gets the sheet rejected instead of queued`, `internal photo ready route requires the service key, is idempotent and refuses rejected sheets`.
 
 ## 6. Размер и формат проверяются по байтам, ужимает телефон
 
@@ -103,3 +103,19 @@
 **Реализация.** `AnswerSheet.representativeView`, `SubmissionService.listMine`.
 
 **Проверка.** `a representative sees only own latest sheets without tasks, answers, verdicts or points`, `representative HTTP trusts only the session principal and maps refusals to statuses`.
+
+## 8. Время сдачи равно времени приёма фото
+
+**Контекст.** Доставка «фото готово» при отказе турнира задерживается на минуты. Если время сдачи ставит турнир в момент доставки, бланк встаёт в очередь жюри позже сданных после него, а правило «после завершения активности бланки не принимаются» нечем проверить: задержанную доставку не отличить от поздней сдачи.
+
+**Решение.** Строка исходящей очереди хранит `uploaded_at` фото, вызов «фото готово» передаёт его как `uploadedAt`. Турнир записывает это время в `submittedAt` и в событие очереди жюри. Время раньше `reservedAt` или не раньше `expiresAt` отклоняет бланк с причиной `upload-outside-reservation`: билет к этому моменту уже истёк, значит время ошибочно. Время решения турнира остаётся только в `rejectedAt`.
+
+**Обоснование.** Момент сдачи фиксирует тот сервис, который принял фото, и фиксирует один раз. Окно резерва проверяется в агрегате `AnswerSheet`, туда же одной строкой встанет проверка момента завершения активности, когда он появится (#15).
+
+**Последствия.** Время сдачи сравнивается с временем резерва, которое поставил турнир, поэтому часы двух сервисов должны быть синхронизированы. Допуска на расхождение часов нет.
+
+**Решили сами.** Время вне окна отклоняет бланк, а не оставляет его ждать: представитель сразу видит отказ и может запросить бланк заново.
+
+**Реализация.** `AnswerSheet.receivePhoto`, `requireInstant`, `SubmissionService.photoReady`, `010-intake.sql` (`intake_outbox.uploaded_at`), `HttpTournamentSheets.photoReady`.
+
+**Проверка.** `a sheet is submitted at its upload time and an upload outside the reservation is refused`, `photo delivery reaches the tournament over HTTP, keeps the upload time through a long outage and is not queued twice`, `reservation rejects invalid identifiers and codes before writing anything`.

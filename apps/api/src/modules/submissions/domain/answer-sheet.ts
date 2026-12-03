@@ -26,6 +26,17 @@ export function requireSheetId(value: unknown, field = 'id'): asserts value is s
   }
 }
 
+export function requireInstant(value: unknown, field: string): Date {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(value)) {
+    throw new SubmissionError('INVALID_INPUT', `${field} must be an ISO 8601 UTC timestamp.`);
+  }
+  const instant = new Date(value);
+  if (Number.isNaN(instant.getTime())) {
+    throw new SubmissionError('INVALID_INPUT', `${field} must be an ISO 8601 UTC timestamp.`);
+  }
+  return instant;
+}
+
 function sheetCode(value: unknown, field: string): string {
   if (typeof value !== 'string' || value.trim().length === 0 || value.trim().length > 40 || /\p{Cc}/u.test(value)) {
     throw new SubmissionError('INVALID_INPUT', `${field} must be a nonempty string of at most 40 characters.`);
@@ -106,7 +117,11 @@ export class AnswerSheet {
     return this.reject('reservation-expired', at, null);
   }
 
-  receivePhoto(photoId: string, at: Date, teamCanPlay: boolean): { sheet: AnswerSheet; changed: boolean } {
+  receivePhoto(photo: { photoId: string; uploadedAt: Date; decidedAt: Date; teamCanPlay: boolean }): {
+    sheet: AnswerSheet;
+    changed: boolean;
+  } {
+    const { photoId, uploadedAt, decidedAt } = photo;
     requireSheetId(photoId, 'photoId');
     if (this.state.state === 'submitted') {
       if (this.state.photoId !== photoId) {
@@ -115,9 +130,13 @@ export class AnswerSheet {
       return { sheet: this, changed: false };
     }
     if (this.state.state === 'rejected') return { sheet: this, changed: false };
-    if (!teamCanPlay) return { sheet: this.reject('team-not-eligible', at, photoId), changed: true };
+    const uploaded = uploadedAt.getTime();
+    if (uploaded < Date.parse(this.state.reservedAt) || uploaded >= Date.parse(this.state.expiresAt)) {
+      return { sheet: this.reject('upload-outside-reservation', decidedAt, photoId), changed: true };
+    }
+    if (!photo.teamCanPlay) return { sheet: this.reject('team-not-eligible', decidedAt, photoId), changed: true };
     return {
-      sheet: new AnswerSheet({ ...this.state, state: 'submitted', photoId, submittedAt: at.toISOString() }),
+      sheet: new AnswerSheet({ ...this.state, state: 'submitted', photoId, submittedAt: uploadedAt.toISOString() }),
       changed: true,
     };
   }

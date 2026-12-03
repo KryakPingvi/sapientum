@@ -11,6 +11,7 @@ CREATE TABLE IF NOT EXISTS intake_photos (
 CREATE TABLE IF NOT EXISTS intake_outbox (
   photo_id TEXT PRIMARY KEY REFERENCES intake_photos (id),
   sheet_id TEXT NOT NULL,
+  uploaded_at TIMESTAMPTZ NOT NULL,
   attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
   next_attempt_at TIMESTAMPTZ NOT NULL,
   last_error TEXT

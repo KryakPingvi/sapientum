@@ -413,14 +413,14 @@ async function serve(handler: (request: IncomingMessage, response: ServerRespons
   return { url, close };
 }
 
-test('photo delivery reaches the tournament over HTTP, survives its outage and is not queued twice', async (t) => {
+test('photo delivery reaches the tournament over HTTP, keeps the upload time through a long outage and is not queued twice', async (t) => {
   const tournamentDb = await testSchema(
     t,
     read('001-staff.sql'),
     read('009-answer-sheets.sql'),
     'CREATE TABLE review_queue_stub (sheet_id TEXT NOT NULL)',
   );
-  const { upload, store, now, query } = await intakeFixture(t);
+  const { upload, store, now, query, tick } = await intakeFixture(t);
   const tournamentId = `t-${randomUUID()}`;
   const teams = new Map([['team-a', true]]);
   const dependencies: SubmissionDependencyFactory = (sql) => ({
@@ -509,6 +509,7 @@ test('photo delivery reaches the tournament over HTTP, survives its outage and i
   assert.ok(errors.every((row) => /aborted|timeout/i.test(row.last_error)));
   assert.deepEqual(await query<{ state: string }>("SELECT state FROM intake_photos WHERE state <> 'pending'"), []);
 
+  tick(30 * 60 * 1000);
   mode = 'ok';
   await retryNow();
   const client = new HttpTournamentSheets(`${tournamentServer.url}/`, serviceKey);
@@ -521,11 +522,18 @@ test('photo delivery reaches the tournament over HTTP, survives its outage and i
       [refused.sheet.id, 'rejected'],
     ]),
   );
-  const photoId = (
-    await query<{ id: string }>('SELECT id FROM intake_photos WHERE sheet_id = $1', [accepted.sheet.id])
-  )[0]!.id;
-  assert.equal(await client.photoReady(accepted.sheet.id, photoId), 'accepted');
-  assert.equal(await client.photoReady(refused.sheet.id, 'any'), 'rejected');
+  const [photo] = await query<{ id: string; uploaded_at: Date }>(
+    'SELECT id, uploaded_at FROM intake_photos WHERE sheet_id = $1',
+    [accepted.sheet.id],
+  );
+  const submitted = await tournamentDb.database.transaction((sql) =>
+    sql.query<{ submitted_at: Date }>('SELECT submitted_at FROM answer_sheets WHERE id = $1', [accepted.sheet.id]),
+  );
+  assert.equal(photo!.uploaded_at.toISOString(), '2026-12-03T10:00:00.000Z');
+  assert.equal(submitted.rows[0]!.submitted_at.toISOString(), photo!.uploaded_at.toISOString());
+  assert.equal(now().toISOString(), '2026-12-03T10:30:00.000Z');
+  assert.equal(await client.photoReady(accepted.sheet.id, photo!.id, photo!.uploaded_at), 'accepted');
+  assert.equal(await client.photoReady(refused.sheet.id, 'any', photo!.uploaded_at), 'rejected');
   const queue = await tournamentDb.database.transaction((sql) => sql.query('SELECT sheet_id FROM review_queue_stub'));
   assert.deepEqual(queue.rows, [{ sheet_id: accepted.sheet.id }]);
   assert.throws(() => new HttpTournamentSheets(tournamentServer.url, 'short'), /at least 32/);

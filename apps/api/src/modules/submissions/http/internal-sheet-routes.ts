@@ -27,9 +27,11 @@ export function createInternalSheetRoutes(service: SubmissionService, serviceKey
       if (typeof body !== 'object' || body === null || Array.isArray(body)) {
         throw new SubmissionError('INVALID_INPUT', 'Expected a JSON object.');
       }
+      const fields = body as Record<string, unknown>;
       const sheet = await service.photoReady({
         sheetId: decodeURIComponent(match[1]!),
-        photoId: (body as Record<string, unknown>).photoId,
+        photoId: fields.photoId,
+        uploadedAt: fields.uploadedAt,
       });
       if (sheet.state === 'submitted') return { status: 200, body: { sheetId: sheet.id, state: sheet.state } };
       return { status: 409, body: { code: 'SHEET_REJECTED', reason: sheet.rejectReason } };
