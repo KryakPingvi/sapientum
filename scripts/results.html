@@ -337,7 +337,7 @@
       $('crosses').hidden = page.type !== 'crosses' || page.items.length === 0;
       if ($('crosses').hidden) return;
       const select = $('crosses-team');
-      const chosen = select.value;
+      const chosen = select.value || new URLSearchParams(location.search).get('activity');
       select.replaceChildren(
         ...page.items.map((standing) => new Option(standing.place + '. ' + standing.name, standing.teamId)),
       );

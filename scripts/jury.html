@@ -365,6 +365,7 @@
             <span>Активность: <b id="activity-name"></b></span><span>Задача: <b id="task-code"></b></span
             ><span>Бланк: <b id="blank-code"></b></span><span id="lease"></span>
           </div>
+          <div id="bonuses" class="meta" aria-label="Остаток бонусов команды" hidden></div>
           <p class="label">Формулировка<span id="more"> · длинная, листать клавишами ↑ ↓</span></p>
           <p id="statement" class="text"></p>
           <p class="label">Эталонный ответ<span id="more-answer"> · длинный, листать Shift+↑ ↓</span></p>
@@ -549,12 +550,37 @@
       $('blank-code').textContent = card.blankCode;
       $('statement').textContent = card.statement;
       $('answer').textContent = card.answer;
+      showBonuses(card);
       $('statement').scrollTop = 0;
       $('answer').scrollTop = 0;
       $('more').hidden = $('statement').scrollHeight <= $('statement').clientHeight;
       $('more-answer').hidden = $('answer').scrollHeight <= $('answer').clientHeight;
       tick();
       $('card').focus();
+    }
+
+    async function showBonuses(shown) {
+      $('bonuses').hidden = true;
+      if (shown.activityType !== 'bonuses') return;
+      let balance;
+      try {
+        balance = await call(
+          '/tournaments/' + tournament + '/results/sheets/' + encodeURIComponent(shown.sheetId) + '/bonuses',
+        );
+      } catch {
+        return;
+      }
+      if (card !== shown) return;
+      const own = shown.blankCode.split('/')[0];
+      $('bonuses').replaceChildren(
+        'Остаток бонусов команды:',
+        ...balance.map((item) => {
+          const element = document.createElement(item.bonus === own ? 'b' : 'span');
+          element.textContent = item.bonus + ' ' + item.text;
+          return element;
+        }),
+      );
+      $('bonuses').hidden = false;
     }
 
     function tick() {

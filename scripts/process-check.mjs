@@ -337,7 +337,7 @@ async function restartTournament(index) {
   contexts[index] = (await call(index, '/dev/context')).body;
 }
 
-async function runningGameActivity(author) {
+async function runningGameActivity(author, bonuses = null) {
   const created = await call(
     0,
     `${GAME}/activities`,
@@ -358,6 +358,7 @@ async function runningGameActivity(author) {
     );
     assert.equal(written.status, 200);
   }
+  if (bonuses) assert.equal((await call(1, path + '/bonuses', 'PUT', { bonuses }, author)).status, 200);
   assert.equal((await call(1, path + '/status', 'POST', { status: 'planned' }, author)).status, 200);
   assert.equal((await call(0, path + '/status', 'POST', { status: 'running' }, stand.adminToken)).status, 200);
   return created.body.id;
@@ -448,6 +449,95 @@ async function sheetTravelsAcrossReplicasAndIntakeCopies(rep, jury, author) {
     assert.deepEqual(Buffer.from(await read.arrayBuffer()), photo);
   }
   await judge(1, jury, filter, card, 'correct');
+}
+
+async function pointsReachTheTableAndTheRatingAfterFinish(rep, jury, author) {
+  const bonuses = [
+    { operation: 'add', value: 2, count: 6 },
+    { operation: 'add', value: 3, count: 4 },
+    { operation: 'add', value: 4, count: 2 },
+    { operation: 'multiply', value: 2, count: 6 },
+    { operation: 'multiply', value: 3, count: 4 },
+    { operation: 'multiply', value: 4, count: 3 },
+  ];
+  const activityId = await runningGameActivity(author, bonuses);
+  const sheets = `${GAME}/activities/${activityId}/sheets`;
+  const first = await reserve(0, rep, activityId, GAME_TEAMS[0], 0);
+  const second = await reserve(1, rep, activityId, GAME_TEAMS[1], 6);
+  const extra = await call(0, sheets, 'POST', { teamId: GAME_TEAMS[0], taskCode: '3-2', blankCode: 'x4/3' }, rep);
+  assert.equal(extra.status, 201, JSON.stringify(extra.body));
+  const late = await reserve(1, rep, activityId, GAME_TEAMS[2], 12);
+  for (const [copy, granted] of [
+    [0, first],
+    [1, second],
+    [0, extra.body],
+  ]) {
+    assert.equal((await upload(copy, granted, jpeg(4096))).status, 201);
+    assert.equal(
+      (await sheetState(copy, rep, granted.sheet.id, (sheet) => sheet.state !== 'awaiting-photo')).state,
+      'submitted',
+    );
+  }
+  for (const [replica, granted, verdict] of [
+    [0, first, 'correct'],
+    [1, second, 'correct'],
+    [1, extra.body, 'wrong'],
+  ]) {
+    const filter = { activityId, teamIds: [granted.sheet.teamId], taskCodes: [granted.sheet.taskCode] };
+    await judge(replica, jury, filter, await cardFor(replica, jury, filter, granted.sheet.id), verdict);
+  }
+  const table = async (replica) => {
+    const page = await call(replica, `${GAME}/activities/${activityId}/results`);
+    assert.equal(page.status, 200, JSON.stringify(page.body));
+    return page.body;
+  };
+  const running = await table(1);
+  assert.deepEqual(
+    running.items.map(({ teamId, points, place }) => ({ teamId, points, place })),
+    [
+      { teamId: GAME_TEAMS[1], points: 6, place: 1 },
+      { teamId: GAME_TEAMS[0], points: 5, place: 2 },
+      { teamId: GAME_TEAMS[2], points: 0, place: 3 },
+    ],
+  );
+  assert.equal(JSON.stringify(running).includes('Задача'), false);
+  const balance = await call(0, `${GAME}/results/sheets/${first.sheet.id}/bonuses`, 'GET', undefined, jury);
+  assert.equal(balance.status, 200, JSON.stringify(balance.body));
+  assert.deepEqual(
+    balance.body.filter(({ bonus }) => ['+2', 'x4'].includes(bonus)).map(({ bonus, text }) => bonus + ' ' + text),
+    ['+2 5 из 6', 'x4 2 из 3'],
+  );
+  assert.equal((await call(0, `${GAME}/results/sheets/${first.sheet.id}/bonuses`)).status, 401);
+  const finished = await call(
+    0,
+    `${GAME}/activities/${activityId}/status`,
+    'POST',
+    { status: 'finished' },
+    stand.adminToken,
+  );
+  assert.equal(finished.status, 200, JSON.stringify(finished.body));
+  const refused = await call(1, sheets, 'POST', { teamId: GAME_TEAMS[2], taskCode: '5-1', blankCode: '+2/2' }, rep);
+  assert.equal(refused.status, 409);
+  assert.equal(refused.body.code, 'ACTIVITY_NOT_RUNNING');
+  assert.equal((await upload(1, late, jpeg(4096))).status, 201);
+  const rejected = await sheetState(0, rep, late.sheet.id, (sheet) => sheet.state !== 'awaiting-photo');
+  assert.deepEqual([rejected.state, rejected.rejectReason], ['rejected', 'activity-finished']);
+  const final = await table(0);
+  assert.equal(final.status, 'finished');
+  assert.ok(
+    final.items.every((row) => typeof row.rating === 'number'),
+    JSON.stringify(final.items),
+  );
+  assert.ok(final.items[0].rating > final.items[1].rating);
+  const results = await call(1, `${GAME}/results?limit=100`);
+  assert.equal(results.status, 200, JSON.stringify(results.body));
+  for (const row of final.items) {
+    const standing = results.body.items.find((item) => item.teamId === row.teamId);
+    assert.deepEqual(
+      standing.activities.find((activity) => activity.activityId === activityId),
+      { activityId, rating: row.rating },
+    );
+  }
 }
 
 async function juryReadsPhotoFromSecondCopyWhileFirstIsStopped(rep, jury) {
@@ -860,6 +950,10 @@ const scenarios = [
   [
     'a sheet reserved on replica 0 goes through intake copy 1 to the jury on replica 1, one photo link reads from both copies',
     () => withSignedIn(['rep', 'jury', 'author'], sheetTravelsAcrossReplicasAndIntakeCopies),
+  ],
+  [
+    'bonuses set by the author, verdicts on both replicas reach the public table, finish gives ratings and refuses later sheets',
+    () => withSignedIn(['rep', 'jury', 'author'], pointsReachTheTableAndTheRatingAfterFinish),
   ],
   [
     'with intake stopped the tournament keeps lists, login and reservations; the jury gets a card whose photo waits for intake',

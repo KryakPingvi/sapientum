@@ -109,23 +109,25 @@
 
 **Контекст.** Организатор завершает активность, после этого начисляется рейтинг (доска, раздел 10).
 
-**Решение.** Переход `running` → `finished` делает организатор, он пишется в журнал активности, как остальные переходы. Из `finished` переходов нет. Приём бланков проверяет статус `running` через `readPostgresActivityState`, поэтому завершённая активность бланков не принимает.
+**Решение.** Переход `running` → `finished` делает организатор, он пишется в журнал активности, как остальные переходы. Из `finished` переходов нет. Приём бланков читает активность через `PostgresActivityIntake`: резерв в завершённой активности получает `ACTIVITY_NOT_RUNNING`. Фото, загруженное в приём до завершения, принимается и после него, позже отклоняется с причиной `activity-finished` ([intake.md](../intake.md), раздел «Завершение активности»).
 
-**Реализация.** `TRANSITIONS`, `STATUS_ACTOR` в `domain/activity.ts`.
+**Обоснование.** Время загрузки уже решает окно резерва (решение 5 из [09-sheet-intake.md](09-sheet-intake.md)). Если сравнивать с временем доставки, фото, застрявшее в очереди приёма из-за отказа турнира, пропало бы.
 
-**Проверка.** `organizer finishes only a running activity, finished is final and journaled`.
+**Реализация.** `TRANSITIONS`, `STATUS_ACTOR` в `domain/activity.ts`; `RunningActivities.finishedAt` и `AnswerSheet.receivePhoto` в модуле приёма, миграция `014-sheet-activity-finished.sql`.
+
+**Проверка.** `organizer finishes only a running activity, finished is final and journaled`, `after the finish no blank is reserved, a photo taken before it still counts and a later one is refused`, `finishing the activity waits for a reservation that holds it, and the next reservation is refused`.
 
 ### 9. Набор бонусов задаёт составитель в черновике
 
 **Контекст.** Набор бонусов это настройка активности (решение 3, доска, раздел 08). От набора зависят коды бланков, которые печатают заранее.
 
-**Решение.** Новая активность Бонусов получает `DEFAULT_BONUSES`. Составитель меняет набор командой `setBonuses`, только пока активность в `draft`, иначе `NOT_DRAFT`. Набор проверяет `isBonusSet`. У других типов активности набора нет, попытка его задать даёт `INVALID_INPUT`. `readPostgresActivityState` возвращает `config` для `acceptSheet` и `score`.
+**Решение.** Новая активность Бонусов получает `DEFAULT_BONUSES`. Составитель меняет набор командой `setBonuses`, только пока активность в `draft`, иначе `NOT_DRAFT`. Набор проверяет `isBonusSet`. У других типов активности набора нет, попытка его задать даёт `INVALID_INPUT`. `Activity.gameConfig` отдаёт набор приёму (`PostgresActivityIntake`) для `acceptSheet` и итогам (`PostgresActivityResults`) для `score`.
 
 **Обоснование.** После перевода в `planned` бланки печатают, и новый набор разошёлся бы с напечатанными кодами.
 
 **Реализация.** `Activity.withBonuses`, `Activity.gameConfig`, `ActivityService.setBonuses`, `PUT /tournaments/:id/activities/:a/bonuses`.
 
-**Проверка.** `author sets the bonus set of a bonuses activity only while it is a draft`, `HTTP adapter sets bonuses for an author`, `the bonus set chosen by the author defines the blanks, the points and the balance`.
+**Проверка.** `author sets the bonus set of a bonuses activity only while it is a draft`, `HTTP adapter sets bonuses for an author`, `the bonus set chosen by the author defines the blanks, the points and the balance`, `game rules see the bonus set the author chose for the activity`.
 
 ## Модуль итогов
 
@@ -143,7 +145,7 @@
 
 **Последствия.** `PostgresReviewStore` принимает фабрику зависимостей вторым аргументом. Если начисление вынесут в отдельный сервис, порт `ReviewScoring` заменится записью события в той же транзакции. Внешних ключей на активности и команды у `team_scores` нет, как у других таблиц, которые ссылаются на чужие модули.
 
-**Реализация.** `application/team-scoring.ts`, `PostgresScoreRepository`, `postgresTeamScoring`; в модуле проверки `ReviewScoring`, `ReviewService.verdict`.
+**Реализация.** `application/team-scoring.ts`, `PostgresScoreRepository`, `postgresTeamScoring`; в модуле проверки `ReviewScoring`, `ReviewService.checkAndTakeNext`.
 
 **Проверка.** `bonuses end to end: sheets, verdicts, public table, bonus balance for the jury, finish and rating`, `domino end to end: equal activity ratings are ordered by the domino tie-break`, `crosses end to end: verdicts in any order rescore neighbouring cells retroactively`, `scoring runs inside the verdict transaction and needs an existing activity`.
 
@@ -151,7 +153,7 @@
 
 **Контекст.** Два члена жюри могут одновременно проверять бланки одной команды. Организатор может завершить активность, пока идёт вердикт.
 
-**Решение.** Начисление держит строку активности `FOR SHARE`, затем строку `team_scores` команды `FOR UPDATE` (строку создаёт `INSERT … ON CONFLICT DO NOTHING`) и только после этого читает бланки. Завершение берёт строку активности `FOR UPDATE`.
+**Решение.** Начисление держит строку активности `FOR SHARE`, затем строку `team_scores` команды `FOR UPDATE` (строку создаёт `INSERT … ON CONFLICT DO NOTHING`) и только после этого читает бланки. Завершение берёт строку активности `FOR NO KEY UPDATE`. Строку активности вердикт берёт после бланка в очереди, против общего порядка; почему цикла нет, разобрано в [locks.md](../locks.md), раздел «Начисление и итоги».
 
 **Обоснование.** Второй вердикт той же команды ждёт первый и читает бланки уже с его вердиктом. Без этого он записал бы очки без соседа. Завершение ждёт начатый вердикт, поэтому рейтинг считается по очкам, записанным до завершения.
 
@@ -173,10 +175,10 @@
 
 **Контекст.** Таблицу смотрят родители по ссылке (раздел 08), ответы не должны видеть ни родители, ни представители. Жюри видит остаток бонусов «2 из 6».
 
-**Решение.** Таблица активности и итоги открыты всем: команда, учебное заведение, очки по кодам задач, место и рейтинг. Формулировок, ответов и кодов бланков в них нет. Остаток бонусов отдаётся по праву `reviews.check` и только для активности Бонусов. Страницы ограничены `limit` от 1 до 100, курсор равен позиции в таблице.
+**Решение.** Таблица активности и итоги открыты всем: команда, учебное заведение, очки по кодам задач, место и рейтинг. Формулировок, ответов и кодов бланков в них нет. Пока турнир в черновике, таблицу и итоги видят только сотрудники турнира: гость получает `NOT_FOUND`, как у самого турнира (`readPostgresTournamentVisible`). Остаток бонусов отдаётся по праву `reviews.check` и только для активности Бонусов. Жюри запрашивает его по id бланка с карточки: карточка проверки команду не называет, и путь по бланку её не раскрывает. Страницы ограничены `limit` от 1 до 100, курсор равен позиции в таблице.
 
 **Обоснование.** Места меняются после каждого вердикта, поэтому курсор по команде не дал бы связной таблицы. Позиция устойчива внутри одного снимка.
 
 **Решили сами.** Если в турнире несколько активностей Домино, тай-брейк складывает очки за каждую доминошку по всем. В положении игра Домино одна.
 
-**Проверка.** `the bonus set chosen by the author defines the blanks, the points and the balance`, `tables and tournament results are bounded pages over every playing team`, `HTTP adapter publishes tables and results and keeps bonus balance for the jury`.
+**Проверка.** `the bonus set chosen by the author defines the blanks, the points and the balance`, `tables and tournament results are bounded pages over every playing team`, `HTTP adapter publishes tables and results and keeps bonus balance for the jury`, `a draft tournament hides its table and results from guests and shows them to its organizer`.
