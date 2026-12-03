@@ -229,6 +229,9 @@
     }
   </style>
   <h1>Таблица и итоги</h1>
+  <nav class="hint links" aria-label="Другие страницы турнира">
+    <a data-page="/jury">Рабочее место жюри</a> · <a data-page="/phone">Телефон представителя</a>
+  </nav>
   <p class="hint" id="tournament"></p>
   <section>
     <h2>Таблица активности</h2>
@@ -261,6 +264,8 @@
     const $ = (id) => document.getElementById(id);
     const tournamentId = new URLSearchParams(location.search).get('tournament') || 'demo';
     const base = '/tournaments/' + encodeURIComponent(tournamentId);
+    for (const link of document.querySelectorAll('a[data-page]'))
+      link.href = link.dataset.page + '?tournament=' + encodeURIComponent(tournamentId);
     const STATUS = { draft: 'черновик', planned: 'запланирована', running: 'идёт', finished: 'завершена' };
     const TYPE = { bonuses: 'Бонусы', domino: 'Домино', crosses: 'Крестики-нолики' };
     let activities = [];
