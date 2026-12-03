@@ -986,6 +986,12 @@ test('HTTP adapter changes status and reads the journal for the session principa
 
 test('activity launch and tournament status change wait for each other on the tournament row', async (t) => {
   const { database, open, service, store, create, tournaments } = await fixture(t);
+  const version = async () =>
+    (
+      await database.transaction((sql) =>
+        sql.query<{ version: number }>('SELECT version FROM tournaments WHERE id = $1', [T1]),
+      )
+    ).rows[0]!.version;
   const planned = async () => {
     const activity = await create('domino');
     await fillTasks(service, activity.id);
@@ -1022,7 +1028,12 @@ test('activity launch and tournament status change wait for each other on the to
   await read.opened;
   const finishing = `finishing-${randomUUID()}`;
   const organizer = new TournamentService(new PostgresTournamentStore(open({ application_name: finishing })), runtime);
-  const finish = organizer.changeStatus({ actorId: 'organizer', tournamentId: T1, status: 'finished' });
+  const finish = organizer.changeStatus({
+    actorId: 'organizer',
+    tournamentId: T1,
+    status: 'finished',
+    expectedVersion: await version(),
+  });
   const finishResult = Promise.allSettled([finish]);
   try {
     assert.equal(await waitsForLock(database, finishing), true, 'finishing must wait for the admitted launch');
@@ -1054,7 +1065,12 @@ test('activity launch and tournament status change wait for each other on the to
     },
     runtime,
   );
-  const secondFinish = pausedFinish.changeStatus({ actorId: 'organizer', tournamentId: T1, status: 'finished' });
+  const secondFinish = pausedFinish.changeStatus({
+    actorId: 'organizer',
+    tournamentId: T1,
+    status: 'finished',
+    expectedVersion: await version(),
+  });
   const secondFinishResult = Promise.allSettled([secondFinish]);
   await appended.opened;
   const launching = `launching-${randomUUID()}`;
