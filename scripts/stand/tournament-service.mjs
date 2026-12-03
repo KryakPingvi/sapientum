@@ -37,13 +37,11 @@ import {
 } from '../../apps/api/dist/src/modules/reviews/index.js';
 
 export const SHEET_ISSUER = 'sapientum-tournament';
-export const GAME_TOURNAMENT = 'game';
-export const GAME_ACTIVITY = 'game-bonuses';
-export const GAME_TEAMS = [
-  ['game-team-1', 'Алгоритм'],
-  ['game-team-2', 'Гипотеза'],
-  ['game-team-3', 'Лемма'],
+export const GAMES = [
+  ['game', 'Демоигра'],
+  ['check-game', 'Игра межпроцессной проверки'],
 ];
+const TEAM_NAMES = ['Алгоритм', 'Гипотеза', 'Лемма'];
 
 const raceLostOn =
   (...codes) =>
@@ -156,8 +154,7 @@ function withId(runtime, id) {
   return { ...runtime, newId: () => id };
 }
 
-async function seedGame(runtime, { tournaments, staff, staffStore, teamStore, activityStore, accounts }) {
-  const game = GAME_TOURNAMENT;
+async function seedGame(game, title, runtime, { tournaments, staff, staffStore, teamStore, activityStore, accounts }) {
   const read = () => tournaments.getPublic(game, 'organizer').catch(raceLostOn('NOT_FOUND'));
   const move = async (from, to) => {
     const tournament = await read();
@@ -166,8 +163,7 @@ async function seedGame(runtime, { tournaments, staff, staffStore, teamStore, ac
       .changeStatus({ actorId: 'organizer', tournamentId: game, status: to, expectedVersion: tournament.version })
       .catch(raceLostOn('VERSION_CONFLICT', 'INVALID_TRANSITION'));
   };
-  if (!(await read()))
-    await tournaments.createDraft({ id: game, name: 'Демоигра' }).catch(raceLostOn('ALREADY_EXISTS'));
+  if (!(await read())) await tournaments.createDraft({ id: game, name: title }).catch(raceLostOn('ALREADY_EXISTS'));
   await new AppointFirstAdministrator(staffStore, accounts, runtime)
     .execute({ tournamentId: game, userId: 'organizer', actorId: 'demo-owner' })
     .catch(raceLostOn('ALREADY_INITIALIZED'));
@@ -181,7 +177,8 @@ async function seedGame(runtime, { tournaments, staff, staffStore, teamStore, ac
       .catch(raceLostOn('DUPLICATE_MEMBER'));
   await move('draft', 'registration-opened');
   if ((await read()).status === 'registration-opened') {
-    for (const [id, name] of GAME_TEAMS) {
+    for (const [index, name] of TEAM_NAMES.entries()) {
+      const id = `${game}-team-${index + 1}`;
       await new TeamService(teamStore, withId(runtime, id))
         .submit({ actorId: 'leader', tournamentId: game, name, organization: 'Школа 57', leaderName: 'Ирина Петрова' })
         .catch(raceLostOn('DUPLICATE_NAME', '23505'));
@@ -192,11 +189,12 @@ async function seedGame(runtime, { tournaments, staff, staffStore, teamStore, ac
   }
   await move('registration-opened', 'registration-closed');
   await move('registration-closed', 'started');
-  const activities = new ActivityService(activityStore, withId(runtime, GAME_ACTIVITY));
+  const activityId = `${game}-bonuses`;
+  const activities = new ActivityService(activityStore, withId(runtime, activityId));
   await activities
     .create({ actorId: 'organizer', tournamentId: game, name: 'Бонусы', type: 'bonuses' })
     .catch(raceLostOn('23505'));
-  const target = { tournamentId: game, activityId: GAME_ACTIVITY };
+  const target = { tournamentId: game, activityId };
   const { tasks, status } = await activities.getWithTasks({ ...target, actorId: 'author' });
   if (status !== 'draft') return;
   for (const task of tasks.filter((item) => item.statement === null))
@@ -236,14 +234,15 @@ export async function createTournamentService(database, identity, sheets) {
     modules.flatMap((module) => module.migrations),
   );
   for (const module of modules) await module.setup?.();
-  await seedGame(runtime, {
-    tournaments: tournaments.tournaments,
-    staff: staff.staff,
-    staffStore: staff.store,
-    teamStore: teams.store,
-    activityStore: activities.store,
-    accounts: identity.accounts,
-  });
+  for (const [game, title] of GAMES)
+    await seedGame(game, title, runtime, {
+      tournaments: tournaments.tournaments,
+      staff: staff.staff,
+      staffStore: staff.store,
+      teamStore: teams.store,
+      activityStore: activities.store,
+      accounts: identity.accounts,
+    });
   const routes = modules
     .flatMap((module) => module.routes)
     .map(([pattern, handler]) => [pattern, withSessionAuthentication(identity.authenticator, handler)]);

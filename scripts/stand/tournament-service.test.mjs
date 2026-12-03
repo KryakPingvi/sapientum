@@ -68,6 +68,14 @@ test('two tournament replicas starting together on an empty database both come u
     tasks: 24,
     steps: 2,
   });
+  const check = await replicas[0].transaction((sql) =>
+    sql.query(
+      `SELECT t.status, string_agg(a.id || ':' || a.status, ' ') AS activities,
+        (SELECT count(*)::int FROM teams WHERE tournament_id = 'check-game' AND status = 'confirmed') AS teams
+       FROM tournaments t JOIN activities a ON a.tournament_id = t.id WHERE t.id = 'check-game' GROUP BY t.status`,
+    ),
+  );
+  assert.deepEqual(check.rows, [{ status: 'started', activities: 'check-game-bonuses:running', teams: 3 }]);
   const again = await createTournamentService(replicas[1], identity, sheets);
   assert.equal(typeof again.find, 'function');
   assert.equal(typeof again.internal('/internal/sheets/s1/photo'), 'function');

@@ -85,7 +85,8 @@
       z-index: 2;
       top: calc(100% + 4px);
       left: 0;
-      min-width: 260px;
+      width: 360px;
+      max-width: calc(100vw - 40px);
       max-height: 320px;
       overflow: auto;
       padding: 4px 0;
@@ -97,9 +98,13 @@
     .picker-list label {
       display: flex;
       gap: 8px;
-      align-items: center;
+      align-items: flex-start;
       padding: 6px 12px;
       cursor: pointer;
+    }
+    .picker-list input {
+      flex: none;
+      margin: 4px 0 0;
     }
     .picker-list label:hover {
       background: #eef2f6;
@@ -345,7 +350,7 @@
           <input id="tasks" placeholder="Коды задач через запятую" aria-label="Коды задач" size="24" /><button>
             Применить фильтр
           </button>
-          <span class="hint">Пустое поле: все.</span>
+          <span class="hint">Без выбора: все.</span>
         </form>
       </section>
     </div>
@@ -455,7 +460,9 @@
     }
     function describeTeams() {
       const names = [...$('teams').querySelectorAll('input:checked')].map((box) => box.dataset.name);
-      $('teams-summary').textContent = names.length ? 'Команды: ' + names.join(', ') : 'Все команды';
+      $('teams-summary').textContent =
+        names.length === 0 ? 'Все команды' : names.length === 1 ? names[0] : 'Выбрано команд: ' + names.length;
+      $('teams-summary').title = names.join(', ');
     }
     function list(value) {
       return value

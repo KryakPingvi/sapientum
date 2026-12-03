@@ -274,8 +274,8 @@ async function activityFromOneReplicaIsVisibleOnTheOther(author, leader) {
   assert.equal((await call(1, path)).body.status, 'planned');
 }
 
-const GAME = '/tournaments/game';
-const GAME_TEAMS = ['game-team-1', 'game-team-2', 'game-team-3'];
+const GAME = '/tournaments/check-game';
+const GAME_TEAMS = ['check-game-team-1', 'check-game-team-2', 'check-game-team-3'];
 const BONUS_TASKS = [3, 4, 5].flatMap((cost) => Array.from({ length: 8 }, (_, index) => `${cost}-${index + 1}`));
 const BONUS_BLANKS = [
   ['+2', 6],
@@ -373,13 +373,13 @@ async function intakeRows(query, values) {
 
 async function sheetTravelsAcrossReplicasAndIntakeCopies(rep, jury, author) {
   stand.gameActivity = await runningGameActivity(author);
-  const granted = await reserve(0, rep, stand.gameActivity, 'game-team-1', 0);
+  const granted = await reserve(0, rep, stand.gameActivity, GAME_TEAMS[0], 0);
   const photo = jpeg(64 * 1024);
   const uploaded = await upload(1, granted, photo);
   assert.equal(uploaded.status, 201);
   const submitted = await sheetState(1, rep, granted.sheet.id, (sheet) => sheet.state !== 'awaiting-photo');
   assert.equal(submitted.state, 'submitted');
-  const filter = { activityId: stand.gameActivity, teamIds: ['game-team-1'], taskCodes: [granted.sheet.taskCode] };
+  const filter = { activityId: stand.gameActivity, teamIds: [GAME_TEAMS[0]], taskCodes: [granted.sheet.taskCode] };
   let next = await call(1, `${GAME}/reviews/next`, 'POST', filter, jury);
   for (let i = 0; i < 5 && next.body.card && next.body.card.sheetId !== granted.sheet.id; i++) {
     const revoked = await call(
@@ -425,7 +425,7 @@ async function tournamentWorksWhileIntakeIsStopped(rep, jury) {
     (await call(1, `/auth/sessions/${login.body.sessionId}`, 'DELETE', undefined, login.body.accessToken)).status,
     204,
   );
-  const granted = await reserve(1, rep, stand.gameActivity, 'game-team-1', 1);
+  const granted = await reserve(1, rep, stand.gameActivity, GAME_TEAMS[0], 1);
   const next = await call(0, `${GAME}/reviews/next`, 'POST', { activityId: stand.gameActivity }, jury);
   assert.equal(next.status, 200);
   if (next.body.card) {
@@ -448,7 +448,7 @@ async function tournamentWorksWhileIntakeIsStopped(rep, jury) {
 }
 
 async function photoWaitsForStoppedTournament(rep) {
-  const granted = await reserve(1, rep, stand.gameActivity, 'game-team-1', 2);
+  const granted = await reserve(1, rep, stand.gameActivity, GAME_TEAMS[0], 2);
   await stop(tournamentReplicas[0].child);
   assert.equal((await upload(0, granted, jpeg(2048))).status, 201);
   const [photo] = await intakeRows('SELECT uploaded_at FROM intake_photos WHERE sheet_id = $1', [granted.sheet.id]);
