@@ -468,7 +468,7 @@ async function serve(handler: (request: IncomingMessage, response: ServerRespons
   return { url, close };
 }
 
-test('photo delivery reaches the tournament over HTTP, keeps the upload time through a long outage and is not queued twice', async (t) => {
+test('photo delivery reaches the tournament over HTTP, keeps the upload time through a long outage and a repeated request, and is not queued twice', async (t) => {
   const tournamentDb = await testSchema(
     t,
     read('001-staff.sql'),
@@ -566,6 +566,12 @@ test('photo delivery reaches the tournament over HTTP, keeps the upload time thr
   assert.deepEqual(await query<{ state: string }>("SELECT state FROM intake_photos WHERE state <> 'pending'"), []);
 
   tick(30 * 60 * 1000);
+  const again = await reserve('team-a', 'B1');
+  assert.equal(again.sheet.id, accepted.sheet.id);
+  assert.equal(again.sheet.expiresAt, '2026-12-03T10:40:00.000Z');
+  const repeated = await upload(again.sheet.id, jpeg(64, 9), again.ticket);
+  assert.equal(repeated.status, 200);
+  assert.equal((repeated.body as { state: string }).state, 'pending');
   mode = 'ok';
   await retryNow();
   const client = new HttpTournamentSheets(`${tournamentServer.url}/`, serviceKey);

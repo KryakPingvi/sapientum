@@ -112,8 +112,10 @@ export class AnswerSheet {
     return this.state.state === 'awaiting-photo' && now.getTime() >= Date.parse(this.state.expiresAt);
   }
 
-  isHeldBy(actorId: string, now: Date): boolean {
-    return this.state.state === 'awaiting-photo' && !this.isExpired(now) && this.state.requestedBy === actorId;
+  heldBy(actorId: string, now: Date): AnswerSheet | null {
+    if (this.state.state !== 'awaiting-photo' || this.state.requestedBy !== actorId) return null;
+    if (!this.isExpired(now)) return this;
+    return new AnswerSheet({ ...this.state, expiresAt: new Date(now.getTime() + RESERVATION_MS).toISOString() });
   }
 
   release(at: Date): AnswerSheet {

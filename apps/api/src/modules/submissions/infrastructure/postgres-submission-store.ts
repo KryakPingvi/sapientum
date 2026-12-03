@@ -112,9 +112,10 @@ class PostgresAnswerSheetRepository implements AnswerSheetRepository {
   async update(sheet: AnswerSheet): Promise<void> {
     const s = sheet.snapshot();
     const result = await this.sql.query(
-      `UPDATE answer_sheets SET state = $1, photo_id = $2, submitted_at = $3, rejected_at = $4, reject_reason = $5
-       WHERE id = $6 AND state = 'awaiting-photo'`,
-      [s.state, s.photoId, s.submittedAt, s.rejectedAt, s.rejectReason, s.id],
+      `UPDATE answer_sheets SET state = $1, photo_id = $2, submitted_at = $3, rejected_at = $4, reject_reason = $5,
+         expires_at = $6
+       WHERE id = $7 AND state = 'awaiting-photo'`,
+      [s.state, s.photoId, s.submittedAt, s.rejectedAt, s.rejectReason, s.expiresAt, s.id],
     );
     if (result.rowCount !== 1) throw new SubmissionError('SHEET_CHANGED', 'Sheet is no longer awaiting a photo.');
   }

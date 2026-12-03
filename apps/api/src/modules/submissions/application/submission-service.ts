@@ -34,9 +34,11 @@ export class SubmissionService {
       if (!activity) throw new SubmissionError('ACTIVITY_NOT_RUNNING', 'Activity is not running.');
       await context.sheets.lockTeam(s.tournamentId, s.activityId, s.teamId);
       const live = await context.sheets.findLive(s.tournamentId, s.activityId, s.teamId, s.taskCode, s.blankCode);
-      if (live?.isHeldBy(s.requestedBy, now)) {
-        const held = live.representativeView();
-        return { sheet: held, ticket: await this.tickets.issue(held.id, now, new Date(held.expiresAt)) };
+      const held = live?.heldBy(s.requestedBy, now);
+      if (held) {
+        if (held !== live) await context.sheets.update(held);
+        const view = held.representativeView();
+        return { sheet: view, ticket: await this.tickets.issue(view.id, now, new Date(view.expiresAt)) };
       }
       if (live) await context.sheets.update(live.release(now));
       const previous = await context.history.list(s.tournamentId, s.activityId, s.teamId, MAX_TEAM_SHEETS);

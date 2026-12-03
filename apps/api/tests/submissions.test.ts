@@ -326,17 +326,43 @@ test('a lost ticket response is recovered: the same representative gets a new ti
   await service.photoReady({ sheetId: first.sheet.id, photoId: 'p1', uploadedAt: iso() });
   await assert.rejects(service.requestTicket(request), isError('BLANK_TAKEN'));
   tick(RESERVATION_MS);
-  const renewed = await service.requestTicket({ ...request, taskCode: '8' });
-  assert.notEqual(renewed.sheet.id, otherTask.sheet.id);
-  assert.equal(renewed.sheet.reservedAt, iso());
+  const taken = await service.requestTicket({ ...request, actorId: 'rep2', taskCode: '8' });
+  assert.notEqual(taken.sheet.id, otherTask.sheet.id);
+  assert.equal(taken.sheet.reservedAt, iso());
   assert.deepEqual(
     (await sheetRows()).map((row) => [row.id, row.state]),
     [
       [first.sheet.id, 'submitted'],
       [otherTask.sheet.id, 'rejected'],
-      [renewed.sheet.id, 'awaiting-photo'],
+      [taken.sheet.id, 'awaiting-photo'],
     ],
   );
+});
+
+test('an own expired reservation without a photo is extended, so a photo uploaded in time still counts', async (t) => {
+  const { iso, request, service, tick, world, sheetRows, queued } = await fixture(t);
+  const first = await service.requestTicket(request);
+  tick(5 * 60 * 1000);
+  const uploadedAt = iso();
+  tick(20 * 60 * 1000);
+  const ruleCalls = world.ruleCalls.length;
+  const renewed = await service.requestTicket(request);
+  assert.deepEqual(renewed.sheet, {
+    ...first.sheet,
+    expiresAt: new Date(Date.parse(iso()) + RESERVATION_MS).toISOString(),
+  });
+  assert.equal(world.ruleCalls.length, ruleCalls);
+  const verifier = new JoseIntakeTokens(key, issuer);
+  assert.equal(await verifier.verifyUpload(renewed.ticket, new Date(Date.parse(iso()) + 60_000)), first.sheet.id);
+  await assert.rejects(service.requestTicket({ ...request, actorId: 'rep2' }), isError('BLANK_TAKEN'));
+  const submitted = await service.photoReady({ sheetId: first.sheet.id, photoId: 'p1', uploadedAt });
+  assert.equal(submitted.state, 'submitted');
+  assert.equal(submitted.submittedAt, uploadedAt);
+  assert.deepEqual(
+    (await sheetRows()).map((row) => [row.id, row.state]),
+    [[first.sheet.id, 'submitted']],
+  );
+  assert.equal((await queued()).length, 1);
 });
 
 test('an expired unused reservation is released, its late photo is refused and an unreleased one still accepts it', async (t) => {
@@ -415,7 +441,7 @@ test('game rules get the activity game, its config and the live history of the t
   const first = await service.requestTicket({ ...request, blankCode: 'B1', taskCode: '7' });
   await service.photoReady({ sheetId: first.sheet.id, photoId: 'p1', uploadedAt: iso() });
   tick();
-  await service.requestTicket({ ...request, blankCode: 'B0', taskCode: '1' });
+  await service.requestTicket({ ...request, actorId: 'rep2', blankCode: 'B0', taskCode: '1' });
   tick();
   await service.requestTicket({ ...request, teamId: 'team-b', blankCode: 'B9' });
   await service.requestTicket({ ...request, activityId: 'a2', blankCode: 'B5' });
