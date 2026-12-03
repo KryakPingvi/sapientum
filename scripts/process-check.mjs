@@ -764,6 +764,66 @@ async function dominoIsPlayedThroughIntakeAndJury(rep, jury) {
   );
 }
 
+async function crossesIsPlayedThroughIntakeAndJury(rep, jury) {
+  const activityId = runActivity('crosses');
+  const [first, second, third] = RUN_TEAMS;
+  const submit = (replica, teamId, cell) => submitRunSheet(rep, replica, activityId, teamId, cell, 'answer');
+  const [c3, c4, b3, d3] = [
+    await submit(0, first, 'C3'),
+    await submit(1, first, 'C4'),
+    await submit(0, first, 'B3'),
+    await submit(1, first, 'D3'),
+  ];
+  const [secondC3, secondC4] = [await submit(1, second, 'C3'), await submit(0, second, 'C4')];
+  assert.equal(await refusedRunSheet(rep, 0, activityId, first, 'C3', 'answer'), 'BLANK_TAKEN');
+  const cells = async (replica, teamId) => teamPoints(await runTable(replica, activityId))[teamId];
+  const check = async (replica, sheet, verdict) => {
+    const card = await checkRunSheet(jury, replica, sheet, verdict);
+    assert.deepEqual([card.activityType, card.taskCode, card.blankCode], ['crosses', sheet.taskCode, 'answer']);
+  };
+  await check(1, c4, 'correct');
+  assert.deepEqual(await cells(0, first), { points: 1, tasks: { C3: 0, C4: 1, B3: 0, D3: 0 } });
+  await check(0, d3, 'wrong');
+  await check(0, b3, 'correct');
+  assert.deepEqual(await cells(1, first), { points: 2, tasks: { C3: 0, C4: 1, B3: 1, D3: 0 } });
+  await check(1, c3, 'correct');
+  assert.deepEqual(await cells(0, first), { points: 7, tasks: { C3: 3, C4: 2, B3: 2, D3: 0 } });
+  await check(0, secondC3, 'correct');
+  assert.deepEqual(await cells(1, second), { points: 1, tasks: { C3: 1, C4: 0 } });
+  await check(1, secondC4, 'correct');
+  assert.deepEqual(await cells(0, second), { points: 4, tasks: { C3: 2, C4: 2 } });
+  assert.equal(await refusedRunSheet(rep, 1, activityId, second, 'C4', 'answer'), 'BLANK_TAKEN');
+  const running = await runTable(1, activityId);
+  assert.equal(running.type, 'crosses');
+  assert.deepEqual(
+    running.taskCodes,
+    [...'ABCDE'].flatMap((row) => [1, 2, 3, 4, 5].map((column) => row + column)),
+  );
+  await finishRunActivity(activityId);
+  const finished = await runTable(0, activityId);
+  assert.deepEqual(
+    finished.items.map(({ teamId, place, points, rating }) => [teamId, place, points, rating]),
+    [
+      [first, 1, 7, 100],
+      [second, 2, 4, 98],
+      [third, 3, 0, 96],
+    ],
+  );
+  const results = await call(1, `${RUN}/results`);
+  assert.equal(results.status, 200, JSON.stringify(results.body));
+  for (const row of finished.items) {
+    const standing = results.body.items.find((item) => item.teamId === row.teamId);
+    assert.deepEqual(
+      standing.activities.find((activity) => activity.activityId === activityId),
+      { activityId, rating: row.rating },
+    );
+    assert.equal(
+      standing.rating,
+      standing.activities.reduce((total, activity) => total + activity.rating, 0),
+    );
+  }
+}
+
 async function juryReadsPhotoFromSecondCopyWhileFirstIsStopped(rep, jury) {
   await stop(intakes[0].child);
   try {
@@ -1182,6 +1242,10 @@ const scenarios = [
   [
     'domino through intake and jury on both replicas: attempts, refusals, X-0 without penalty, finish, equal tournament ratings split by domino',
     () => withSignedIn(['rep', 'jury'], dominoIsPlayedThroughIntakeAndJury),
+  ],
+  [
+    'crosses through intake and jury on both replicas: verdicts in another order raise neighbours retroactively, a cell is taken once, finish gives ratings',
+    () => withSignedIn(['rep', 'jury'], crossesIsPlayedThroughIntakeAndJury),
   ],
   [
     'with intake stopped the tournament keeps lists, login and reservations; the jury gets a card whose photo waits for intake',

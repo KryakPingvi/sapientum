@@ -44,3 +44,17 @@
 **Реализация.** `crosses.score`, `neighbours` в `src/crosses/crosses.ts`.
 
 **Проверка.** `a correct cell earns one plus its correct side neighbours and raises their points retroactively`, `a fully solved crosses board scores corners 3, edges 4 and inner cells 5`, `crosses points do not depend on the order of submissions or verdicts`. Последний тест перебирает все 720 порядков шести клеток. Для каждого порядка очки бланков, сданных в этом порядке, сверяются с итогом. Затем в том же порядке по одному ставятся вердикты, и после каждого очки сверяются с отдельным подсчётом по расстоянию между клетками.
+
+### 4. Игра целиком на стенде
+
+**Контекст.** Issue #17 требует, чтобы сквозная проверка прошла игру целиком, а очки соседей менялись задним числом и при вердиктах в разном порядке. В процессе вердикты приходят на разные реплики турнира, а очки пересчитывает реплика, которая приняла вердикт.
+
+**Решение.** Стенд заводит Крестики-нолики с заполненными задачами в `game`, `check-game` и в турнире прогона `check-run-<8 hex>` ([12-domino.md](12-domino.md), раздел 6). Телефон выбирает клетку на поле 5×5, построенном по `taskCodes('crosses')` из `/dev/context`, и сам подставляет единственный бланк `answer`. Жюри видит «Клетка C3». Таблица показывает 25 колонок и поле выбранной команды.
+
+**Решили сами.** Повтор клетки на стенде получает 409 `BLANK_TAKEN`, а не `task_already_submitted`: бланк у игры один, и приём отказывает раньше правил. Телефон объясняет отказ словами о клетке.
+
+**Обоснование.** Пересчёт идёт по всем вердиктам команды в транзакции вердикта, поэтому реплика и порядок проверки на итог не влияют. Это и проверяет сценарий: промежуточные очки читаются с другой реплики после каждого вердикта.
+
+**Реализация.** `seedActivity` в `scripts/stand/tournament-service.mjs`, поле клеток в `scripts/phone.html`, `sheetCodes` в `scripts/jury.html`, `renderCrosses` в `scripts/results.html`.
+
+**Проверка.** Сценарий `crosses through intake and jury on both replicas: verdicts in another order raise neighbours retroactively, a cell is taken once, finish gives ratings` в `scripts/process-check.mjs`. Тест стенда `two tournament replicas starting together on an empty database both come up with one open demo tournament, one committee and running Bonuses, Domino and Crosses with filled tasks`.
