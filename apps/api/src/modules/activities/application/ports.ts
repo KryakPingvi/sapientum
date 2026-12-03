@@ -11,6 +11,7 @@ export interface ActivityRepository {
   tasks(activityId: string): Promise<readonly ActivityTaskDto[]>;
   lockTasks(activityId: string, codes: readonly string[]): Promise<readonly ActivityTaskDto[]>;
   updateTasks(activityId: string, tasks: readonly ActivityTaskDto[]): Promise<void>;
+  updateBonuses(activity: Activity): Promise<void>;
   countIncompleteTasks(activityId: string): Promise<number>;
   updateStatus(activity: Activity, from: ActivityStatus): Promise<void>;
 }

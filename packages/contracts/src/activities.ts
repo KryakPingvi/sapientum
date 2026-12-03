@@ -1,6 +1,6 @@
 export const ACTIVITY_TYPES = ['bonuses', 'domino', 'crosses'] as const;
 export type ActivityType = (typeof ACTIVITY_TYPES)[number];
-export const ACTIVITY_STATUSES = ['draft', 'planned', 'running'] as const;
+export const ACTIVITY_STATUSES = ['draft', 'planned', 'running', 'finished'] as const;
 export type ActivityStatus = (typeof ACTIVITY_STATUSES)[number];
 
 export interface PublicActivityDto {
@@ -22,10 +22,17 @@ export interface ActivityTaskDto {
   readonly version: number;
 }
 
+export interface ActivityBonusDto {
+  readonly operation: 'add' | 'multiply';
+  readonly value: number;
+  readonly count: number;
+}
+
 export interface ActivityDto extends PublicActivityDto {
   readonly tournamentId: string;
   readonly createdAt: string;
   readonly createdBy: string;
+  readonly bonuses: readonly ActivityBonusDto[] | null;
   readonly tasks: readonly ActivityTaskDto[];
 }
 
@@ -61,4 +68,8 @@ export interface ActivityJournalPage {
 
 export interface ChangeActivityStatusRequest {
   status: ActivityStatus;
+}
+
+export interface SetActivityBonusesRequest {
+  bonuses: readonly ActivityBonusDto[];
 }
