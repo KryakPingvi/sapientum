@@ -15,7 +15,7 @@ import {
   withSessionAuthentication,
   DEFAULT_SESSION_LIMITS,
 } from '../src/modules/auth/index.js';
-import type { SessionPolicy, SessionTransaction, SessionHttpRequest } from '../src/modules/auth/index.js';
+import type { SessionPolicy, SessionTransaction, SessionHttpRequest, SessionGrant } from '../src/modules/auth/index.js';
 import {
   AppointFirstAdministrator,
   PostgresStaffStore,
@@ -59,6 +59,7 @@ async function fixture(t: TestContext, policy: SessionPolicy = DEFAULT_SESSION_P
     key,
     clock,
     enabled,
+    accounts,
     tick: (seconds: number) => {
       time += seconds * 1000;
     },
@@ -586,7 +587,7 @@ test('SQL-bound account checks work with one connection and pool acquisition has
 });
 
 test('refresh racing ended-session deletion returns a denial rather than a missing-row failure', async (t) => {
-  const { database, open, service, clock } = await fixture(t);
+  const { database, open, service, clock, accounts, credentials, tokens } = await fixture(t);
   const grant = await service.login(input);
   const label = 'cleanup-' + randomUUID();
   await service.revoke(grant.accessToken, grant.sessionId);
@@ -606,9 +607,12 @@ test('refresh racing ended-session deletion returns a denial rather than a missi
     await sql.query('DELETE FROM auth_sessions WHERE id=$1', [grant.sessionId]);
   });
   await ready;
-  const lookup = new PostgresSessionStore(other, () => ({ isEnabled: async () => true })).run(({ sessions }) =>
-    sessions.findRefresh(clock.digest(grant.refreshToken)),
-  );
+  const lookup = new SessionService(new PostgresSessionStore(other, accounts), credentials, tokens, clock)
+    .refresh(grant.refreshToken)
+    .then(
+      () => null,
+      (error: unknown) => error,
+    );
   try {
     let waiting = false;
     for (let i = 0; i < 100; i++) {
@@ -629,5 +633,88 @@ test('refresh racing ended-session deletion returns a denial rather than a missi
     release();
     await cleanup;
   }
-  assert.equal(await lookup, null);
+  assert.ok(denied(await lookup));
+});
+
+async function extensionDelayedPastIdleDeadline(
+  t: TestContext,
+  extend: (service: SessionService, grant: SessionGrant) => Promise<unknown>,
+) {
+  const policy = { accessSeconds: 10, idleSeconds: 10, absoluteSeconds: 100 };
+  const { database, open, store, accounts, credentials, tokens, clock, tick } = await fixture(t, policy);
+  const limits = { ...DEFAULT_SESSION_LIMITS, maxActive: 1 };
+  const grant = await new SessionService(store, credentials, tokens, clock, policy, limits).login(input);
+  tick(9);
+  let touched!: () => void, release!: () => void;
+  const inside = new Promise<void>((resolve) => {
+    touched = resolve;
+  });
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const paused: SessionTransaction = {
+    run: (operation) =>
+      store.run((context) =>
+        operation({
+          ...context,
+          sessions: Object.assign(Object.create(context.sessions), {
+            touch: async (...args: Parameters<typeof context.sessions.touch>) => {
+              await context.sessions.touch(...args);
+              touched();
+              await gate;
+            },
+          }),
+        }),
+      ),
+  };
+  const extension = extend(new SessionService(paused, credentials, tokens, clock, policy, limits), grant);
+  let waited = false;
+  let outcome: Promise<string> | undefined;
+  try {
+    await Promise.race([inside, extension]);
+    tick(2);
+    const label = 'login-' + randomUUID();
+    const login = new SessionService(
+      new PostgresSessionStore(open({ application_name: label }), accounts),
+      credentials,
+      tokens,
+      clock,
+      policy,
+      limits,
+    ).login(input);
+    let settled = false;
+    outcome = login.then(
+      () => 'created',
+      (error: SessionError) => error.code,
+    );
+    void outcome.finally(() => {
+      settled = true;
+    });
+    for (let i = 0; i < 100 && !settled && !waited; i++) {
+      waited = await database.transaction(
+        async (sql) =>
+          (
+            await sql.query(
+              "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE application_name=$1 AND wait_event_type='Lock') AS waiting",
+              [label],
+            )
+          ).rows[0].waiting,
+      );
+      if (!waited) await delay(10);
+    }
+  } finally {
+    release();
+  }
+  await extension;
+  assert.equal(await outcome, 'SESSION_LIMIT', 'a new login must count the session extended before its deadline');
+  assert.equal(waited, true, 'the new login must wait for the account lock of the extension');
+  assert.equal(await store.run(({ sessions }) => sessions.countActive('alice', clock.now().toISOString())), 1);
+}
+
+test('refresh delayed past the idle deadline cannot let a new login exceed the active session limit', async (t) => {
+  await extensionDelayedPastIdleDeadline(t, (service, grant) => service.refresh(grant.refreshToken));
+});
+
+test('request authentication delayed past the idle deadline cannot let a new login exceed the active session limit', async (t) => {
+  await extensionDelayedPastIdleDeadline(t, (service, grant) => service.authenticate(grant.accessToken));
 });

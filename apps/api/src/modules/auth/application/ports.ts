@@ -30,8 +30,8 @@ export interface SessionRepository {
   revoke(id: string, at: string): Promise<void>;
   revokeAll(userId: string, at: string): Promise<void>;
   insertRefresh(token: RefreshRecord): Promise<void>;
-  /** Locks the parent session BEFORE reading token state, to serialize refresh/logout. */
-  findRefresh(digest: string): Promise<{ session: SessionRecord; token: RefreshRecord } | null>;
+  refreshOwner(digest: string): Promise<{ sessionId: string; userId: string } | null>;
+  refreshToken(digest: string): Promise<RefreshRecord>;
   consumeRefresh(digest: string, at: string): Promise<void>;
 }
 

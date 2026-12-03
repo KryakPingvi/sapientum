@@ -112,10 +112,12 @@ export class SessionService {
     const digest = this.runtime.digest(refreshToken);
     // Reuse revocation must COMMIT before the error is returned to the caller.
     const grant = await this.transactions.run(async ({ sessions, accounts }) => {
-      const found = await sessions.findRefresh(digest);
-      if (!found) return null;
+      const owner = await sessions.refreshOwner(digest);
+      if (!owner) return null;
+      const session = await this.lockAccountThenSession(sessions, owner.userId, owner.sessionId);
+      if (!session) return null;
+      const token = await sessions.refreshToken(digest);
       const now = this.runtime.now();
-      const { session, token } = found;
       if (token.usedAt !== null) {
         await sessions.revoke(session.id, now.toISOString());
         return null;
@@ -186,8 +188,6 @@ export class SessionService {
     const principal = await this.tokens.verify(accessToken, this.runtime.now());
     if (sessionId !== null) sessionText(sessionId, 200);
     return this.transactions.run(async ({ sessions, accounts }) => {
-      // Consistent user -> session lock order avoids deadlocks for two devices revoking each other.
-      await sessions.lockUser(principal.userId);
       const now = await this.authorizeAndTouchSession(sessions, accounts, principal);
       if (sessionId === null) {
         await sessions.revokeAll(principal.userId, now.toISOString());
@@ -205,13 +205,18 @@ export class SessionService {
     accounts: SessionAccounts,
     principal: SessionPrincipal,
   ) {
-    const session = await sessions.find(principal.sessionId, principal.userId);
+    const session = await this.lockAccountThenSession(sessions, principal.userId, principal.sessionId);
     const now = this.runtime.now();
     if (!session || !active(session, now) || !(await accounts.isEnabled(principal.userId))) throw this.denied();
     session.lastSeenAt = now.toISOString();
     session.idleExpiresAt = this.after(now, this.policy.idleSeconds, session.expiresAt);
     await sessions.touch(session);
     return now;
+  }
+
+  private async lockAccountThenSession(sessions: SessionRepository, userId: string, sessionId: string) {
+    await sessions.lockUser(userId);
+    return sessions.find(sessionId, userId);
   }
 
   private async grant(sessions: SessionRepository, session: SessionRecord, now: Date): Promise<SessionGrant> {

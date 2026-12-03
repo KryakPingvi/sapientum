@@ -116,28 +116,25 @@ class PostgresSessionRepository implements SessionRepository {
     ]);
   }
 
-  async findRefresh(digest: string): Promise<{ session: SessionRecord; token: RefreshRecord } | null> {
+  async refreshOwner(digest: string): Promise<{ sessionId: string; userId: string } | null> {
     const { rows } = await this.sql.query<{ session_id: string; user_id: string }>(
       'SELECT t.session_id, s.user_id FROM auth_refresh_tokens t JOIN auth_sessions s ON s.id = t.session_id WHERE t.digest = $1',
       [digest],
     );
-    if (!rows[0]) return null;
-    // Read token state AFTER the parent lock; a concurrent rotation may have consumed it while we waited.
-    const session = await this.find(rows[0].session_id, rows[0].user_id);
-    if (!session) return null;
-    const result = await this.sql.query<{ expires_at: Date; used_at: Date | null }>(
-      'SELECT expires_at, used_at FROM auth_refresh_tokens WHERE digest = $1',
+    return rows[0] ? { sessionId: rows[0].session_id, userId: rows[0].user_id } : null;
+  }
+
+  async refreshToken(digest: string): Promise<RefreshRecord> {
+    const { rows } = await this.sql.query<{ session_id: string; expires_at: Date; used_at: Date | null }>(
+      'SELECT session_id, expires_at, used_at FROM auth_refresh_tokens WHERE digest = $1',
       [digest],
     );
-    const token = result.rows[0]!;
+    const token = rows[0]!;
     return {
-      session,
-      token: {
-        digest,
-        sessionId: session.id,
-        expiresAt: token.expires_at.toISOString(),
-        usedAt: token.used_at?.toISOString() ?? null,
-      },
+      digest,
+      sessionId: token.session_id,
+      expiresAt: token.expires_at.toISOString(),
+      usedAt: token.used_at?.toISOString() ?? null,
     };
   }
 
