@@ -45,7 +45,9 @@ export class ActivityService {
     requireActivityId(input.tournamentId);
     if (input.after !== null) requireActivityId(input.after);
     const rows = await this.transactions.run(async (context) => {
-      await this.requireTournament(context, input.tournamentId);
+      if (!(await context.tournaments.exists(input.tournamentId))) {
+        throw new ActivityError('TOURNAMENT_NOT_FOUND', 'Tournament does not exist.');
+      }
       return context.activities.list(input.tournamentId, limit + 1, input.after);
     });
     const items = rows.slice(0, limit).map((activity) => activity.publicView());

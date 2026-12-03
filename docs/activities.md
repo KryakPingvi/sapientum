@@ -27,8 +27,12 @@ import { ActivityService, PostgresActivityStore, createActivityRoutes } from './
 import type { ActivityDependencyFactory } from './modules/activities/index.js';
 
 // readTournamentStatus(sql, tournamentId) читает статус турнира с FOR SHARE и возвращает null, если турнира нет.
+// tournamentExists(sql, tournamentId) проверяет, что турнир есть, без блокировки строки.
 const dependencies: ActivityDependencyFactory = (sql) => ({
-  tournaments: { status: (tournamentId) => readTournamentStatus(sql, tournamentId) },
+  tournaments: {
+    status: (tournamentId) => readTournamentStatus(sql, tournamentId),
+    exists: (tournamentId) => tournamentExists(sql, tournamentId),
+  },
 });
 const service = new ActivityService(new PostgresActivityStore(database, dependencies), {
   newId: randomUUID,

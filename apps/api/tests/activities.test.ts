@@ -38,7 +38,7 @@ async function fixture(t: TestContext) {
     [T2, 'draft'],
   ]);
   const dependencies: ActivityDependencyFactory = () => ({
-    tournaments: { status: async (id) => tournaments.get(id) ?? null },
+    tournaments: { status: async (id) => tournaments.get(id) ?? null, exists: async (id) => tournaments.has(id) },
   });
   const store = new PostgresActivityStore(database, dependencies);
   const service = new ActivityService(store, runtime);
@@ -514,4 +514,28 @@ test('HTTP adapter maps validation and domain errors and rethrows infrastructure
     }),
     /broken integration/,
   );
+});
+
+test('the public activity list checks the tournament without the locking status reader', async (t) => {
+  const { database, create } = await fixture(t);
+  await create('domino');
+  const locking: string[] = [];
+  const service = new ActivityService(
+    new PostgresActivityStore(database, () => ({
+      tournaments: {
+        status: async (id) => {
+          locking.push(id);
+          return 'draft';
+        },
+        exists: async (id) => id === T1,
+      },
+    })),
+    runtime,
+  );
+  assert.equal((await service.listPublic({ tournamentId: T1, limit: null, after: null })).items.length, 1);
+  await assert.rejects(
+    service.listPublic({ tournamentId: MISSING, limit: null, after: null }),
+    isError('TOURNAMENT_NOT_FOUND'),
+  );
+  assert.deepEqual(locking, []);
 });

@@ -76,7 +76,10 @@ function teamsModule(database, accounts, runtime) {
 function activitiesModule(database, runtime) {
   const activities = new ActivityService(
     new PostgresActivityStore(database, (sql) => ({
-      tournaments: { status: (tournamentId) => readPostgresTournamentStatus(sql, tournamentId) },
+      tournaments: {
+        status: (tournamentId) => readPostgresTournamentStatus(sql, tournamentId),
+        exists: (tournamentId) => new PostgresTournamentRegistration(sql).exists(tournamentId),
+      },
     })),
     runtime,
   );
