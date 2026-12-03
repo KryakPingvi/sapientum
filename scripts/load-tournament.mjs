@@ -74,7 +74,7 @@ let finished = false,
 const sampler = (async () => {
   while (!finished) {
     const { rows } = await monitor.query(
-      "SELECT count(*) AS waiting FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%auth_sessions%'",
+      "SELECT count(*) AS waiting FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'",
     );
     const waiting = Number(rows[0].waiting);
     lockSamples++;
