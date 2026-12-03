@@ -16,7 +16,7 @@ export const crosses: GameRules = {
 
   score(_config, sheets) {
     const crossed = new Set(sheets.filter((sheet) => sheet.verdict === 'correct').map((sheet) => sheet.taskCode));
-    return sheets.map(({ taskCode }) => ({
+    return [...new Set(sheets.map((sheet) => sheet.taskCode))].map((taskCode) => ({
       taskCode,
       points: crossed.has(taskCode) ? 1 + neighbours(taskCode).filter((cell) => crossed.has(cell)).length : 0,
     }));

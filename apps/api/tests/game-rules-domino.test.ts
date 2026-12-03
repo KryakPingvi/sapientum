@@ -53,12 +53,12 @@ test('domino points: sum on the first attempt, larger number on the second, minu
   ];
   assert.deepEqual(score('domino', none, sheets), {
     tasks: [
+      { taskCode: '0-0', points: 10 },
       { taskCode: '6-4', points: 10 },
       { taskCode: '5-3', points: 5 },
       { taskCode: '4-2', points: -2 },
       { taskCode: '3-0', points: 0 },
       { taskCode: '2-0', points: 2 },
-      { taskCode: '0-0', points: 10 },
       { taskCode: '1-1', points: 0 },
     ],
     total: 25,
@@ -104,6 +104,33 @@ test('a second domino attempt while the first is unchecked is accepted and count
   assert.deepEqual(withSecond('wrong', 'correct'), { taskCode: '6-5', points: 6 });
   assert.deepEqual(withSecond('wrong', 'wrong'), { taskCode: '6-5', points: -5 });
   assert.deepEqual(withSecond('wrong', null), { taskCode: '6-5', points: 0 });
+});
+
+test('domino points follow the attempt blanks, not the order or gaps of the history the jury sees', () => {
+  const first = sheet('6-5', 1, 'wrong');
+  const second = sheet('6-5', 2, 'correct');
+  const between = sheet('6-4', 1, 'correct');
+  const sixFive = { taskCode: '6-5', points: 6 };
+  assert.deepEqual(score('domino', none, [first, second]), { tasks: [sixFive], total: 6 });
+  assert.deepEqual(score('domino', none, [second, between, first]), {
+    tasks: [sixFive, { taskCode: '6-4', points: 10 }],
+    total: 16,
+  });
+  assert.deepEqual(score('domino', none, [second]), { tasks: [{ taskCode: '6-5', points: 0 }], total: 0 });
+  assert.deepEqual(score('domino', none, [sheet('6-5', 1, 'wrong'), sheet('6-5', 1, 'correct'), second]).total, 11);
+
+  const history = [
+    first,
+    between,
+    second,
+    sheet('3-0', 1, 'wrong'),
+    sheet('2-2', 1, null),
+    sheet('3-0', 2, 'wrong'),
+    sheet('0-0', 1, 'correct'),
+  ];
+  const expected = score('domino', none, history);
+  assert.equal(expected.total, 26);
+  for (const order of permutations(history)) assert.deepEqual(score('domino', none, order), expected);
 });
 
 test('the domino tie-break compares tiles in order, not the sum of domino points', () => {
@@ -175,3 +202,14 @@ test('equal tournament ratings are split by domino points from 0-0 down to 1-0',
     [1, 1],
   );
 });
+
+function permutations<T>(items: readonly T[]): T[][] {
+  if (items.length === 0) return [[]];
+  return permutations(items.slice(1)).flatMap((rest) =>
+    Array.from({ length: rest.length + 1 }, (_, position) => [
+      ...rest.slice(0, position),
+      items[0] as T,
+      ...rest.slice(position),
+    ]),
+  );
+}

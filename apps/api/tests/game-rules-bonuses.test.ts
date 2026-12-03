@@ -51,11 +51,11 @@ test('a correct bonus sheet earns the task cost with its bonus, a wrong or unche
   ];
   assert.deepEqual(score('bonuses', defaults, sheets), {
     tasks: [
-      { taskCode: '5-1', points: 20 },
+      { taskCode: '3-1', points: 6 },
       { taskCode: '3-2', points: 7 },
       { taskCode: '4-1', points: 0 },
       { taskCode: '4-2', points: 0 },
-      { taskCode: '3-1', points: 6 },
+      { taskCode: '5-1', points: 20 },
     ],
     total: 33,
   });
@@ -166,14 +166,34 @@ test('an author bonus set needs known operations, small positive integers and di
   assert.equal(isBonusSet(Array.from({ length: 20 }, (_, index) => add(index + 1, 1))), true);
 });
 
-test('bonus score refuses a history that sheet acceptance would have refused', () => {
-  const twice: Sheet[] = [
-    { blankCode: '+2/1', taskCode: '3-1', verdict: 'correct' },
+test('bonus score never throws: unknown codes are skipped, a repeated task or card counts once in any order', () => {
+  const sheets: Sheet[] = [
     { blankCode: '+2/2', taskCode: '3-1', verdict: 'correct' },
+    { blankCode: '+2/1', taskCode: '3-1', verdict: 'correct' },
+    { blankCode: '+2/1', taskCode: '3-1', verdict: null },
+    { blankCode: 'x4/1', taskCode: '5-1', verdict: 'correct' },
+    { blankCode: 'x4/1', taskCode: '5-2', verdict: 'correct' },
+    { blankCode: '+9/1', taskCode: '4-1', verdict: 'correct' },
+    { blankCode: '+2/3', taskCode: '6-1', verdict: 'correct' },
   ];
-  assert.throws(() => score('bonuses', defaults, twice), /Sheet 1 was not acceptable: task_already_submitted/);
-  assert.throws(
-    () => score('bonuses', defaults, [{ blankCode: '+9/1', taskCode: '3-1', verdict: 'correct' }]),
-    /Sheet 0 was not acceptable: unknown_blank/,
-  );
+  const expected = {
+    tasks: [
+      { taskCode: '3-1', points: 5 },
+      { taskCode: '5-1', points: 20 },
+      { taskCode: '5-2', points: 0 },
+    ],
+    total: 25,
+  };
+  for (const order of permutations(sheets)) assert.deepEqual(score('bonuses', defaults, order), expected);
 });
+
+function permutations<T>(items: readonly T[]): T[][] {
+  if (items.length === 0) return [[]];
+  return permutations(items.slice(1)).flatMap((rest) =>
+    Array.from({ length: rest.length + 1 }, (_, position) => [
+      ...rest.slice(0, position),
+      items[0] as T,
+      ...rest.slice(position),
+    ]),
+  );
+}

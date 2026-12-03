@@ -58,12 +58,25 @@ export function acceptSheet(
   return rules.accept(previous, next);
 }
 
+const VERDICT_RANK = { correct: 0, wrong: 1, none: 2 } as const;
+
 export function score(game: GameType, config: GameConfig, sheets: readonly Sheet[]): Score {
-  sheets.forEach((sheet, index) => {
-    const previous = sheets.slice(0, index).map((earlier) => ({ ...earlier, verdict: null }));
-    const acceptance = acceptSheet(game, config, previous, sheet);
-    if (!acceptance.ok) throw new RangeError(`Sheet ${index} was not acceptable: ${acceptance.reason}.`);
-  });
-  const tasks = games[game].score(config, sheets);
-  return { tasks, total: tasks.reduce((total, task) => total + task.points, 0) };
+  const rules = games[game];
+  const tasks = rules.taskCodes();
+  const blanks = rules.blankCodes(config);
+  const rank = (sheet: Sheet) => VERDICT_RANK[sheet.verdict ?? 'none'];
+  const canonical = sheets
+    .filter((sheet) => tasks.includes(sheet.taskCode) && blanks.includes(sheet.blankCode))
+    .sort(
+      (a, b) =>
+        tasks.indexOf(a.taskCode) - tasks.indexOf(b.taskCode) ||
+        compareText(a.blankCode, b.blankCode) ||
+        rank(a) - rank(b),
+    );
+  const scored = rules.score(config, canonical);
+  return { tasks: scored, total: scored.reduce((total, task) => total + task.points, 0) };
+}
+
+function compareText(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
 }

@@ -26,12 +26,13 @@ export const domino: GameRules = {
   score: (_config, sheets) =>
     [...new Set(sheets.map((sheet) => sheet.taskCode))].map((taskCode) => ({
       taskCode,
-      points: tilePoints(taskCode, verdictsOf(taskCode, sheets)),
+      points: tilePoints(taskCode, [attemptVerdict(taskCode, 0, sheets), attemptVerdict(taskCode, 1, sheets)]),
     })),
 };
 
-function verdictsOf(taskCode: string, sheets: readonly Sheet[]): (Verdict | null)[] {
-  return sheets.filter((sheet) => sheet.taskCode === taskCode).map((sheet) => sheet.verdict);
+function attemptVerdict(taskCode: string, attempt: number, sheets: readonly Sheet[]): Verdict | null {
+  const blankCode = ATTEMPT_BLANKS[attempt];
+  return sheets.find((sheet) => sheet.taskCode === taskCode && sheet.blankCode === blankCode)?.verdict ?? null;
 }
 
 function tilePoints(taskCode: string, [first, second]: (Verdict | null)[]): number {

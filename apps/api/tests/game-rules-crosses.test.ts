@@ -71,6 +71,24 @@ test('a fully solved crosses board scores corners 3, edges 4 and inner cells 5',
   );
 });
 
+test('crosses score never throws on a repeated or unknown cell and counts a repeated cell once', () => {
+  const sheets: Sheet[] = [
+    sheet('C3', 'wrong'),
+    sheet('C3', 'correct'),
+    sheet('C4', 'correct'),
+    sheet('F1', 'correct'),
+  ];
+  for (const order of [sheets, [...sheets].reverse()]) {
+    assert.deepEqual(score('crosses', none, order), {
+      tasks: [
+        { taskCode: 'C3', points: 2 },
+        { taskCode: 'C4', points: 2 },
+      ],
+      total: 4,
+    });
+  }
+});
+
 test('crosses points do not depend on the order of submissions or verdicts', () => {
   const final: Sheet[] = [
     sheet('A1', 'correct'),

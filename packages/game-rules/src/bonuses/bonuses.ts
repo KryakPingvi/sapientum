@@ -58,11 +58,23 @@ export const bonuses: GameRules = {
     return accepted;
   },
 
-  score: (_config, sheets) =>
-    sheets.map((sheet) => ({
-      taskCode: sheet.taskCode,
-      points: sheet.verdict === 'correct' ? withBonus(Number(sheet.taskCode.slice(0, 1)), sheet.blankCode) : 0,
-    })),
+  score(_config, sheets) {
+    const tasks = new Set<string>();
+    const cards = new Set<string>();
+    return sheets.flatMap((sheet) => {
+      if (tasks.has(sheet.taskCode)) return [];
+      tasks.add(sheet.taskCode);
+      const cardFree = !cards.has(sheet.blankCode);
+      cards.add(sheet.blankCode);
+      const cost = Number(sheet.taskCode.slice(0, 1));
+      return [
+        {
+          taskCode: sheet.taskCode,
+          points: sheet.verdict === 'correct' && cardFree ? withBonus(cost, sheet.blankCode) : 0,
+        },
+      ];
+    });
+  },
 };
 
 function bonusesOf(config: GameConfig): readonly BonusSet[] {
