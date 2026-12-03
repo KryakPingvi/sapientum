@@ -288,7 +288,12 @@
       if (!teams.length) $('teams').textContent = 'Команд пока нет.';
       if (page.nextCursor) button($('teams'), 'Следующая страница', () => teamList(page.nextCursor));
     }
+    function forgetPreviousAccount() {
+      $('activity').replaceChildren();
+      $('log').textContent = 'Готово к проверке.';
+    }
     $('login').onsubmit = run(async () => {
+      forgetPreviousAccount();
       const data = await call('/auth/login', 'POST', {
         login: $('account').value,
         password: $('password').value,
@@ -305,6 +310,7 @@
     $('logout').onclick = run(async () => {
       await call('/auth/sessions', 'DELETE');
       token = '';
+      forgetPreviousAccount();
       $('identity').textContent = 'Все сессии закрыты';
     });
     $('submit').onsubmit = run(async () => {
@@ -348,7 +354,6 @@
     $('load-staff').onclick = run(staffList);
     const ACTIVITY_TYPES = { bonuses: 'Бонусы', domino: 'Домино', crosses: 'Крестики' };
     const ACTIVITY_STATUSES = { draft: 'Черновик', planned: 'Запланирована', running: 'Идёт' };
-    let openActivity = null;
     const activityPath = (id) => '/tournaments/demo/activities/' + encodeURIComponent(id);
     async function activityList(after = null) {
       const page = await call('/tournaments/demo/activities' + (after ? '?after=' + encodeURIComponent(after) : ''));
@@ -376,10 +381,8 @@
       return { statement: `Пример задачи ${task.code}`, answer: `Ответ ${task.code}`, expectedVersion: task.version };
     }
     async function activityTasks(id) {
-      openActivity = null;
       $('activity').replaceChildren();
       const activity = await call(activityPath(id) + '/tasks');
-      openActivity = activity;
       const header = document.createElement('h3');
       header.textContent = `${activity.name} · ${ACTIVITY_TYPES[activity.type]} · ${ACTIVITY_STATUSES[activity.status]}`;
       $('activity').append(header);
