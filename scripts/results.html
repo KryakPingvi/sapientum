@@ -400,6 +400,8 @@
       if (current.type !== 'crosses') return;
       $('crosses-team').value = teamId;
       drawGrid();
+      const grid = $('crosses').getBoundingClientRect();
+      if (grid.top < 0 || grid.bottom > innerHeight) scrollTo({ top: scrollY + grid.top - 16 });
     }
 
     async function loadActivities() {
