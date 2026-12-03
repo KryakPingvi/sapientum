@@ -7,7 +7,7 @@ import { createIdentityClient } from './stand/identity-client.mjs';
 import { SHEET_ISSUER, createTournamentService } from './stand/tournament-service.mjs';
 import { createTournamentHandler } from './stand/tournament-http.mjs';
 import { createIntakeService, runOutbox } from './stand/intake-service.mjs';
-import { createIntakeHandler } from './stand/intake-http.mjs';
+import { MAX_UPLOADS_IN_FLIGHT, createIntakeHandler } from './stand/intake-http.mjs';
 
 const requireKey = (name) => {
   const value = process.env[name];
@@ -63,8 +63,11 @@ const services = {
       });
       const outbox = new AbortController();
       const delivery = runOutbox(intake.dispatcher, outbox.signal);
+      const maxUploads = Number(process.env.DEMO_INTAKE_MAX_UPLOADS ?? MAX_UPLOADS_IN_FLIGHT);
+      if (!Number.isSafeInteger(maxUploads) || maxUploads < 1 || maxUploads > 64)
+        throw new Error('DEMO_INTAKE_MAX_UPLOADS must be 1..64');
       return {
-        handler: createIntakeHandler(intake.routes, { pageOrigins: tournamentOrigins }),
+        handler: createIntakeHandler(intake.routes, { pageOrigins: tournamentOrigins, maxUploads }),
         stop: async () => {
           outbox.abort();
           await delivery;

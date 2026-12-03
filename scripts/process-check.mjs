@@ -293,8 +293,9 @@ function jpeg(size) {
   return bytes;
 }
 
-async function startIntake(index) {
-  intakes[index] = start('intake', 3003 + index, { DEMO_POOL_MAX: '10' });
+async function startIntake(index, maxUploads = 8) {
+  intakes[index] = start('intake', 3003 + index, { DEMO_POOL_MAX: '10', DEMO_INTAKE_MAX_UPLOADS: String(maxUploads) });
+  intakes[index].maxUploads = maxUploads;
   await ready(intakes[index], intakeOrigins[index] + '/photos/probe', undefined, () => true);
 }
 
@@ -438,7 +439,11 @@ async function juryReadsPhotoFromSecondCopyWhileFirstIsStopped(rep, jury) {
   }
 }
 
-async function tournamentWorksWhileIntakeIsStopped(rep, jury) {
+async function tournamentWorksAndReviewWaitsWhileIntakeIsStopped(rep, jury) {
+  const waiting = await reserve(0, rep, stand.gameActivity, GAME_TEAMS[2], 0);
+  assert.equal((await upload(0, waiting, jpeg(1024))).status, 201);
+  const submitted = await sheetState(1, rep, waiting.sheet.id, (sheet) => sheet.state !== 'awaiting-photo');
+  assert.equal(submitted.state, 'submitted');
   await Promise.all(intakes.map((instance) => stop(instance.child)));
   assert.equal((await call(1, `${GAME}/teams?status=confirmed`)).status, 200);
   const login = await call(1, '/auth/login', 'POST', {
@@ -452,18 +457,18 @@ async function tournamentWorksWhileIntakeIsStopped(rep, jury) {
     204,
   );
   const granted = await reserve(1, rep, stand.gameActivity, GAME_TEAMS[0], 1);
-  const next = await call(0, `${GAME}/reviews/next`, 'POST', { activityId: stand.gameActivity }, jury);
-  assert.equal(next.status, 200);
-  if (next.body.card) {
-    const released = await call(
-      0,
-      `${GAME}/reviews/${next.body.card.sheetId}/revoke`,
-      'POST',
-      { reviewerId: 'jury' },
-      stand.adminToken,
-    );
-    assert.equal(released.status, 200);
-  }
+  const filter = { activityId: stand.gameActivity, teamIds: [GAME_TEAMS[2]], taskCodes: [waiting.sheet.taskCode] };
+  const card = await cardFor(0, jury, filter, waiting.sheet.id);
+  for (const origin of intakeOrigins)
+    await assert.rejects(fetch(origin + card.photoUrl, { signal: AbortSignal.timeout(5000) }));
+  const released = await call(
+    0,
+    `${GAME}/reviews/${card.sheetId}/revoke`,
+    'POST',
+    { reviewerId: 'jury' },
+    stand.adminToken,
+  );
+  assert.equal(released.status, 200);
   await assert.rejects(upload(0, granted, jpeg(1024)));
   await Promise.all([startIntake(0), startIntake(1)]);
   assert.equal((await upload(0, granted, jpeg(1024))).status, 201);
@@ -471,6 +476,9 @@ async function tournamentWorksWhileIntakeIsStopped(rep, jury) {
     (await sheetState(1, rep, granted.sheet.id, (sheet) => sheet.state !== 'awaiting-photo')).state,
     'submitted',
   );
+  const read = await fetch(intakeOrigins[0] + card.photoUrl);
+  assert.equal(read.status, 200);
+  await read.arrayBuffer();
 }
 
 async function photoReachesTheOtherReplicaWhileOneIsStopped(rep) {
@@ -532,15 +540,23 @@ async function uploadSeries(copies, rep, activityId) {
   const startedAt = performance.now();
   await Promise.all(
     Array.from({ length: 12 }, async () => {
+      let order = [...copies];
       while (next < granted.length) {
         const index = next++;
         const began = performance.now();
-        for (let attempt = 0; ; attempt++) {
-          const result = await upload(copies[(index + attempt) % copies.length], granted[index], photos[index]);
-          if (result.status === 201) break;
-          assert.equal(result.status, 503, JSON.stringify(result.body));
-          busy++;
-          await delay(100);
+        for (let sent = false; !sent;) {
+          for (const [position, copy] of order.entries()) {
+            const result = await upload(copy, granted[index], photos[index]);
+            if (result.status < 500) {
+              assert.equal(result.status, 201, JSON.stringify(result.body));
+              if (position > 0) order = [...order.slice(position), ...order.slice(0, position)];
+              sent = true;
+              break;
+            }
+            assert.equal(result.status, 503, JSON.stringify(result.body));
+            busy++;
+          }
+          if (!sent) await delay(100);
         }
         durations.push(performance.now() - began);
       }
@@ -549,7 +565,6 @@ async function uploadSeries(copies, rep, activityId) {
   const elapsed = performance.now() - startedAt;
   durations.sort((a, b) => a - b);
   return {
-    copies: copies.length,
     uploads: granted.length,
     busy,
     elapsedMs: Math.round(elapsed),
@@ -559,11 +574,55 @@ async function uploadSeries(copies, rep, activityId) {
   };
 }
 
-async function oneAndTwoIntakeCopiesTakeTheSameSeries(rep, author) {
-  for (const copies of [[0], [0, 1]]) {
+async function intakeSeriesInMirroredOrder(rep, author) {
+  const plans = [
+    ['one copy', [0], 8],
+    ['two copies', [0, 1], 8],
+    ['one copy, limit 16', [0], 16],
+  ];
+  for (const [series, copies, limit] of [...plans, ...[...plans].reverse()]) {
+    if (intakes[0].maxUploads !== limit) {
+      await stop(intakes[0].child);
+      await startIntake(0, limit);
+    }
     const activityId = await runningGameActivity(author);
-    console.log(`intake series ${JSON.stringify(await uploadSeries(copies, rep, activityId))}`);
+    console.log(`intake series ${JSON.stringify({ series, limit, ...(await uploadSeries(copies, rep, activityId)) })}`);
   }
+  if (intakes[0].maxUploads !== 8) {
+    await stop(intakes[0].child);
+    await startIntake(0);
+  }
+}
+
+async function checkRemovesItsSheetsAndPhotos() {
+  const sheetIds = await withTournamentClient(async (client) => {
+    await client.query('BEGIN');
+    const { rows } = await client.query("SELECT id FROM answer_sheets WHERE tournament_id = 'check-game'");
+    await client.query(
+      "DELETE FROM review_revocations WHERE sheet_id IN (SELECT sheet_id FROM review_items WHERE tournament_id = 'check-game')",
+    );
+    await client.query("DELETE FROM review_items WHERE tournament_id = 'check-game'");
+    await client.query("DELETE FROM answer_sheets WHERE tournament_id = 'check-game'");
+    const own = "SELECT id FROM activities WHERE tournament_id = 'check-game' AND name LIKE 'Process %'";
+    await client.query(`DELETE FROM activity_journal WHERE activity_id IN (${own})`);
+    await client.query(`DELETE FROM activity_tasks WHERE activity_id IN (${own})`);
+    await client.query("DELETE FROM activities WHERE tournament_id = 'check-game' AND name LIKE 'Process %'");
+    await client.query('COMMIT');
+    return rows.map((row) => row.id);
+  });
+  await intakeRows('DELETE FROM intake_outbox WHERE sheet_id = ANY($1::text[])', [sheetIds]);
+  await intakeRows('DELETE FROM intake_photos WHERE sheet_id = ANY($1::text[])', [sheetIds]);
+  const [left] = await intakeRows(
+    'SELECT count(*)::int AS photos FROM intake_photos WHERE sheet_id = ANY($1::text[])',
+    [sheetIds],
+  );
+  assert.deepEqual(left, { photos: 0 });
+  const { rows } = await withTournamentClient((client) =>
+    client.query(
+      "SELECT (SELECT count(*)::int FROM answer_sheets WHERE tournament_id = 'check-game') AS sheets, (SELECT count(*)::int FROM activities WHERE tournament_id = 'check-game') AS activities",
+    ),
+  );
+  assert.deepEqual(rows, [{ sheets: 0, activities: 1 }]);
 }
 
 async function onePoolConnectionDoesNotDeadlock() {
@@ -765,11 +824,11 @@ const scenarios = [
     () => withSignedIn(['rep', 'jury', 'author'], sheetTravelsAcrossReplicasAndIntakeCopies),
   ],
   [
-    'with intake stopped the tournament keeps lists, login, reservations and jury work',
-    () => withSignedIn(['rep', 'jury'], tournamentWorksWhileIntakeIsStopped),
+    'with intake stopped the tournament keeps lists, login and reservations; the jury gets a card whose photo waits for intake',
+    () => withSignedIn(['rep', 'jury'], tournamentWorksAndReviewWaitsWhileIntakeIsStopped),
   ],
   [
-    'with intake copy 0 stopped the phone sends to copy 1 and the jury reads the photo from copy 1',
+    'with intake copy 0 stopped an upload to copy 1 is accepted and the photo link is read from copy 1',
     () => withSignedIn(['rep', 'jury'], juryReadsPhotoFromSecondCopyWhileFirstIsStopped),
   ],
   [
@@ -781,13 +840,14 @@ const scenarios = [
     () => withSignedIn(['rep'], photoWaitsForStoppedTournament),
   ],
   [
-    'the same upload series through one and two intake copies',
-    () => withSignedIn(['rep', 'author'], oneAndTwoIntakeCopiesTakeTheSameSeries),
+    'upload series through one copy, two copies and one copy with a limit of 16, in mirrored order',
+    () => withSignedIn(['rep', 'author'], intakeSeriesInMirroredOrder),
   ],
   ['identity failure gives 503, restart keeps sessions', identityFailureKeepsPublicPagesAndRestartKeepsSessions],
   ['logout on one replica closes the session on the other', logoutOnOneReplicaClosesSessionOnTheOther],
   ['tournament database holds no identity tables', tournamentDatabaseHasNoIdentityData],
   ['load through one and two replicas, then three sessions of one account', loadThroughOneAndTwoReplicas],
+  ['the check removes its sheets, photos and activities from check-game', checkRemovesItsSheetsAndPhotos],
 ];
 
 try {
