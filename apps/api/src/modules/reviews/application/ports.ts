@@ -1,4 +1,9 @@
-import type { CheckedReviewDto, HeldReviewDto, TeamSheetVerdictDto } from '@sapientum/contracts/reviews';
+import type {
+  CheckedReviewDto,
+  HeldReviewDto,
+  PendingReviewDto,
+  TeamSheetVerdictDto,
+} from '@sapientum/contracts/reviews';
 import type { ReviewItem, ReviewSheet } from '../domain/review-item.js';
 import type { ReviewFilter } from '../domain/review-request.js';
 
@@ -38,6 +43,7 @@ export interface ReviewRepository {
 export interface ReviewSummaryReader {
   checked(tournamentId: string, limit: number, after: string | null): Promise<readonly CheckedReviewDto[]>;
   held(tournamentId: string, limit: number, after: string | null): Promise<readonly HeldReviewDto[]>;
+  pending(tournamentId: string, now: string, limit: number, after: string | null): Promise<readonly PendingReviewDto[]>;
 }
 
 export interface ReviewTask {

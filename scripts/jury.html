@@ -274,6 +274,18 @@
       grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
       gap: 10px;
     }
+    #summary > section.wide {
+      grid-column: 1 / -1;
+    }
+    #pending .row {
+      grid-template-columns: minmax(0, 1fr) repeat(3, minmax(5.5em, auto));
+    }
+    #pending .row span:not(:first-child) {
+      text-align: right;
+    }
+    #pending .row .late {
+      font-weight: 600;
+    }
     #summary > section {
       min-height: 0;
       display: flex;
@@ -363,7 +375,7 @@
     <span id="identity" class="hint">Без входа</span>
     <div class="tabs" role="tablist">
       <button id="tab-review" role="tab" aria-selected="true">Проверка</button
-      ><button id="tab-summary" role="tab" aria-selected="false">Сводка организатора</button>
+      ><button id="tab-summary" role="tab" aria-selected="false" hidden>Сводка организатора</button>
     </div>
   </header>
   <main>
@@ -415,6 +427,17 @@
       </section>
     </div>
     <div id="summary" hidden>
+      <section class="wide">
+        <div class="bar">
+          <h2>Ждут проверки</h2>
+          <button id="load-pending">Обновить</button>
+        </div>
+        <p class="hint">
+          «Забраны» — бланки, которые организатор забрал у проверяющего: тому они больше не придут. Если других
+          проверяющих нет, такой бланк никто не получит.
+        </p>
+        <div id="pending"></div>
+      </section>
       <section>
         <div class="bar">
           <h2>На руках у проверяющих</h2>
@@ -449,6 +472,7 @@
     const PHOTO_TIMEOUT_MS = 10_000;
     const LABEL = { correct: 'Верно', wrong: 'Неверно' };
     const activityTypes = new Map();
+    const activityNames = new Map();
     function sheetCodes(type, blankCode, taskCode) {
       if (type === 'domino')
         return [
@@ -815,8 +839,45 @@
         $('checked').textContent = explain(error);
       }
     }
+    async function pendingList() {
+      try {
+        const page = await call(base + '/pending?limit=100');
+        $('pending').replaceChildren();
+        if (page.items.length)
+          row($('pending'), [['Активность'], ['ждут'], ['на руках'], ['забраны']]).classList.add('hint');
+        for (const item of page.items) {
+          row($('pending'), [
+            [activityNames.get(item.activityId) || item.activityId],
+            [String(item.waiting)],
+            [String(item.held)],
+            [String(item.revoked), item.revoked ? 'late' : ''],
+          ]);
+        }
+        if (!page.items.length) $('pending').textContent = 'Непроверенных бланков нет.';
+        if (page.nextCursor) row($('pending'), [['Показаны первые 100 активностей.']]);
+      } catch (error) {
+        if (error instanceof HttpError && error.status === 403) return hideSummary();
+        $('pending').textContent = explain(error);
+      }
+    }
     $('load-held').onclick = heldList;
     $('load-checked').onclick = () => checkedList();
+    $('load-pending').onclick = pendingList;
+
+    function hideSummary() {
+      $('tab-summary').hidden = true;
+      if (!$('summary').hidden) selectTab(false);
+    }
+    async function checkSummaryRight() {
+      try {
+        await call(base + '/pending?limit=1');
+        $('tab-summary').hidden = false;
+        return true;
+      } catch (error) {
+        if (error instanceof HttpError && error.status === 403) hideSummary();
+        return false;
+      }
+    }
 
     function selectTab(summary) {
       $('tab-review').setAttribute('aria-selected', String(!summary));
@@ -825,6 +886,7 @@
       $('check').hidden = summary;
       $('summary').hidden = !summary;
       if (summary) {
+        pendingList();
         heldList();
         checkedList();
       }
@@ -837,6 +899,7 @@
         const page = await call(tournamentPath + '/activities?limit=100');
         for (const activity of page.items) {
           activityTypes.set(activity.id, activity.type);
+          activityNames.set(activity.id, activity.name);
           const option = document.createElement('option');
           option.value = activity.id;
           option.textContent = activity.name;
@@ -894,7 +957,8 @@
         token = data.accessToken;
         $('identity').textContent = 'Вход: ' + $('account').value;
         say('');
-        if ($('account').value === 'organizer') selectTab(true);
+        const summary = await checkSummaryRight();
+        if (summary && $('account').value === 'organizer') selectTab(true);
         else await takeNext();
       } catch (error) {
         say(error instanceof HttpError && error.status === 401 ? 'Неверный логин или пароль.' : explain(error), true);

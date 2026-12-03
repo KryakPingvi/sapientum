@@ -1,6 +1,7 @@
 import type {
   CheckedReviewDto,
   HeldReviewDto,
+  PendingReviewDto,
   ReviewNextResponse,
   ReviewPage,
   ReviewRevocationDto,
@@ -88,16 +89,26 @@ export class ReviewService {
     return this.summary(input, (summary, limit, after) => summary.held(input.tournamentId, limit, after));
   }
 
-  private async summary<T extends { sheetId: string }>(
+  pending(input: PageInput): Promise<ReviewPage<PendingReviewDto>> {
+    const now = this.runtime.now();
+    return this.summary(
+      input,
+      (summary, limit, after) => summary.pending(input.tournamentId, now, limit, after),
+      (item) => item.activityId,
+    );
+  }
+
+  private async summary<T extends { sheetId: string } | { activityId: string }>(
     input: PageInput,
     read: (summary: ReviewSummaryReader, limit: number, after: string | null) => Promise<readonly T[]>,
+    cursor: (item: T) => string = (item) => (item as { sheetId: string }).sheetId,
   ): Promise<ReviewPage<T>> {
     const { limit, after } = parseReviewPage(input);
     return this.transactions.run(async (context) => {
       await this.requirePermission(context, input, 'tournament.manage');
       const rows = await read(context.summary, limit + 1, after);
       const items = rows.slice(0, limit);
-      return { items, nextCursor: rows.length > limit ? items[items.length - 1]!.sheetId : null };
+      return { items, nextCursor: rows.length > limit ? cursor(items[items.length - 1]!) : null };
     });
   }
 

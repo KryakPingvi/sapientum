@@ -736,6 +736,55 @@ test('the summary pages checked sheets by time and lists sheets held by reviewer
   assert.ok(defaultPage.nextCursor);
 });
 
+test('the summary counts unchecked sheets per activity, held ones and those taken away from their only reviewer', async (t) => {
+  const { database, service, clock } = await fixture(t);
+  await enqueue(
+    database,
+    sheet(1),
+    sheet(2),
+    sheet(3),
+    sheet(4, { activityId: 'domino-1' }),
+    sheet(5, { activityId: 'domino-1' }),
+  );
+  assert.deepEqual(await service.pending(page()), {
+    items: [
+      { activityId: 'bonuses-1', waiting: 3, held: 0, revoked: 0 },
+      { activityId: 'domino-1', waiting: 2, held: 0, revoked: 0 },
+    ],
+    nextCursor: null,
+  });
+  assert.equal(sheetOf(await next(service, 'j1')), 's001');
+  await service.revoke({ actorId: 'org', tournamentId: T1, sheetId: 's001', reviewerId: 'j1' });
+  assert.equal(sheetOf(await next(service, 'j1')), 's002');
+  assert.equal(sheetOf(await next(service, 'j2')), 's001');
+  assert.equal(sheetOf(await verdict(service, 'j2', 's001', 'correct')), 's003');
+  await service.revoke({ actorId: 'org', tournamentId: T1, sheetId: 's003', reviewerId: 'j2' });
+  const first = await service.pending(page('org', '1'));
+  assert.deepEqual(first, {
+    items: [{ activityId: 'bonuses-1', waiting: 2, held: 1, revoked: 1 }],
+    nextCursor: 'bonuses-1',
+  });
+  assert.deepEqual(await service.pending(page('org', '1', 'bonuses-1')), {
+    items: [{ activityId: 'domino-1', waiting: 2, held: 0, revoked: 0 }],
+    nextCursor: null,
+  });
+  clock.at += 6 * MINUTE;
+  assert.deepEqual((await service.pending(page())).items[0], {
+    activityId: 'bonuses-1',
+    waiting: 2,
+    held: 0,
+    revoked: 1,
+  });
+  for (const [limit, after] of [
+    ['0', null],
+    ['101', null],
+    [null, ' '],
+  ] as const) {
+    await assert.rejects(service.pending(page('org', limit, after)), isError('INVALID_INPUT'));
+  }
+  for (const actorId of ['j1', 'author']) await assert.rejects(service.pending(page(actorId)), forbidden);
+});
+
 test('a neighbour failure rolls back the lease and the verdict', async (t) => {
   const { database, service, neighbours } = await fixture(t);
   await enqueue(database, sheet(1), sheet(2));
@@ -892,6 +941,14 @@ test('HTTP adapter trusts only the session principal and maps errors', async (t)
     ['s003'],
   );
   assert.equal((await get(`/tournaments/${T1}/reviews/held`, null)).status, 401);
+  const pending = await get(`/tournaments/${T1}/reviews/pending?limit=5`, 'org');
+  assert.equal(pending.status, 200);
+  assert.deepEqual((pending.body as ReviewPage<{ activityId: string; revoked: number }>).items, [
+    { activityId: 'bonuses-1', waiting: 1, held: 0, revoked: 1 },
+    { activityId: 'domino-1', waiting: 1, held: 1, revoked: 0 },
+  ]);
+  assert.equal((await get(`/tournaments/${T1}/reviews/pending`, 'j1')).status, 403);
+  assert.equal((await post(`/tournaments/${T1}/reviews/pending`, 'org')).status, 405);
   assert.equal((await get(`/tournaments/${T1}/reviews/checked?limit=0`, 'org')).status, 400);
   assert.equal((await get(`/tournaments/${T1}/reviews/checked?after=missing`, 'org')).status, 400);
   neighbours.task = { activityName: 'Бонусы', activityType: 'bonuses', statement: null, answer: null };

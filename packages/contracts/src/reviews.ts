@@ -63,6 +63,13 @@ export interface HeldReviewDto {
   readonly leaseExpiresAt: string;
 }
 
+export interface PendingReviewDto {
+  readonly activityId: string;
+  readonly waiting: number;
+  readonly held: number;
+  readonly revoked: number;
+}
+
 export interface ReviewPage<T> {
   readonly items: readonly T[];
   readonly nextCursor: string | null;

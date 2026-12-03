@@ -2,6 +2,7 @@ import {
   REVIEW_TEAM_SHEETS_LIMIT,
   type CheckedReviewDto,
   type HeldReviewDto,
+  type PendingReviewDto,
   type ReviewVerdict,
   type TeamSheetVerdictDto,
 } from '@sapientum/contracts/reviews';
@@ -187,6 +188,30 @@ class PostgresReviewSummary implements ReviewSummaryReader {
       reviewerId: row.reviewer_id!,
       leasedAt: row.leased_at!.toISOString(),
       leaseExpiresAt: row.lease_expires_at!.toISOString(),
+    }));
+  }
+
+  async pending(
+    tournamentId: string,
+    now: string,
+    limit: number,
+    after: string | null,
+  ): Promise<readonly PendingReviewDto[]> {
+    const { rows } = await this.sql.query<{ activity_id: string; waiting: number; held: number; revoked: number }>(
+      `SELECT r.activity_id, count(*)::int AS waiting,
+         count(*) FILTER (WHERE r.lease_expires_at > $2)::int AS held,
+         count(*) FILTER (WHERE (r.lease_expires_at IS NULL OR r.lease_expires_at <= $2)
+           AND EXISTS (SELECT 1 FROM review_revocations v WHERE v.sheet_id = r.sheet_id))::int AS revoked
+       FROM review_items r
+       WHERE r.tournament_id = $1 AND r.verdict IS NULL AND ($3::text IS NULL OR r.activity_id > $3)
+       GROUP BY r.activity_id ORDER BY r.activity_id LIMIT $4`,
+      [tournamentId, now, after, limit],
+    );
+    return rows.map((row) => ({
+      activityId: row.activity_id,
+      waiting: row.waiting,
+      held: row.held,
+      revoked: row.revoked,
     }));
   }
 }
