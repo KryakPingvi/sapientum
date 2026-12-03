@@ -44,10 +44,11 @@ export function tournamentStandings(
     (activity) => new Map(activityStandings(teams, activity).map((standing) => [standing.teamId, standing.rating!])),
   );
   const byId = new Map(teams.map((team) => [team.id, team]));
+  const domino = dominoTasks(finished);
   const entries = teams.map((team) => ({
     teamId: team.id,
     ratings: ratings.map((activity) => activity.get(team.id)!),
-    domino: dominoTasks(team.id, finished),
+    domino: [...(domino.get(team.id) ?? [])].map(([taskCode, points]) => ({ taskCode, points })),
   }));
   return tournamentRating(entries).map(({ teamId, rating, place }) => ({
     place,
@@ -59,11 +60,15 @@ export function tournamentStandings(
   }));
 }
 
-function dominoTasks(teamId: string, activities: readonly ScoredActivity[]): TaskScore[] {
-  const points = new Map<string, number>();
-  for (const activity of activities.filter((candidate) => candidate.type === 'domino')) {
-    const score = activity.scores.find((candidate) => candidate.teamId === teamId);
-    for (const task of score?.tasks ?? []) points.set(task.taskCode, (points.get(task.taskCode) ?? 0) + task.points);
+function dominoTasks(activities: readonly ScoredActivity[]): Map<string, Map<string, number>> {
+  const byTeam = new Map<string, Map<string, number>>();
+  for (const activity of activities) {
+    if (activity.type !== 'domino') continue;
+    for (const score of activity.scores) {
+      const points = byTeam.get(score.teamId) ?? new Map<string, number>();
+      byTeam.set(score.teamId, points);
+      for (const task of score.tasks) points.set(task.taskCode, (points.get(task.taskCode) ?? 0) + task.points);
+    }
   }
-  return [...points].map(([taskCode, total]) => ({ taskCode, points: total }));
+  return byTeam;
 }

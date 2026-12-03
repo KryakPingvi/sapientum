@@ -1093,6 +1093,10 @@ test('organizer finishes only a running activity, finished is final and journale
   const draft = await create('domino');
   const organizer = { actorId: 'organizer', tournamentId: T1, activityId: draft.id };
   await assert.rejects(service.changeStatus({ ...organizer, status: 'finished' }), isError('INVALID_TRANSITION'));
+  await fillTasks(service, draft.id);
+  await service.changeStatus({ ...organizer, actorId: 'author', status: 'planned' });
+  await tournaments.set(T1, 'started');
+  await assert.rejects(service.changeStatus({ ...organizer, status: 'finished' }), isError('INVALID_TRANSITION'));
   const activity = await runningActivity(service, create, tournaments, 'domino');
   const target = { ...organizer, activityId: activity.id };
   await assert.rejects(service.changeStatus({ ...target, actorId: 'author', status: 'finished' }), forbidden);

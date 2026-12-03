@@ -44,6 +44,7 @@ interface World {
   historyCalls: number;
   canPlayHook: () => Promise<void>;
   historyHook: () => Promise<void>;
+  enqueueHook: () => Promise<void>;
   queueFailure: Error | null;
 }
 
@@ -64,6 +65,7 @@ async function fixture(t: TestContext) {
     historyCalls: 0,
     canPlayHook: async () => {},
     historyHook: async () => {},
+    enqueueHook: async () => {},
     queueFailure: null,
   };
   const dependencies: SubmissionDependencyFactory = (sql) => {
@@ -88,6 +90,7 @@ async function fixture(t: TestContext) {
       reviewQueue: {
         enqueue: async (sheet) => {
           await real.reviewQueue.enqueue(sheet);
+          await world.enqueueHook();
           if (world.queueFailure) throw world.queueFailure;
         },
       },
@@ -752,6 +755,7 @@ test('storage refuses stale updates and duplicate live blanks and keeps unrelate
     uploadedAt: runtime.now(),
     decidedAt: runtime.now(),
     teamCanPlay: true,
+    activityFinishedAt: null,
   }).sheet;
   await store.run(({ sheets }) => sheets.update(submitted));
   await assert.rejects(
@@ -769,7 +773,14 @@ test('storage refuses stale updates and duplicate live blanks and keeps unrelate
     (error: unknown) => (error as { code?: string }).code === '23514',
   );
   assert.throws(
-    () => stored.receivePhoto({ photoId: '', uploadedAt: runtime.now(), decidedAt: runtime.now(), teamCanPlay: true }),
+    () =>
+      stored.receivePhoto({
+        photoId: '',
+        uploadedAt: runtime.now(),
+        decidedAt: runtime.now(),
+        teamCanPlay: true,
+        activityFinishedAt: null,
+      }),
     isError('INVALID_INPUT'),
   );
   assert.throws(() => submitted.release(runtime.now()), isError('BLANK_TAKEN'));
@@ -868,4 +879,35 @@ test('finishing the activity waits for a reservation that holds it, and the next
   assert.equal((await reserving).sheet.state, 'awaiting-photo');
   assert.equal((await finishing).rows.length, 1);
   await assert.rejects(service.requestTicket({ ...request, ...bonus(2) }), isError('ACTIVITY_NOT_RUNNING'));
+});
+
+test('finishing the activity waits for a photo being accepted, and the accepted sheet stays in the queue', async (t) => {
+  const { open, request, service, world, iso, queued } = await fixture(t);
+  const { sheet } = await service.requestTicket(request);
+  const queuing = deferred();
+  const release = deferred();
+  world.enqueueHook = async () => {
+    queuing.resolve();
+    await release.promise;
+  };
+  const accepting = service.photoReady({ sheetId: sheet.id, photoId: 'p1', uploadedAt: iso() });
+  const accepted = Promise.allSettled([accepting]);
+  await queuing.promise;
+  const finisher = open({ application_name: 'photo-finisher' });
+  const finishing = finisher.transaction((sql) =>
+    sql.query("UPDATE activities SET status = 'finished' WHERE id = 'a1' RETURNING id"),
+  );
+  const finished = Promise.allSettled([finishing]);
+  try {
+    assert.equal(await waitsForLock(finisher, 'photo-finisher'), true, 'finish must wait for the photo');
+  } finally {
+    release.resolve();
+    await Promise.all([accepted, finished]);
+  }
+  assert.equal((await accepting).state, 'submitted');
+  assert.equal((await finishing).rows.length, 1);
+  assert.deepEqual(
+    (await queued()).map((row) => row.sheetId),
+    [sheet.id],
+  );
 });

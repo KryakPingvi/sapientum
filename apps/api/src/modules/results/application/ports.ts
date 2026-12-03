@@ -11,7 +11,6 @@ export interface ActivityGame {
 
 export interface ResultsActivityDirectory {
   find(tournamentId: string, activityId: string): Promise<ActivityGame | null>;
-  hold(tournamentId: string, activityId: string): Promise<ActivityGame | null>;
   list(tournamentId: string, limit: number, after: string | null): Promise<readonly ActivityGame[]>;
 }
 
@@ -19,9 +18,17 @@ export interface ResultsTeamDirectory {
   playing(tournamentId: string, limit: number, after: string | null): Promise<readonly PlayingTeam[]>;
 }
 
+export interface SheetLease {
+  readonly activityId: string;
+  readonly teamId: string;
+  readonly reviewerId: string | null;
+  readonly leaseExpiresAt: string | null;
+}
+
 export interface ResultsSheetReader {
   forTeam(input: { tournamentId: string; activityId: string; teamId: string }): Promise<readonly Sheet[]>;
-  owner(tournamentId: string, sheetId: string): Promise<{ activityId: string; teamId: string } | null>;
+  lease(tournamentId: string, sheetId: string): Promise<SheetLease | null>;
+  reserved(input: { tournamentId: string; activityId: string; teamId: string }): Promise<readonly Sheet[]>;
 }
 
 export interface ScoreRepository {

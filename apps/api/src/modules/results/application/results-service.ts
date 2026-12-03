@@ -1,6 +1,6 @@
-import type { ActivityTablePage, BonusBalanceDto, TournamentResultsPage } from '@sapientum/contracts/results';
+import type { ActivityTable, BonusBalanceDto, TournamentResults } from '@sapientum/contracts/results';
 import { bonusBalance, taskCodes } from '@sapientum/game-rules';
-import { ResultsError, parseResultsPage, requireResultsId, resultsPage } from '../domain/results-error.js';
+import { ResultsError, requireResultsId } from '../domain/results-error.js';
 import { activityStandings, tournamentStandings, type PlayingTeam } from '../domain/standings.js';
 import type { ActivityGame, ResultsContext, ResultsTransaction } from './ports.js';
 
@@ -8,16 +8,16 @@ const TEAM_BATCH = 500;
 const ACTIVITY_BATCH = 100;
 
 export class ResultsService {
-  constructor(private readonly transactions: ResultsTransaction) {}
+  constructor(
+    private readonly transactions: ResultsTransaction,
+    private readonly clock: { now(): string } = { now: () => new Date().toISOString() },
+  ) {}
 
   async activityTable(input: {
     tournamentId: string;
     activityId: string;
     viewerId: string | null;
-    limit: string | null;
-    after: string | null;
-  }): Promise<ActivityTablePage> {
-    const page = parseResultsPage(input);
+  }): Promise<ActivityTable> {
     requireResultsId(input.tournamentId);
     requireResultsId(input.activityId);
     return this.transactions.run(async (context) => {
@@ -34,18 +34,12 @@ export class ResultsService {
         type: activity.type,
         status: activity.status,
         taskCodes: taskCodes(activity.type),
-        ...resultsPage(standings, page),
+        items: standings,
       };
     });
   }
 
-  async tournamentResults(input: {
-    tournamentId: string;
-    viewerId: string | null;
-    limit: string | null;
-    after: string | null;
-  }): Promise<TournamentResultsPage> {
-    const page = parseResultsPage(input);
+  async tournamentResults(input: { tournamentId: string; viewerId: string | null }): Promise<TournamentResults> {
     requireResultsId(input.tournamentId);
     return this.transactions.run(async (context) => {
       await this.requireVisible(context, input.tournamentId, input.viewerId);
@@ -62,7 +56,7 @@ export class ResultsService {
         finished: true,
         scores: scores.filter((score) => score.activityId === activity.id),
       }));
-      return resultsPage(tournamentStandings(teams, scored), page);
+      return { items: tournamentStandings(teams, scored) };
     });
   }
 
@@ -70,11 +64,17 @@ export class ResultsService {
     for (const id of [input.actorId, input.tournamentId, input.sheetId]) requireResultsId(id);
     return this.transactions.run(async (context) => {
       await context.requireJury(input.tournamentId, input.actorId);
-      const owner = await context.sheets.owner(input.tournamentId, input.sheetId);
-      if (!owner) throw new ResultsError('NOT_FOUND', 'Sheet does not exist in this tournament.');
-      const activity = await this.activity(context, input.tournamentId, owner.activityId);
+      const lease = await context.sheets.lease(input.tournamentId, input.sheetId);
+      if (!lease) throw new ResultsError('NOT_FOUND', 'Sheet does not exist in this tournament.');
+      const held =
+        lease.reviewerId === input.actorId &&
+        lease.leaseExpiresAt !== null &&
+        Date.parse(lease.leaseExpiresAt) > Date.parse(this.clock.now());
+      if (!held) throw new ResultsError('LEASE_NOT_HELD', 'Only the juror checking this sheet sees the bonus balance.');
+      const activity = await this.activity(context, input.tournamentId, lease.activityId);
       if (activity.type !== 'bonuses') throw new ResultsError('INVALID_INPUT', 'Only bonuses activities have bonuses.');
-      const sheets = await context.sheets.forTeam({ tournamentId: input.tournamentId, ...owner });
+      const team = { tournamentId: input.tournamentId, activityId: lease.activityId, teamId: lease.teamId };
+      const sheets = await context.sheets.reserved(team);
       return bonusBalance(activity.config, sheets).map((balance) => ({
         ...balance,
         text: `${balance.left} из ${balance.total}`,

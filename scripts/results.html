@@ -273,18 +273,15 @@
       return data;
     }
 
-    async function all(path, keep) {
-      let after = null;
-      let first = null;
+    async function allActivities() {
       const items = [];
+      let after = null;
       do {
-        const separator = path.includes('?') ? '&' : '?';
-        const page = await get(path + separator + 'limit=100' + (after ? '&after=' + encodeURIComponent(after) : ''));
-        first = first || page;
+        const page = await get(base + '/activities?limit=100' + (after ? '&after=' + encodeURIComponent(after) : ''));
         items.push(...page.items);
         after = page.nextCursor;
       } while (after);
-      return keep ? { ...first, items } : items;
+      return items;
     }
 
     const points = (value) => (value < 0 ? '−' + Math.abs(value) : String(value));
@@ -362,7 +359,7 @@
       $('crosses').hidden = page.type !== 'crosses' || page.items.length === 0;
       if ($('crosses').hidden) return;
       const select = $('crosses-team');
-      const chosen = select.value;
+      const chosen = select.value || new URLSearchParams(location.search).get('team');
       select.replaceChildren(
         ...page.items.map((standing) => new Option(standing.place + '. ' + standing.name, standing.teamId)),
       );
@@ -406,7 +403,7 @@
     }
 
     async function loadActivities() {
-      activities = await all(base + '/activities');
+      activities = await allActivities();
       const select = $('activity');
       const chosen = select.value || new URLSearchParams(location.search).get('activity');
       select.replaceChildren(
@@ -431,7 +428,7 @@
         return;
       }
       try {
-        current = await all(base + '/activities/' + encodeURIComponent($('activity').value) + '/results', true);
+        current = await get(base + '/activities/' + encodeURIComponent($('activity').value) + '/results');
         $('activity-status').textContent =
           TYPE[current.type] +
           ', ' +
@@ -451,7 +448,7 @@
     async function loadResults() {
       $('results-error').hidden = true;
       try {
-        const items = await all(base + '/results');
+        const { items } = await get(base + '/results');
         const names = new Map(activities.map((activity) => [activity.id, activity.name]));
         const table = $('results');
         table.replaceChildren();

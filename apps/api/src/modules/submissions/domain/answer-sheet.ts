@@ -128,7 +128,7 @@ export class AnswerSheet {
     uploadedAt: Date;
     decidedAt: Date;
     teamCanPlay: boolean;
-    activityFinishedAt?: Date | null;
+    activityFinishedAt: Date | null;
   }): {
     sheet: AnswerSheet;
     changed: boolean;
@@ -145,7 +145,7 @@ export class AnswerSheet {
     if (uploadedAt.getTime() >= Date.parse(this.state.expiresAt)) {
       return { sheet: this.reject('upload-outside-reservation', decidedAt, photoId), changed: true };
     }
-    const finishedAt = photo.activityFinishedAt ?? null;
+    const finishedAt = photo.activityFinishedAt;
     if (finishedAt !== null && uploadedAt.getTime() >= finishedAt.getTime()) {
       return { sheet: this.reject('activity-finished', decidedAt, photoId), changed: true };
     }

@@ -484,7 +484,18 @@ async function pointsReachTheTableAndTheRatingAfterFinish(rep, jury, author) {
     [1, extra.body, 'wrong'],
   ]) {
     const filter = { activityId, teamIds: [granted.sheet.teamId], taskCodes: [granted.sheet.taskCode] };
-    await judge(replica, jury, filter, await cardFor(replica, jury, filter, granted.sheet.id), verdict);
+    const card = await cardFor(replica, jury, filter, granted.sheet.id);
+    if (granted === first) {
+      const bonuses = `${GAME}/results/sheets/${first.sheet.id}/bonuses`;
+      const balance = await call(1 - replica, bonuses, 'GET', undefined, jury);
+      assert.equal(balance.status, 200, JSON.stringify(balance.body));
+      assert.deepEqual(
+        balance.body.filter(({ bonus }) => ['+2', 'x4'].includes(bonus)).map(({ bonus, text }) => bonus + ' ' + text),
+        ['+2 5 из 6', 'x4 2 из 3'],
+      );
+      assert.equal((await call(0, bonuses)).status, 401);
+    }
+    await judge(replica, jury, filter, card, verdict);
   }
   const table = async (replica) => {
     const page = await call(replica, `${GAME}/activities/${activityId}/results`);
@@ -501,13 +512,6 @@ async function pointsReachTheTableAndTheRatingAfterFinish(rep, jury, author) {
     ],
   );
   assert.equal(JSON.stringify(running).includes('Задача'), false);
-  const balance = await call(0, `${GAME}/results/sheets/${first.sheet.id}/bonuses`, 'GET', undefined, jury);
-  assert.equal(balance.status, 200, JSON.stringify(balance.body));
-  assert.deepEqual(
-    balance.body.filter(({ bonus }) => ['+2', 'x4'].includes(bonus)).map(({ bonus, text }) => bonus + ' ' + text),
-    ['+2 5 из 6', 'x4 2 из 3'],
-  );
-  assert.equal((await call(0, `${GAME}/results/sheets/${first.sheet.id}/bonuses`)).status, 401);
   const finished = await call(
     0,
     `${GAME}/activities/${activityId}/status`,
@@ -529,7 +533,7 @@ async function pointsReachTheTableAndTheRatingAfterFinish(rep, jury, author) {
     JSON.stringify(final.items),
   );
   assert.ok(final.items[0].rating > final.items[1].rating);
-  const results = await call(1, `${GAME}/results?limit=100`);
+  const results = await call(1, `${GAME}/results`);
   assert.equal(results.status, 200, JSON.stringify(results.body));
   for (const row of final.items) {
     const standing = results.body.items.find((item) => item.teamId === row.teamId);

@@ -564,9 +564,7 @@
       if (shown.activityType !== 'bonuses') return;
       let balance;
       try {
-        balance = await call(
-          '/tournaments/' + tournament + '/results/sheets/' + encodeURIComponent(shown.sheetId) + '/bonuses',
-        );
+        balance = await call(tournamentPath + '/results/sheets/' + encodeURIComponent(shown.sheetId) + '/bonuses');
       } catch {
         return;
       }

@@ -228,12 +228,22 @@ export class PostgresReviewVerdicts implements ReviewVerdictReader {
     }));
   }
 
-  async owner(tournamentId: string, sheetId: string): Promise<{ activityId: string; teamId: string } | null> {
-    const { rows } = await this.sql.query<{ activityId: string; teamId: string }>(
-      'SELECT activity_id AS "activityId", team_id AS "teamId" FROM review_items WHERE tournament_id = $1 AND sheet_id = $2',
+  async lease(
+    tournamentId: string,
+    sheetId: string,
+  ): Promise<{ activityId: string; teamId: string; reviewerId: string | null; leaseExpiresAt: string | null } | null> {
+    const { rows } = await this.sql.query<ReviewRow>(
+      'SELECT activity_id, team_id, reviewer_id, lease_expires_at FROM review_items WHERE tournament_id = $1 AND sheet_id = $2',
       [tournamentId, sheetId],
     );
-    return rows[0] ?? null;
+    const row = rows[0];
+    if (!row) return null;
+    return {
+      activityId: row.activity_id,
+      teamId: row.team_id,
+      reviewerId: row.reviewer_id,
+      leaseExpiresAt: row.lease_expires_at?.toISOString() ?? null,
+    };
   }
 }
 

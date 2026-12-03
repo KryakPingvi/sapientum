@@ -3,6 +3,7 @@ import type { PostgresDatabase, SqlClient } from '../../../infrastructure/postgr
 import { PostgresActivityResults } from '../../activities/index.js';
 import { PostgresReviewVerdicts } from '../../reviews/index.js';
 import { requirePostgresStaffPermission } from '../../staff/index.js';
+import { MAX_TEAM_SHEETS, PostgresSheetHistory } from '../../submissions/index.js';
 import { listPostgresPlayingTeams } from '../../teams/index.js';
 import { readPostgresTournamentVisible } from '../../tournaments/index.js';
 import type { ResultsContext, ResultsTransaction, ScoreRepository } from '../application/ports.js';
@@ -62,7 +63,9 @@ function postgresResultsContext(sql: SqlClient): ResultsContext {
     teams: { playing: (tournamentId, limit, after) => listPostgresPlayingTeams(sql, tournamentId, limit, after) },
     sheets: {
       forTeam: (input) => verdicts.forTeam(input),
-      owner: (tournamentId, sheetId) => verdicts.owner(tournamentId, sheetId),
+      lease: (tournamentId, sheetId) => verdicts.lease(tournamentId, sheetId),
+      reserved: ({ tournamentId, activityId, teamId }) =>
+        new PostgresSheetHistory(sql, verdicts).list(tournamentId, activityId, teamId, MAX_TEAM_SHEETS),
     },
     visible: (tournamentId, viewerId) => readPostgresTournamentVisible(sql, tournamentId, viewerId),
     requireJury: (tournamentId, actorId) => requirePostgresStaffPermission(sql, tournamentId, actorId, 'reviews.check'),

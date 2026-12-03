@@ -13,7 +13,7 @@ export interface ResultsHttpResponse {
   body: unknown;
 }
 
-const ERROR_STATUS = { INVALID_INPUT: 400, NOT_FOUND: 404 } as const;
+const ERROR_STATUS = { INVALID_INPUT: 400, NOT_FOUND: 404, LEASE_NOT_HELD: 409 } as const;
 
 const PATH = /^\/tournaments\/([^/]+)\/(?:results(?:\/sheets\/([^/]+)\/bonuses)?|activities\/([^/]+)\/results)$/;
 
@@ -24,12 +24,11 @@ async function route(service: ResultsService, request: ResultsHttpRequest): Prom
   if (request.method !== 'GET') return { status: 405, body: { code: 'METHOD_NOT_ALLOWED' } };
   const [tournamentId, sheetId, activityId] = match.slice(1).map((part) => part && decodeURIComponent(part));
   const viewerId = request.principal?.userId ?? null;
-  const page = { viewerId, limit: url.searchParams.get('limit'), after: url.searchParams.get('after') };
   if (activityId !== undefined) {
-    return { status: 200, body: await service.activityTable({ tournamentId: tournamentId!, activityId, ...page }) };
+    return { status: 200, body: await service.activityTable({ tournamentId: tournamentId!, activityId, viewerId }) };
   }
   if (sheetId === undefined) {
-    return { status: 200, body: await service.tournamentResults({ tournamentId: tournamentId!, ...page }) };
+    return { status: 200, body: await service.tournamentResults({ tournamentId: tournamentId!, viewerId }) };
   }
   if (!request.principal) return { status: 401, body: { code: 'UNAUTHENTICATED' } };
   const actorId = request.principal.userId;
