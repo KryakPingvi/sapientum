@@ -19,6 +19,10 @@
     "./tournaments": {
       "types": "./dist/tournaments.d.ts",
       "import": "./dist/tournaments.js"
+    },
+    "./activities": {
+      "types": "./dist/activities.d.ts",
+      "import": "./dist/activities.js"
     }
   },
   "scripts": {
