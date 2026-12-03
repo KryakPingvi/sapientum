@@ -709,6 +709,18 @@ test('internal photo ready route requires the service key, is idempotent and ref
     { newId: randomUUID, now: () => new Date() },
   );
   await assert.rejects(createInternalSheetRoutes(broken, serviceKey)(base), /database unavailable/);
+  const raced = new SubmissionService(
+    {
+      run: async () => {
+        throw new SubmissionError('SHEET_CHANGED', 'Sheet is no longer awaiting a photo.');
+      },
+    },
+    new JoseUploadTickets(key, issuer),
+    { newId: randomUUID, now: () => new Date() },
+  );
+  const retry = await createInternalSheetRoutes(raced, serviceKey)(base);
+  assert.equal(retry.status, 503);
+  assert.equal((retry.body as { code: string }).code, 'SHEET_CHANGED');
 });
 
 test('storage refuses stale updates and duplicate live blanks and keeps unrelated SQL failures', async (t) => {

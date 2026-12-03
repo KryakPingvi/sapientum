@@ -10,6 +10,8 @@ export interface InternalSheetRequest {
   serviceKey: string | null;
 }
 
+const INTERNAL_STATUS: Partial<Record<SubmissionError['code'], number>> = { SHEET_NOT_FOUND: 409, SHEET_CHANGED: 503 };
+
 const digest = (value: string) => createHash('sha256').update(value).digest();
 
 export function createInternalSheetRoutes(service: SubmissionService, serviceKey: string) {
@@ -37,7 +39,7 @@ export function createInternalSheetRoutes(service: SubmissionService, serviceKey
       return { status: 409, body: { code: 'SHEET_REJECTED', reason: sheet.rejectReason } };
     } catch (error) {
       if (error instanceof SubmissionError) {
-        const status = error.code === 'SHEET_NOT_FOUND' ? 409 : SUBMISSION_ERROR_STATUS[error.code];
+        const status = INTERNAL_STATUS[error.code] ?? SUBMISSION_ERROR_STATUS[error.code];
         return { status, body: { code: error.code, message: error.message } };
       }
       if (error instanceof URIError) return { status: 400, body: { code: 'INVALID_INPUT' } };
