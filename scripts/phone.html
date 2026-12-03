@@ -369,7 +369,6 @@
       server: 'Сервер не ответил. Повторите чуть позже.',
       unknown: 'Не получилось. Повторите или позовите организатора.',
       UNAUTHENTICATED: 'Вход истёк. Войдите заново.',
-      OTHER_ACCOUNT: 'В этом браузере вошли под другим аккаунтом, эта страница из входа вышла. Войдите снова.',
       CSRF_REJECTED: 'Страница устарела. Обновите её.',
       FORBIDDEN: 'У вас нет права сдавать бланки в этом турнире.',
       INVALID_INPUT: 'Проверьте коды бланка и задачи.',
@@ -503,18 +502,21 @@
     async function renew() {
       const response = await send('/auth/refresh', { method: 'POST', headers: { 'X-CSRF-Token': csrf } });
       const data = await response.json().catch(() => null);
-      if (!response.ok) throw leave(TEXT.UNAUTHENTICATED);
-      if (token && subject(data.accessToken) !== subject(token)) throw leave(TEXT.OTHER_ACCOUNT);
+      if (!response.ok) {
+        if (token) say('login-message', TEXT.UNAUTHENTICATED, 'error');
+        token = '';
+        sessionId = '';
+        $('work').hidden = true;
+        $('login-section').hidden = false;
+        throw new Problem(TEXT.UNAUTHENTICATED, 'UNAUTHENTICATED');
+      }
       token = data.accessToken;
       sessionId = data.sessionId;
+      showWho();
     }
-    function leave(message) {
-      token = '';
-      sessionId = '';
-      $('work').hidden = true;
-      $('login-section').hidden = false;
-      say('login-message', message);
-      return new Problem(message);
+    function showWho() {
+      const name = subject(token);
+      $('who').textContent = name ? 'Вы вошли как ' + name : 'Вы вошли';
     }
     function subject(accessToken) {
       try {
@@ -525,8 +527,8 @@
       }
     }
     async function enter() {
-      const name = subject(token);
-      $('who').textContent = name ? 'Вы вошли как ' + name : 'Вы вошли';
+      showWho();
+      for (const id of ['login-message', 'account-message', 'sheet-message', 'list-message']) say(id, '');
       $('login-section').hidden = true;
       $('work').hidden = false;
       await loadChoices();
@@ -863,7 +865,12 @@
       markDone();
     };
     $('logout').onclick = guard($('logout'), 'account-message', async () => {
-      await call(`/auth/sessions/${encodeURIComponent(sessionId)}`, 'DELETE');
+      const close = () => call(`/auth/sessions/${encodeURIComponent(sessionId)}`, 'DELETE', undefined, false);
+      await close().catch(async (error) => {
+        if (error.code !== 'UNAUTHENTICATED') throw error;
+        await refresh();
+        await close();
+      });
       token = '';
       sessionId = '';
       mySheets = [];
@@ -873,7 +880,7 @@
       say('sheet-message', '');
       $('work').hidden = true;
       $('login-section').hidden = false;
-      say('login-message', 'Вы вышли. Сессия на этом телефоне закрыта.', 'ok');
+      say('login-message', 'Вы вышли. Вход в этом браузере закрыт.', 'ok');
     });
     $('sheet').onsubmit = guard($('send'), 'sheet-message', async () => {
       if (!$('activity').value) throw new Problem('Выберите идущую активность.');

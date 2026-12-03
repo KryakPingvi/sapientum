@@ -601,11 +601,6 @@
     function restoreSession() {
       refreshing ??= call('/auth/refresh', 'POST', undefined, false)
         .then((data) => {
-          if (token && subject(data.accessToken) !== subject(token)) {
-            signedOut();
-            say('В этом браузере вошли под другим аккаунтом, эта страница из входа вышла. Войдите снова.', true);
-            return false;
-          }
           signedIn(data);
           return true;
         })
@@ -1074,9 +1069,13 @@
 
     $('logout').onclick = async () => {
       try {
-        if (sessionId) await call('/auth/sessions/' + encodeURIComponent(sessionId), 'DELETE');
+        const close = () => call('/auth/sessions/' + encodeURIComponent(sessionId), 'DELETE', undefined, false);
+        await close().catch(async (error) => {
+          if (!(error instanceof HttpError && error.status === 401) || !(await restoreSession())) throw error;
+          await close();
+        });
         signedOut();
-        say('Вы вышли, сессия на сервере закрыта.');
+        say('Вы вышли, вход в этом браузере закрыт.');
       } catch (error) {
         if (error instanceof HttpError && error.status === 401) {
           signedOut();
