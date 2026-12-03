@@ -5,12 +5,14 @@
   "branches": 100,
   "functions": 100,
   "statements": 100,
-  "src": ["apps/api/dist/src", "packages/contracts/dist"],
+  "src": ["apps/api/dist/src", "packages/contracts/dist", "packages/game-rules/dist"],
   "include": [
     "apps/api/src/**/*.ts",
     "packages/contracts/src/**/*.ts",
+    "packages/game-rules/src/**/*.ts",
     "apps/api/dist/src/**/*.js",
-    "packages/contracts/dist/**/*.js"
+    "packages/contracts/dist/**/*.js",
+    "packages/game-rules/dist/**/*.js"
   ],
   "exclude": ["**/*.d.ts", "apps/api/src/modules/*/application/ports.ts"],
   "exclude-after-remap": true,

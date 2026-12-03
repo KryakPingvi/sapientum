@@ -142,8 +142,8 @@ test('organizer creates an activity with exactly the task codes of its type', as
   assert.ok(bonuses.tasks.every((task) => task.statement === null && task.answer === null && task.version === 1));
   const domino = await create('domino');
   assert.equal(domino.tasks.length, 28);
-  assert.deepEqual(codes(domino.tasks).slice(0, 4), ['0-0', '1-0', '1-1', '2-0']);
-  assert.equal(codes(domino.tasks).at(-1), '6-6');
+  assert.deepEqual(codes(domino.tasks).slice(0, 4), ['0-0', '6-6', '6-5', '6-4']);
+  assert.equal(codes(domino.tasks).at(-1), '1-0');
   assert.ok(codes(domino.tasks).every((code) => code[0]! >= code[2]!));
   assert.equal(new Set(codes(domino.tasks)).size, 28);
   const crosses = await create('crosses');
