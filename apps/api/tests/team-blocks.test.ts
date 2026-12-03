@@ -17,11 +17,13 @@ import { gate, testSchema, waitsForLock } from './database.js';
 const migrations = ['001-staff.sql', '002-teams.sql', '006-team-blocks.sql'].map((name) =>
   readFileSync(new URL(`../../migrations/${name}`, import.meta.url), 'utf8'),
 );
+const t1 = `t1-${randomUUID()}`;
+const t2 = `t2-${randomUUID()}`;
 const runtime = { newId: randomUUID, now: () => new Date().toISOString() };
 const accounts = { exists: async (id: string) => ['admin', 'leader', 'alice', 'bob'].includes(id) };
 const application = {
   actorId: 'leader',
-  tournamentId: 't1',
+  tournamentId: t1,
   name: 'Сапиенты',
   organization: 'Школа 1',
   leaderName: 'Иван Иванов',
@@ -36,36 +38,36 @@ async function fixture(t: TestContext) {
   const service = new TeamService(store, runtime);
   const staff = new StaffService(new PostgresStaffStore(database), accounts, runtime);
   const bootstrap = new AppointFirstAdministrator(new PostgresStaffStore(database), accounts, runtime);
-  await bootstrap.execute({ tournamentId: 't1', userId: 'admin', actorId: 'owner' });
-  const confirmed = async (name: string, tournamentId = 't1') => {
+  await bootstrap.execute({ tournamentId: t1, userId: 'admin', actorId: 'owner' });
+  const confirmed = async (name: string, tournamentId = t1) => {
     const team = await service.submit({ ...application, tournamentId, name });
     return service.confirm({ actorId: 'admin', tournamentId, teamId: team.id });
   };
-  const canPlay = (teamId: string, tournamentId = 't1') =>
+  const canPlay = (teamId: string, tournamentId = t1) =>
     database.transaction((sql) => postgresTeamCanPlay(sql, tournamentId, teamId));
   const playing = (limit = 100, after: string | null = null) =>
-    database.transaction((sql) => listPostgresPlayingTeams(sql, 't1', limit, after));
+    database.transaction((sql) => listPostgresPlayingTeams(sql, t1, limit, after));
   return { database, open, dependencies, store, service, staff, bootstrap, confirmed, canPlay, playing };
 }
 
 test('only an organizer of this tournament blocks a confirmed team and lifts the block, the journal keeps both', async (t) => {
   const { database, service, staff, bootstrap, confirmed } = await fixture(t);
   const team = await confirmed('Сапиенты');
-  const input = { actorId: 'admin', tournamentId: 't1', teamId: team.id };
+  const input = { actorId: 'admin', tournamentId: t1, teamId: team.id };
   await assert.rejects(service.block({ ...input, actorId: 'leader', reason: 'gadget' }), forbidden);
-  await bootstrap.execute({ tournamentId: 't2', userId: 'bob', actorId: 'owner' });
+  await bootstrap.execute({ tournamentId: t2, userId: 'bob', actorId: 'owner' });
   await assert.rejects(service.block({ ...input, actorId: 'bob', reason: 'gadget' }), forbidden);
   const blocked = await service.block({ ...input, reason: 'gadget' });
   assert.equal(blocked.block?.reason, 'gadget');
   assert.equal(blocked.block?.blockedBy, 'admin');
   assert.equal(blocked.status, 'confirmed');
-  assert.deepEqual(await service.list({ tournamentId: 't1', status: 'confirmed' }), [blocked]);
+  assert.deepEqual(await service.list({ tournamentId: t1, status: 'confirmed' }), [blocked]);
   await assert.rejects(service.unblock({ ...input, actorId: 'leader' }), forbidden);
-  const organizer = await staff.add({ actorId: 'admin', tournamentId: 't1', userId: 'alice', roles: ['organizer'] });
+  const organizer = await staff.add({ actorId: 'admin', tournamentId: t1, userId: 'alice', roles: ['organizer'] });
   const unblocked = await service.unblock({ ...input, actorId: 'alice' });
   assert.equal(unblocked.block, null);
   const again = await service.block({ ...input, actorId: 'alice', reason: 'violation' });
-  await staff.exclude({ actorId: 'admin', tournamentId: 't1', memberId: organizer.id, expectedVersion: 1 });
+  await staff.exclude({ actorId: 'admin', tournamentId: t1, memberId: organizer.id, expectedVersion: 1 });
   await assert.rejects(service.unblock({ ...input, actorId: 'alice' }), forbidden);
   const history = await database.transaction(
     async (sql) =>
@@ -84,13 +86,13 @@ test('only an organizer of this tournament blocks a confirmed team and lifts the
     ],
   );
   assert.ok(history[0]!.unblocked_at!.getTime() >= Date.parse(blocked.block!.blockedAt));
-  assert.equal((await service.list({ tournamentId: 't1', status: 'all' }))[0]!.block?.id, again.block?.id);
+  assert.equal((await service.list({ tournamentId: t1, status: 'all' }))[0]!.block?.id, again.block?.id);
 });
 
 test('only confirmed teams can be blocked, repeated blocks and unblocks are rejected', async (t) => {
   const { service, confirmed } = await fixture(t);
   const pending = await service.submit(application);
-  const input = { actorId: 'admin', tournamentId: 't1' };
+  const input = { actorId: 'admin', tournamentId: t1 };
   await assert.rejects(service.block({ ...input, teamId: pending.id, reason: 'violation' }), isError('NOT_CONFIRMED'));
   const team = await confirmed('Другие');
   await assert.rejects(service.unblock({ ...input, teamId: team.id }), isError('NOT_BLOCKED'));
@@ -99,7 +101,7 @@ test('only confirmed teams can be blocked, repeated blocks and unblocks are reje
   }
   await service.block({ ...input, teamId: team.id, reason: 'violation' });
   await assert.rejects(service.block({ ...input, teamId: team.id, reason: 'gadget' }), isError('ALREADY_BLOCKED'));
-  const foreign = await service.submit({ ...application, tournamentId: 't2' });
+  const foreign = await service.submit({ ...application, tournamentId: t2 });
   for (const teamId of ['missing', foreign.id]) {
     await assert.rejects(service.block({ ...input, teamId, reason: 'gadget' }), isError('NOT_FOUND'));
     await assert.rejects(service.unblock({ ...input, teamId }), isError('NOT_FOUND'));
@@ -120,13 +122,13 @@ test('only confirmed teams can be blocked, repeated blocks and unblocks are reje
 
 test('rating sees only confirmed teams without an active block, in bounded pages', async (t) => {
   const { service, bootstrap, confirmed, canPlay, playing } = await fixture(t);
-  await bootstrap.execute({ tournamentId: 't2', userId: 'admin', actorId: 'owner' });
+  await bootstrap.execute({ tournamentId: t2, userId: 'admin', actorId: 'owner' });
   const pending = await service.submit({ ...application, name: 'Ожидающие' });
   const first = await confirmed('Первые');
   const second = await confirmed('Вторые');
   const third = await confirmed('Третьи');
-  const foreign = await confirmed('Чужие', 't2');
-  const input = { actorId: 'admin', tournamentId: 't1' };
+  const foreign = await confirmed('Чужие', t2);
+  const input = { actorId: 'admin', tournamentId: t1 };
   await service.block({ ...input, teamId: second.id, reason: 'gadget' });
   await service.block({ ...input, teamId: third.id, reason: 'violation' });
   await service.unblock({ ...input, teamId: third.id });
@@ -143,7 +145,7 @@ test('rating sees only confirmed teams without an active block, in bounded pages
   assert.equal(await canPlay(pending.id), false);
   assert.equal(await canPlay('missing'), false);
   assert.equal(await canPlay(foreign.id), false);
-  assert.equal(await canPlay(foreign.id, 't2'), true);
+  assert.equal(await canPlay(foreign.id, t2), true);
   for (const limit of [0, -1, 1.5, 1001, Number.NaN]) await assert.rejects(playing(limit), isError('INVALID_INPUT'));
 });
 
@@ -153,7 +155,7 @@ test('blocking waits for an admitted answer submission that checked the team', a
   const checked = gate();
   const release = gate();
   const submission = database.transaction(async (sql) => {
-    const allowed = await postgresTeamCanPlay(sql, 't1', team.id);
+    const allowed = await postgresTeamCanPlay(sql, t1, team.id);
     checked.open();
     await release.opened;
     return allowed;
@@ -162,7 +164,7 @@ test('blocking waits for an admitted answer submission that checked the team', a
   await checked.opened;
   const name = `blocking-${randomUUID()}`;
   const organizer = new TeamService(new PostgresTeamStore(open({ application_name: name }), dependencies), runtime);
-  const blocking = organizer.block({ actorId: 'admin', tournamentId: 't1', teamId: team.id, reason: 'gadget' });
+  const blocking = organizer.block({ actorId: 'admin', tournamentId: t1, teamId: team.id, reason: 'gadget' });
   const blockingResult = Promise.allSettled([blocking]);
   try {
     assert.equal(await waitsForLock(database, name), true, 'blocking must wait for the admitted submission');
@@ -181,7 +183,7 @@ test('a submission check waits for an uncommitted block and then sees the team b
   const inserted = gate();
   const release = gate();
   const blocking = store.run(async ({ teams }) => {
-    const before = (await teams.findForUpdate('t1', team.id))!;
+    const before = (await teams.findForUpdate(t1, team.id))!;
     const { team: after, block } = before.block({ id: 'b1', reason: 'violation', actorId: 'admin', at: runtime.now() });
     await teams.insertBlock(after, block);
     inserted.open();
@@ -191,7 +193,7 @@ test('a submission check waits for an uncommitted block and then sees the team b
   await inserted.opened;
   const name = `submission-${randomUUID()}`;
   const other = open({ application_name: name });
-  const check = other.transaction((sql) => postgresTeamCanPlay(sql, 't1', team.id));
+  const check = other.transaction((sql) => postgresTeamCanPlay(sql, t1, team.id));
   const checkResult = Promise.allSettled([check]);
   try {
     assert.equal(await waitsForLock(database, name), true, 'submission check must wait for the block');
@@ -206,14 +208,14 @@ test('a submission check waits for an uncommitted block and then sees the team b
 test('storage rejects a stale unblock and a second active block', async (t) => {
   const { store, service, confirmed } = await fixture(t);
   const team = await confirmed('Сапиенты');
-  const blocked = await service.block({ actorId: 'admin', tournamentId: 't1', teamId: team.id, reason: 'gadget' });
+  const blocked = await service.block({ actorId: 'admin', tournamentId: t1, teamId: team.id, reason: 'gadget' });
   const { team: after, release } = Team.restore(blocked).unblock('admin', runtime.now());
-  await service.unblock({ actorId: 'admin', tournamentId: 't1', teamId: team.id });
+  await service.unblock({ actorId: 'admin', tournamentId: t1, teamId: team.id });
   await assert.rejects(
     store.run(({ teams }) => teams.closeBlock(after, release)),
     isError('NOT_BLOCKED'),
   );
-  await service.block({ actorId: 'admin', tournamentId: 't1', teamId: team.id, reason: 'violation' });
+  await service.block({ actorId: 'admin', tournamentId: t1, teamId: team.id, reason: 'violation' });
   const duplicate = Team.restore(team).block({ id: 'dup', reason: 'gadget', actorId: 'admin', at: runtime.now() });
   await assert.rejects(
     store.run(({ teams }) => teams.insertBlock(duplicate.team, duplicate.block)),
@@ -226,8 +228,8 @@ test('public list shows that a team is blocked but never why', async (t) => {
   const routes = createTeamRoutes(service);
   const team = await confirmed('Сапиенты');
   await confirmed('Другие');
-  await service.block({ actorId: 'admin', tournamentId: 't1', teamId: team.id, reason: 'gadget' });
-  const response = await routes({ method: 'GET', url: '/tournaments/t1/teams?status=confirmed', principal: null });
+  await service.block({ actorId: 'admin', tournamentId: t1, teamId: team.id, reason: 'gadget' });
+  const response = await routes({ method: 'GET', url: `/tournaments/${t1}/teams?status=confirmed`, principal: null });
   const items = (response.body as { items: { id: string; blocked: boolean }[] }).items;
   assert.deepEqual(
     items.map(({ id, blocked }) => ({ id, blocked })).sort((a, b) => (a.id < b.id ? -1 : 1)),
@@ -241,8 +243,8 @@ test('HTTP block and unblock trust only the session principal and map errors', a
   const { service, confirmed } = await fixture(t);
   const routes = createTeamRoutes(service);
   const team = await confirmed('Сапиенты');
-  const block = { method: 'POST', url: `/tournaments/t1/teams/${team.id}/block`, body: { reason: 'gadget' } };
-  const unblock = { method: 'POST', url: `/tournaments/t1/teams/${team.id}/unblock` };
+  const block = { method: 'POST', url: `/tournaments/${t1}/teams/${team.id}/block`, body: { reason: 'gadget' } };
+  const unblock = { method: 'POST', url: `/tournaments/${t1}/teams/${team.id}/unblock` };
   assert.equal((await routes({ ...block, principal: null })).status, 401);
   assert.equal((await routes({ ...unblock, principal: null })).status, 401);
   const spoofed = await routes({
@@ -262,18 +264,22 @@ test('HTTP block and unblock trust only the session principal and map errors', a
   assert.equal((await routes({ ...unblock, principal: { userId: 'admin' } })).status, 200);
   assert.equal((await routes({ ...block, method: 'GET', principal: null })).status, 405);
   assert.equal(
-    (await routes({ ...block, url: '/tournaments/t1/teams/%XX/block', principal: { userId: 'admin' } })).status,
+    (await routes({ ...block, url: `/tournaments/${t1}/teams/%XX/block`, principal: { userId: 'admin' } })).status,
     400,
   );
   assert.equal(
-    (await routes({ ...block, url: '/tournaments/t1/teams/missing/block', principal: { userId: 'admin' } })).status,
+    (await routes({ ...block, url: `/tournaments/${t1}/teams/missing/block`, principal: { userId: 'admin' } })).status,
     404,
   );
   const pending = await service.submit({ ...application, name: 'Ожидающие' });
-  const pendingBlock = { ...block, url: `/tournaments/t1/teams/${pending.id}/block`, principal: { userId: 'admin' } };
+  const pendingBlock = {
+    ...block,
+    url: `/tournaments/${t1}/teams/${pending.id}/block`,
+    principal: { userId: 'admin' },
+  };
   assert.equal((await routes(pendingBlock)).status, 409);
   assert.equal(
-    (await routes({ ...block, url: `/tournaments/t1/teams/${team.id}/other`, principal: null })).status,
+    (await routes({ ...block, url: `/tournaments/${t1}/teams/${team.id}/other`, principal: null })).status,
     404,
   );
 });
