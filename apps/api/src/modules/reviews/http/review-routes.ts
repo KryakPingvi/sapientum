@@ -21,9 +21,10 @@ const ERROR_STATUS = {
   LEASE_NOT_HELD: 409,
   LEASE_EXPIRED: 409,
   HOLDER_CHANGED: 409,
+  TASK_UNAVAILABLE: 409,
 } as const;
 
-const ROUTE = /^\/tournaments\/([^/]+)\/reviews\/(?:(next|checked|stalled)|([^/]+)\/(verdict|revoke))$/;
+const ROUTE = /^\/tournaments\/([^/]+)\/reviews\/(?:(next|checked|held)|([^/]+)\/(verdict|revoke))$/;
 
 function fields(body: unknown): Record<string, unknown> {
   if (body === undefined) return {};
@@ -41,25 +42,31 @@ export function createReviewRoutes(service: ReviewService) {
       if (!match) return { status: 404, body: { code: 'NOT_FOUND' } };
       const tournamentId = decodeURIComponent(match[1]!);
       const action = match[2] ?? match[4]!;
-      const expected = action === 'checked' || action === 'stalled' ? 'GET' : 'POST';
+      const expected = action === 'checked' || action === 'held' ? 'GET' : 'POST';
       if (request.method !== expected) return { status: 405, body: { code: 'METHOD_NOT_ALLOWED' } };
       if (!request.principal) return { status: 401, body: { code: 'UNAUTHENTICATED' } };
       const actorId = request.principal.userId;
-      if (action === 'checked' || action === 'stalled') {
+      if (action === 'checked' || action === 'held') {
         const page = {
           actorId,
           tournamentId,
           limit: url.searchParams.get('limit'),
           after: url.searchParams.get('after'),
         };
-        return { status: 200, body: await (action === 'checked' ? service.checked(page) : service.stalled(page)) };
+        return { status: 200, body: await (action === 'checked' ? service.checked(page) : service.held(page)) };
       }
       const body = fields(request.body);
-      const filter = { actorId, tournamentId, teamIds: body.teamIds, taskCodes: body.taskCodes };
+      const filter = {
+        actorId,
+        tournamentId,
+        activityId: body.activityId,
+        teamIds: body.teamIds,
+        taskCodes: body.taskCodes,
+      };
       if (action === 'next') return { status: 200, body: await service.next(filter) };
       const sheetId = decodeURIComponent(match[3]!);
       if (action === 'verdict') {
-        return { status: 200, body: await service.verdict({ ...filter, sheetId, verdict: body.verdict }) };
+        return { status: 200, body: await service.checkAndTakeNext({ ...filter, sheetId, verdict: body.verdict }) };
       }
       return {
         status: 200,

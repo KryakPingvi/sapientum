@@ -3,8 +3,10 @@ export type ReviewVerdict = (typeof REVIEW_VERDICTS)[number];
 
 export const REVIEW_FILTER_LIMITS = { teamIds: 200, taskCodes: 100 } as const;
 export const REVIEW_LEASE_MINUTES = 5;
+export const REVIEW_TEAM_SHEETS_LIMIT = 200;
 
 export interface ReviewFilterRequest {
+  activityId?: string;
   teamIds?: readonly string[];
   taskCodes?: readonly string[];
 }
@@ -19,6 +21,9 @@ export interface ReviewRevokeRequest {
 
 export interface ReviewCardDto {
   readonly sheetId: string;
+  readonly activityId: string;
+  readonly activityName: string;
+  readonly activityType: string;
   readonly blankCode: string;
   readonly taskCode: string;
   readonly statement: string;
@@ -40,6 +45,7 @@ export interface ReviewRevocationDto {
 
 export interface CheckedReviewDto {
   readonly sheetId: string;
+  readonly activityId: string;
   readonly blankCode: string;
   readonly taskCode: string;
   readonly reviewerId: string;
@@ -47,11 +53,13 @@ export interface CheckedReviewDto {
   readonly checkedAt: string;
 }
 
-export interface StalledReviewDto {
+export interface HeldReviewDto {
   readonly sheetId: string;
+  readonly activityId: string;
   readonly blankCode: string;
   readonly taskCode: string;
   readonly reviewerId: string;
+  readonly leasedAt: string;
   readonly leaseExpiresAt: string;
 }
 
@@ -61,6 +69,7 @@ export interface ReviewPage<T> {
 }
 
 export interface TeamSheetVerdictDto {
+  readonly sheetId: string;
   readonly blankCode: string;
   readonly taskCode: string;
   readonly verdict: ReviewVerdict | null;

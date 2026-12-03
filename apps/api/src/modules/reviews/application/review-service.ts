@@ -1,19 +1,19 @@
 import type {
   CheckedReviewDto,
-  ReviewCardDto,
+  HeldReviewDto,
   ReviewNextResponse,
   ReviewPage,
   ReviewRevocationDto,
-  StalledReviewDto,
 } from '@sapientum/contracts/reviews';
 import { ReviewError } from '../domain/review-error.js';
 import { leaseUntil, requireReviewId, type ReviewItem } from '../domain/review-item.js';
 import { parseReviewFilter, parseReviewPage, parseReviewVerdict, type ReviewFilter } from '../domain/review-request.js';
-import type { ReviewContext, ReviewPhotoLinks, ReviewRuntime, ReviewTaskReader, ReviewTransaction } from './ports.js';
+import type { ReviewContext, ReviewRuntime, ReviewSummaryReader, ReviewTransaction } from './ports.js';
 
 interface FilterInput {
   actorId: string;
   tournamentId: string;
+  activityId: unknown;
   teamIds: unknown;
   taskCodes: unknown;
 }
@@ -28,30 +28,30 @@ interface PageInput {
 export class ReviewService {
   constructor(
     private readonly transactions: ReviewTransaction,
-    private readonly tasks: ReviewTaskReader,
-    private readonly photos: ReviewPhotoLinks,
     private readonly runtime: ReviewRuntime,
   ) {}
 
   async next(input: FilterInput): Promise<ReviewNextResponse> {
     const filter = parseReviewFilter(input);
-    const item = await this.transactions.run(async (context) => {
+    return this.transactions.run(async (context) => {
       await this.requirePermission(context, input, 'reviews.check');
-      return this.lease(context, input, filter);
+      await context.reviews.lockReviewer(input.tournamentId, input.actorId);
+      return this.card(context, await this.lease(context, input, filter));
     });
-    return this.card(item);
   }
 
-  async verdict(input: FilterInput & { sheetId: string; verdict: unknown }): Promise<ReviewNextResponse> {
+  async checkAndTakeNext(input: FilterInput & { sheetId: string; verdict: unknown }): Promise<ReviewNextResponse> {
     const filter = parseReviewFilter(input);
     const verdict = parseReviewVerdict(input.verdict);
-    const item = await this.transactions.run(async (context) => {
+    return this.transactions.run(async (context) => {
       await this.requirePermission(context, input, 'reviews.check');
+      await context.reviews.lockReviewer(input.tournamentId, input.actorId);
       const current = await this.locked(context, input);
-      await context.reviews.saveVerdict(current.check(input.actorId, verdict, this.runtime.now()));
-      return this.lease(context, input, filter);
+      if (!current.hasVerdict(input.actorId, verdict)) {
+        await context.reviews.save(current.check(input.actorId, verdict, this.runtime.now()));
+      }
+      return this.card(context, await this.lease(context, input, filter));
     });
-    return this.card(item);
   }
 
   revoke(input: {
@@ -64,31 +64,36 @@ export class ReviewService {
       await this.requirePermission(context, input, 'tournament.manage');
       requireReviewId(input.reviewerId);
       const reviewerId = input.reviewerId;
+      await context.reviews.lockReviewer(input.tournamentId, reviewerId);
       const released = (await this.locked(context, input)).revoke(reviewerId);
-      const revocation = { reviewerId, revokedBy: input.actorId, revokedAt: this.runtime.now() };
-      await context.reviews.revoke(released, revocation);
-      return { sheetId: input.sheetId, ...revocation };
+      await context.reviews.save(released);
+      const revocation = {
+        sheetId: input.sheetId,
+        reviewerId,
+        revokedBy: input.actorId,
+        revokedAt: this.runtime.now(),
+      };
+      await context.reviews.recordRevocation(revocation);
+      return revocation;
     });
   }
 
   checked(input: PageInput): Promise<ReviewPage<CheckedReviewDto>> {
-    return this.summary(input, (context, limit, after) => context.reviews.checked(input.tournamentId, limit, after));
+    return this.summary(input, (summary, limit, after) => summary.checked(input.tournamentId, limit, after));
   }
 
-  stalled(input: PageInput): Promise<ReviewPage<StalledReviewDto>> {
-    return this.summary(input, (context, limit, after) =>
-      context.reviews.stalled(input.tournamentId, this.runtime.now(), limit, after),
-    );
+  held(input: PageInput): Promise<ReviewPage<HeldReviewDto>> {
+    return this.summary(input, (summary, limit, after) => summary.held(input.tournamentId, limit, after));
   }
 
   private async summary<T extends { sheetId: string }>(
     input: PageInput,
-    read: (context: ReviewContext, limit: number, after: string | null) => Promise<readonly T[]>,
+    read: (summary: ReviewSummaryReader, limit: number, after: string | null) => Promise<readonly T[]>,
   ): Promise<ReviewPage<T>> {
     const { limit, after } = parseReviewPage(input);
     return this.transactions.run(async (context) => {
       await this.requirePermission(context, input, 'tournament.manage');
-      const rows = await read(context, limit + 1, after);
+      const rows = await read(context.summary, limit + 1, after);
       const items = rows.slice(0, limit);
       return { items, nextCursor: rows.length > limit ? items[items.length - 1]!.sheetId : null };
     });
@@ -116,7 +121,6 @@ export class ReviewService {
     input: { actorId: string; tournamentId: string },
     filter: ReviewFilter,
   ): Promise<ReviewItem | null> {
-    await context.reviews.lockReviewer(input.tournamentId, input.actorId);
     const now = this.runtime.now();
     const held = await context.reviews.activeLease(input.tournamentId, input.actorId, now);
     return (
@@ -131,22 +135,26 @@ export class ReviewService {
     );
   }
 
-  private async card(item: ReviewItem | null): Promise<ReviewNextResponse> {
+  private async card(context: ReviewContext, item: ReviewItem | null): Promise<ReviewNextResponse> {
     if (!item) return { card: null };
     const s = item.snapshot();
-    const [task, photoUrl] = await Promise.all([
-      this.tasks.readTask(s.activityId, s.taskCode),
-      this.photos.issuePhotoReadLink(s.photoId),
-    ]);
-    const card: ReviewCardDto = {
-      sheetId: s.sheetId,
-      blankCode: s.blankCode,
-      taskCode: s.taskCode,
-      statement: task.statement,
-      answer: task.answer,
-      photoUrl,
-      leaseExpiresAt: s.leaseExpiresAt!,
+    const task = await context.tasks.readTask(s.tournamentId, s.activityId, s.taskCode);
+    if (!task || task.statement === null || task.answer === null) {
+      throw new ReviewError('TASK_UNAVAILABLE', 'The task of this sheet has no statement or answer.');
+    }
+    return {
+      card: {
+        sheetId: s.sheetId,
+        activityId: s.activityId,
+        activityName: task.activityName,
+        activityType: task.activityType,
+        blankCode: s.blankCode,
+        taskCode: s.taskCode,
+        statement: task.statement,
+        answer: task.answer,
+        photoUrl: await context.photos.issuePhotoReadLink(s.photoId),
+        leaseExpiresAt: s.leaseExpiresAt!,
+      },
     };
-    return { card };
   }
 }

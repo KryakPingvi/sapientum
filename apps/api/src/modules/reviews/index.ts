@@ -3,6 +3,7 @@ export type {
   ReviewPhotoLinks,
   ReviewQueue,
   ReviewRuntime,
+  ReviewTask,
   ReviewTaskReader,
   ReviewTransaction,
   ReviewVerdictReader,
@@ -14,5 +15,6 @@ export {
   PostgresReviewStore,
   PostgresReviewVerdicts,
 } from './infrastructure/postgres-review-store.js';
+export type { ReviewDependencyFactory } from './infrastructure/postgres-review-store.js';
 export { createReviewRoutes } from './http/review-routes.js';
 export type { ReviewHttpRequest, ReviewHttpResponse } from './http/review-routes.js';

@@ -1,21 +1,25 @@
-import type {
-  CheckedReviewDto,
-  ReviewVerdict,
-  StalledReviewDto,
-  TeamSheetVerdictDto,
+import {
+  REVIEW_TEAM_SHEETS_LIMIT,
+  type CheckedReviewDto,
+  type HeldReviewDto,
+  type ReviewVerdict,
+  type TeamSheetVerdictDto,
 } from '@sapientum/contracts/reviews';
 import type { PostgresDatabase, SqlClient } from '../../../infrastructure/postgres.js';
 import { requirePostgresStaffPermission } from '../../staff/index.js';
 import type {
   ReviewContext,
+  ReviewPhotoLinks,
   ReviewQueue,
   ReviewRepository,
+  ReviewSummaryReader,
+  ReviewTaskReader,
   ReviewTransaction,
   ReviewVerdictReader,
 } from '../application/ports.js';
 import { ReviewError } from '../domain/review-error.js';
 import { ReviewItem, requireReviewId, requireReviewSheet, type ReviewSheet } from '../domain/review-item.js';
-import type { ReviewFilter } from '../domain/review-request.js';
+import { requireTeamSheetsLimit, type ReviewFilter } from '../domain/review-request.js';
 
 interface ReviewRow {
   sheet_id: string;
@@ -27,6 +31,7 @@ interface ReviewRow {
   photo_id: string;
   submitted_at: Date;
   reviewer_id: string | null;
+  leased_at: Date | null;
   lease_expires_at: Date | null;
   verdict: ReviewVerdict | null;
   checked_at: Date | null;
@@ -43,6 +48,7 @@ function restore(row: ReviewRow): ReviewItem {
     photoId: row.photo_id,
     submittedAt: row.submitted_at.toISOString(),
     reviewerId: row.reviewer_id,
+    leasedAt: row.leased_at?.toISOString() ?? null,
     leaseExpiresAt: row.lease_expires_at?.toISOString() ?? null,
     verdict: row.verdict,
     checkedAt: row.checked_at?.toISOString() ?? null,
@@ -80,17 +86,27 @@ class PostgresReviewRepository implements ReviewRepository {
          SELECT sheet_id FROM review_items r
          WHERE r.tournament_id = $1 AND r.verdict IS NULL
            AND (r.lease_expires_at IS NULL OR r.lease_expires_at <= $3)
-           AND (cardinality($5::text[]) = 0 OR r.team_id = ANY($5))
-           AND (cardinality($6::text[]) = 0 OR r.task_code = ANY($6))
+           AND ($5::text IS NULL OR r.activity_id = $5)
+           AND (cardinality($6::text[]) = 0 OR r.team_id = ANY($6))
+           AND (cardinality($7::text[]) = 0 OR r.task_code = ANY($7))
            AND NOT EXISTS (SELECT 1 FROM review_revocations v WHERE v.sheet_id = r.sheet_id AND v.reviewer_id = $2)
          ORDER BY r.submitted_at, r.sheet_id
          LIMIT 1
          FOR UPDATE SKIP LOCKED
        )
-       UPDATE review_items i SET reviewer_id = $2, lease_expires_at = $4
+       UPDATE review_items i SET reviewer_id = $2, lease_expires_at = $4,
+         leased_at = CASE WHEN i.reviewer_id = $2 THEN i.leased_at ELSE $3 END
        FROM next WHERE i.sheet_id = next.sheet_id
        RETURNING i.*`,
-      [input.tournamentId, input.reviewerId, input.now, input.until, input.filter.teamIds, input.filter.taskCodes],
+      [
+        input.tournamentId,
+        input.reviewerId,
+        input.now,
+        input.until,
+        input.filter.activityId,
+        input.filter.teamIds,
+        input.filter.taskCodes,
+      ],
     );
     return rows[0] ? restore(rows[0]) : null;
   }
@@ -103,38 +119,51 @@ class PostgresReviewRepository implements ReviewRepository {
     return rows[0] ? restore(rows[0]) : null;
   }
 
-  async saveVerdict(item: ReviewItem): Promise<void> {
+  async save(item: ReviewItem): Promise<void> {
     const s = item.snapshot();
     const result = await this.sql.query(
-      `UPDATE review_items SET verdict = $1, checked_at = $2, lease_expires_at = NULL
-       WHERE sheet_id = $3 AND verdict IS NULL AND reviewer_id = $4`,
-      [s.verdict, s.checkedAt, s.sheetId, s.reviewerId],
+      `UPDATE review_items SET reviewer_id = $1, leased_at = $2, lease_expires_at = $3, verdict = $4, checked_at = $5
+       WHERE sheet_id = $6 AND verdict IS NULL`,
+      [s.reviewerId, s.leasedAt, s.leaseExpiresAt, s.verdict, s.checkedAt, s.sheetId],
     );
     if (result.rowCount !== 1) throw new ReviewError('ALREADY_CHECKED', 'The sheet is already checked.');
   }
 
-  async revoke(item: ReviewItem, revocation: { reviewerId: string; revokedBy: string; revokedAt: string }) {
-    const s = item.snapshot();
-    await this.sql.query('UPDATE review_items SET reviewer_id = NULL, lease_expires_at = NULL WHERE sheet_id = $1', [
-      s.sheetId,
-    ]);
+  async recordRevocation(revocation: {
+    sheetId: string;
+    reviewerId: string;
+    revokedBy: string;
+    revokedAt: string;
+  }): Promise<void> {
     await this.sql.query(
       'INSERT INTO review_revocations (sheet_id, reviewer_id, revoked_by, revoked_at) VALUES ($1, $2, $3, $4)',
-      [s.sheetId, revocation.reviewerId, revocation.revokedBy, revocation.revokedAt],
+      [revocation.sheetId, revocation.reviewerId, revocation.revokedBy, revocation.revokedAt],
     );
   }
+}
+
+class PostgresReviewSummary implements ReviewSummaryReader {
+  constructor(private readonly sql: SqlClient) {}
 
   async checked(tournamentId: string, limit: number, after: string | null): Promise<readonly CheckedReviewDto[]> {
+    let cursor: Date | null = null;
+    if (after !== null) {
+      const { rows } = await this.sql.query<{ checked_at: Date }>(
+        'SELECT checked_at FROM review_items WHERE tournament_id = $1 AND sheet_id = $2 AND verdict IS NOT NULL',
+        [tournamentId, after],
+      );
+      if (!rows[0]) throw new ReviewError('INVALID_INPUT', 'after must be a sheet from the checked list.');
+      cursor = rows[0].checked_at;
+    }
     const { rows } = await this.sql.query<ReviewRow>(
       `SELECT * FROM review_items WHERE tournament_id = $1 AND verdict IS NOT NULL
-       AND ($2::text IS NULL OR (checked_at, sheet_id) > (
-         SELECT c.checked_at, c.sheet_id FROM review_items c
-         WHERE c.tournament_id = $1 AND c.sheet_id = $2 AND c.verdict IS NOT NULL))
-       ORDER BY checked_at, sheet_id LIMIT $3`,
-      [tournamentId, after, limit],
+       AND ($2::timestamptz IS NULL OR (checked_at, sheet_id) > ($2, $3))
+       ORDER BY checked_at, sheet_id LIMIT $4`,
+      [tournamentId, cursor, after, limit],
     );
     return rows.map((row) => ({
       sheetId: row.sheet_id,
+      activityId: row.activity_id,
       blankCode: row.blank_code,
       taskCode: row.task_code,
       reviewerId: row.reviewer_id!,
@@ -143,23 +172,19 @@ class PostgresReviewRepository implements ReviewRepository {
     }));
   }
 
-  async stalled(
-    tournamentId: string,
-    now: string,
-    limit: number,
-    after: string | null,
-  ): Promise<readonly StalledReviewDto[]> {
+  async held(tournamentId: string, limit: number, after: string | null): Promise<readonly HeldReviewDto[]> {
     const { rows } = await this.sql.query<ReviewRow>(
       `SELECT * FROM review_items WHERE tournament_id = $1 AND verdict IS NULL AND reviewer_id IS NOT NULL
-       AND lease_expires_at <= $2 AND ($3::text IS NULL OR sheet_id > $3)
-       ORDER BY sheet_id LIMIT $4`,
-      [tournamentId, now, after, limit],
+       AND ($2::text IS NULL OR sheet_id > $2) ORDER BY sheet_id LIMIT $3`,
+      [tournamentId, after, limit],
     );
     return rows.map((row) => ({
       sheetId: row.sheet_id,
+      activityId: row.activity_id,
       blankCode: row.blank_code,
       taskCode: row.task_code,
       reviewerId: row.reviewer_id!,
+      leasedAt: row.leased_at!.toISOString(),
       leaseExpiresAt: row.lease_expires_at!.toISOString(),
     }));
   }
@@ -185,24 +210,41 @@ export class PostgresReviewVerdicts implements ReviewVerdictReader {
     tournamentId: string;
     activityId: string;
     teamId: string;
+    limit?: number;
   }): Promise<readonly TeamSheetVerdictDto[]> {
     for (const id of [input.tournamentId, input.activityId, input.teamId]) requireReviewId(id);
+    const limit = requireTeamSheetsLimit(input.limit ?? REVIEW_TEAM_SHEETS_LIMIT);
     const { rows } = await this.sql.query<ReviewRow>(
-      `SELECT blank_code, task_code, verdict FROM review_items
-       WHERE tournament_id = $1 AND activity_id = $2 AND team_id = $3 ORDER BY submitted_at, sheet_id`,
-      [input.tournamentId, input.activityId, input.teamId],
+      `SELECT sheet_id, blank_code, task_code, verdict FROM review_items
+       WHERE tournament_id = $1 AND activity_id = $2 AND team_id = $3 ORDER BY submitted_at, sheet_id LIMIT $4`,
+      [input.tournamentId, input.activityId, input.teamId, limit],
     );
-    return rows.map((row) => ({ blankCode: row.blank_code, taskCode: row.task_code, verdict: row.verdict }));
+    return rows.map((row) => ({
+      sheetId: row.sheet_id,
+      blankCode: row.blank_code,
+      taskCode: row.task_code,
+      verdict: row.verdict,
+    }));
   }
 }
 
+export type ReviewDependencyFactory = (sql: SqlClient) => {
+  tasks: ReviewTaskReader;
+  photos: ReviewPhotoLinks;
+};
+
 export class PostgresReviewStore implements ReviewTransaction {
-  constructor(private readonly database: PostgresDatabase) {}
+  constructor(
+    private readonly database: PostgresDatabase,
+    private readonly dependencies: ReviewDependencyFactory,
+  ) {}
 
   run<T>(operation: (context: ReviewContext) => Promise<T>): Promise<T> {
     return this.database.transaction((sql) =>
       operation({
         reviews: new PostgresReviewRepository(sql),
+        summary: new PostgresReviewSummary(sql),
+        ...this.dependencies(sql),
         requirePermission: (tournamentId, actorId, permission) =>
           requirePostgresStaffPermission(sql, tournamentId, actorId, permission),
       }),

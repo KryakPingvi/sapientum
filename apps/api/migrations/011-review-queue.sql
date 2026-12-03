@@ -8,9 +8,11 @@ CREATE TABLE IF NOT EXISTS review_items (
   photo_id TEXT NOT NULL,
   submitted_at TIMESTAMPTZ NOT NULL,
   reviewer_id TEXT,
+  leased_at TIMESTAMPTZ,
   lease_expires_at TIMESTAMPTZ,
   verdict TEXT CHECK (verdict IN ('correct', 'wrong')),
   checked_at TIMESTAMPTZ,
+  CHECK ((leased_at IS NULL) = (lease_expires_at IS NULL)),
   CHECK (lease_expires_at IS NULL OR (reviewer_id IS NOT NULL AND verdict IS NULL)),
   CHECK ((verdict IS NULL AND checked_at IS NULL) OR (verdict IS NOT NULL AND checked_at IS NOT NULL AND reviewer_id IS NOT NULL))
 );

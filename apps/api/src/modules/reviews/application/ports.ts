@@ -1,4 +1,4 @@
-import type { CheckedReviewDto, StalledReviewDto, TeamSheetVerdictDto } from '@sapientum/contracts/reviews';
+import type { CheckedReviewDto, HeldReviewDto, TeamSheetVerdictDto } from '@sapientum/contracts/reviews';
 import type { ReviewItem, ReviewSheet } from '../domain/review-item.js';
 import type { ReviewFilter } from '../domain/review-request.js';
 
@@ -7,7 +7,12 @@ export interface ReviewQueue {
 }
 
 export interface ReviewVerdictReader {
-  forTeam(input: { tournamentId: string; activityId: string; teamId: string }): Promise<readonly TeamSheetVerdictDto[]>;
+  forTeam(input: {
+    tournamentId: string;
+    activityId: string;
+    teamId: string;
+    limit?: number;
+  }): Promise<readonly TeamSheetVerdictDto[]>;
 }
 
 export interface ReviewRepository {
@@ -21,14 +26,40 @@ export interface ReviewRepository {
     until: string;
   }): Promise<ReviewItem | null>;
   lock(tournamentId: string, sheetId: string): Promise<ReviewItem | null>;
-  saveVerdict(item: ReviewItem): Promise<void>;
-  revoke(item: ReviewItem, revocation: { reviewerId: string; revokedBy: string; revokedAt: string }): Promise<void>;
+  save(item: ReviewItem): Promise<void>;
+  recordRevocation(revocation: {
+    sheetId: string;
+    reviewerId: string;
+    revokedBy: string;
+    revokedAt: string;
+  }): Promise<void>;
+}
+
+export interface ReviewSummaryReader {
   checked(tournamentId: string, limit: number, after: string | null): Promise<readonly CheckedReviewDto[]>;
-  stalled(tournamentId: string, now: string, limit: number, after: string | null): Promise<readonly StalledReviewDto[]>;
+  held(tournamentId: string, limit: number, after: string | null): Promise<readonly HeldReviewDto[]>;
+}
+
+export interface ReviewTask {
+  activityName: string;
+  activityType: string;
+  statement: string | null;
+  answer: string | null;
+}
+
+export interface ReviewTaskReader {
+  readTask(tournamentId: string, activityId: string, taskCode: string): Promise<ReviewTask | null>;
+}
+
+export interface ReviewPhotoLinks {
+  issuePhotoReadLink(photoId: string): Promise<string>;
 }
 
 export interface ReviewContext {
   reviews: ReviewRepository;
+  summary: ReviewSummaryReader;
+  tasks: ReviewTaskReader;
+  photos: ReviewPhotoLinks;
   requirePermission(
     tournamentId: string,
     actorId: string,
@@ -38,14 +69,6 @@ export interface ReviewContext {
 
 export interface ReviewTransaction {
   run<T>(operation: (context: ReviewContext) => Promise<T>): Promise<T>;
-}
-
-export interface ReviewTaskReader {
-  readTask(activityId: string, taskCode: string): Promise<{ statement: string; answer: string }>;
-}
-
-export interface ReviewPhotoLinks {
-  issuePhotoReadLink(photoId: string): Promise<string>;
 }
 
 export interface ReviewRuntime {

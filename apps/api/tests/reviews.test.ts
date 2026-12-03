@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
-import type { ReviewCardDto, ReviewNextResponse, ReviewPage } from '@sapientum/contracts/reviews';
+import type { ReviewNextResponse, ReviewPage } from '@sapientum/contracts/reviews';
 import type { PostgresDatabase } from '../src/infrastructure/postgres.js';
 import { AppointFirstAdministrator, PostgresStaffStore, StaffError, StaffService } from '../src/modules/staff/index.js';
 import {
@@ -14,7 +14,12 @@ import {
   ReviewService,
   createReviewRoutes,
 } from '../src/modules/reviews/index.js';
-import type { ReviewPhotoLinks, ReviewSheet, ReviewTransaction } from '../src/modules/reviews/index.js';
+import type {
+  ReviewDependencyFactory,
+  ReviewSheet,
+  ReviewTask,
+  ReviewTransaction,
+} from '../src/modules/reviews/index.js';
 import type { ReviewRepository } from '../src/modules/reviews/application/ports.js';
 import { ReviewItem } from '../src/modules/reviews/domain/review-item.js';
 import { testSchema } from './database.js';
@@ -24,24 +29,22 @@ const migrations = ['001-staff.sql', '011-review-queue.sql'].map((name) =>
 );
 const users = ['admin', 'org', 'j1', 'j2', 'j3', 'j4', 'author'];
 const accounts = { exists: async (id: string) => users.includes(id) };
-const tasks = {
-  readTask: async (activityId: string, taskCode: string) => ({
-    statement: `Условие ${taskCode} из ${activityId}`,
-    answer: `Ответ ${taskCode}`,
-  }),
+const activities: Record<string, { activityName: string; activityType: string }> = {
+  'bonuses-1': { activityName: 'Бонусы', activityType: 'bonuses' },
+  'domino-1': { activityName: 'Домино', activityType: 'domino' },
 };
-const photos: ReviewPhotoLinks = { issuePhotoReadLink: async (photoId) => `https://photos.test/${photoId}?sig=short` };
 const isError = (code: ReviewError['code']) => (error: unknown) => error instanceof ReviewError && error.code === code;
 const forbidden = (error: unknown) => error instanceof StaffError && error.code === 'FORBIDDEN';
 const start = Date.parse('2026-11-14T10:00:00.000Z');
 const T1 = `reviews-${randomUUID()}`;
 const T2 = `reviews-${randomUUID()}`;
+const MINUTE = 60_000;
 
 function sheet(n: number, overrides: Partial<ReviewSheet> = {}): ReviewSheet {
   return {
     sheetId: `s${String(n).padStart(3, '0')}`,
     tournamentId: T1,
-    activityId: 'bonuses',
+    activityId: 'bonuses-1',
     teamId: 'team-1',
     blankCode: `B${n}`,
     taskCode: `T${n}`,
@@ -58,8 +61,27 @@ const enqueue = (database: PostgresDatabase, ...sheets: ReviewSheet[]) =>
 
 async function fixture(t: TestContext) {
   const { database, open } = await testSchema(t, ...migrations);
-  const clock = { at: start + 3600_000 };
+  const clock = { at: start + 60 * MINUTE };
   const runtime = { newId: randomUUID, now: () => new Date(clock.at).toISOString() };
+  const neighbours = { failing: null as 'tasks' | 'photos' | null, task: null as ReviewTask | null };
+  const dependencies: ReviewDependencyFactory = () => ({
+    tasks: {
+      readTask: async (tournamentId, activityId, taskCode) => {
+        if (neighbours.failing === 'tasks') throw new Error('activities unavailable');
+        if (neighbours.task) return neighbours.task;
+        const activity = activities[activityId];
+        return activity && tournamentId === T1
+          ? { ...activity, statement: `Условие ${taskCode} из ${activityId}`, answer: `Ответ ${taskCode}` }
+          : null;
+      },
+    },
+    photos: {
+      issuePhotoReadLink: async (photoId) => {
+        if (neighbours.failing === 'photos') throw new Error('photo link unavailable');
+        return `https://photos.test/${photoId}?sig=short`;
+      },
+    },
+  });
   const staffStore = new PostgresStaffStore(database);
   const staff = new StaffService(staffStore, accounts, runtime);
   const members: Record<string, string> = {};
@@ -77,29 +99,56 @@ async function fixture(t: TestContext) {
   await add(T1, 'org', ['organizer']);
   await add(T1, 'author', ['author', 'representative']);
   await add(T2, 'j2', ['jury']);
-  const store = new PostgresReviewStore(database);
-  const service = new ReviewService(store, tasks, photos, runtime);
-  const serviceOn = (transaction: ReviewTransaction) => new ReviewService(transaction, tasks, photos, runtime);
+  const storeOn = (db: PostgresDatabase) => new PostgresReviewStore(db, dependencies);
+  const store = storeOn(database);
+  const service = new ReviewService(store, runtime);
+  const serviceOn = (transaction: ReviewTransaction) => new ReviewService(transaction, runtime);
+  const fresh = () => serviceOn(storeOn(open()));
   return {
     database,
     open,
     clock,
     runtime,
+    neighbours,
     staff,
     members,
     store,
+    storeOn,
     service,
     serviceOn,
+    fresh,
     routes: createReviewRoutes(service),
   };
 }
 
-const next = (service: ReviewService, actorId: string, filter: { teamIds?: unknown; taskCodes?: unknown } = {}) =>
-  service.next({ actorId, tournamentId: T1, teamIds: filter.teamIds, taskCodes: filter.taskCodes });
-const verdict = (service: ReviewService, actorId: string, sheetId: string, value: unknown, tournamentId = T1) =>
-  service.verdict({ actorId, tournamentId, sheetId, verdict: value, teamIds: undefined, taskCodes: undefined });
+type Filter = { activityId?: unknown; teamIds?: unknown; taskCodes?: unknown };
+const next = (service: ReviewService, actorId: string, filter: Filter = {}) =>
+  service.next({
+    actorId,
+    tournamentId: T1,
+    activityId: filter.activityId,
+    teamIds: filter.teamIds,
+    taskCodes: filter.taskCodes,
+  });
+const verdict = (
+  service: ReviewService,
+  actorId: string,
+  sheetId: string,
+  value: unknown,
+  tournamentId = T1,
+  filter: Filter = {},
+) =>
+  service.checkAndTakeNext({
+    actorId,
+    tournamentId,
+    sheetId,
+    verdict: value,
+    activityId: filter.activityId,
+    teamIds: filter.teamIds,
+    taskCodes: filter.taskCodes,
+  });
 const finish = (service: ReviewService, actorId: string, sheetId: string, value: unknown) =>
-  service.verdict({ actorId, tournamentId: T1, sheetId, verdict: value, teamIds: ['nobody'], taskCodes: [] });
+  verdict(service, actorId, sheetId, value, T1, { teamIds: ['nobody'] });
 const sheetOf = (response: ReviewNextResponse) => response.card?.sheetId ?? null;
 const page = (actorId = 'org', limit: string | null = null, after: string | null = null) => ({
   actorId,
@@ -107,16 +156,42 @@ const page = (actorId = 'org', limit: string | null = null, after: string | null
   limit,
   after,
 });
+const row = async (database: PostgresDatabase, sheetId: string) =>
+  (
+    await database.transaction((sql) =>
+      sql.query<{ reviewer_id: string | null; verdict: string | null }>(
+        'SELECT reviewer_id, verdict FROM review_items WHERE sheet_id = $1',
+        [sheetId],
+      ),
+    )
+  ).rows[0]!;
 
-function onLease(transaction: ReviewTransaction, after: (card: ReviewItem | null) => Promise<void>): ReviewTransaction {
+function gate() {
+  let reached!: () => void;
+  let release!: () => void;
+  const arrived = new Promise<void>((resolve) => {
+    reached = resolve;
+  });
+  const opened = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { arrived, release, hold: async () => (reached(), opened) };
+}
+
+function pauseAfter(
+  transaction: ReviewTransaction,
+  method: 'leaseNext' | 'lock' | 'lockReviewer',
+  hold: () => Promise<void>,
+): ReviewTransaction {
   return {
     run: (operation) =>
       transaction.run((context) => {
-        const reviews: ReviewRepository = Object.assign(Object.create(context.reviews) as ReviewRepository, {
-          leaseNext: async (input: Parameters<ReviewRepository['leaseNext']>[0]) => {
-            const item = await context.reviews.leaseNext(input);
-            await after(item);
-            return item;
+        const original = context.reviews[method].bind(context.reviews) as (...args: unknown[]) => Promise<unknown>;
+        const reviews = Object.assign(Object.create(context.reviews) as ReviewRepository, {
+          [method]: async (...args: unknown[]) => {
+            const result = await original(...args);
+            await hold();
+            return result;
           },
         });
         return operation({ ...context, reviews });
@@ -124,36 +199,63 @@ function onLease(transaction: ReviewTransaction, after: (card: ReviewItem | null
   };
 }
 
+async function waitsOnReviewer(database: PostgresDatabase, reviewerId: string, settled: () => boolean) {
+  for (let attempt = 0; attempt < 300 && !settled(); attempt++) {
+    const waiting = await database.transaction(async (sql) => {
+      const { rows } = await sql.query<{ waiting: boolean }>(
+        `SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
+         AND classid = hashtext('reviews')::oid AND objid = hashtext($1)::oid) AS waiting`,
+        [`${T1}/${reviewerId}`],
+      );
+      return rows[0]!.waiting;
+    });
+    if (waiting) return true;
+    await delay(10);
+  }
+  return false;
+}
+
+function settledFlag<T>(promise: Promise<T>) {
+  const state = { done: false };
+  const result = Promise.allSettled([promise]).then((settled) => {
+    state.done = true;
+    return settled[0];
+  });
+  return { state, result };
+}
+
 test('jury gets the oldest sheet as a blind card, and a verdict brings the next one', async (t) => {
-  const { database, open, service, runtime, clock } = await fixture(t);
+  const { database, open, service, storeOn, runtime, clock } = await fixture(t);
   await enqueue(database, sheet(2), sheet(1));
   const first = await next(service, 'j1');
-  const card = first.card as ReviewCardDto;
-  assert.deepEqual(card, {
+  assert.deepEqual(first.card, {
     sheetId: 's001',
+    activityId: 'bonuses-1',
+    activityName: 'Бонусы',
+    activityType: 'bonuses',
     blankCode: 'B1',
     taskCode: 'T1',
-    statement: 'Условие T1 из bonuses',
+    statement: 'Условие T1 из bonuses-1',
     answer: 'Ответ T1',
     photoUrl: 'https://photos.test/photo-1?sig=short',
-    leaseExpiresAt: new Date(clock.at + 5 * 60_000).toISOString(),
+    leaseExpiresAt: new Date(clock.at + 5 * MINUTE).toISOString(),
   });
   assert.equal(sheetOf(await verdict(service, 'j1', 's001', 'correct')), 's002');
-  const restarted = new ReviewService(new PostgresReviewStore(open()), tasks, photos, runtime);
+  const restarted = new ReviewService(storeOn(open()), runtime);
   assert.deepEqual(await verdict(restarted, 'j1', 's002', 'wrong'), { card: null });
   assert.deepEqual(await next(service, 'j1'), { card: null });
   const results = await database.transaction((sql) =>
-    new PostgresReviewVerdicts(sql).forTeam({ tournamentId: T1, activityId: 'bonuses', teamId: 'team-1' }),
+    new PostgresReviewVerdicts(sql).forTeam({ tournamentId: T1, activityId: 'bonuses-1', teamId: 'team-1' }),
   );
   assert.deepEqual(results, [
-    { blankCode: 'B1', taskCode: 'T1', verdict: 'correct' },
-    { blankCode: 'B2', taskCode: 'T2', verdict: 'wrong' },
+    { sheetId: 's001', blankCode: 'B1', taskCode: 'T1', verdict: 'correct' },
+    { sheetId: 's002', blankCode: 'B2', taskCode: 'T2', verdict: 'wrong' },
   ]);
 });
 
 test('enqueue is idempotent, validated and part of the intake transaction', async (t) => {
   const { database, service } = await fixture(t);
-  await enqueue(database, sheet(1), sheet(1), sheet(2, { activityId: 'domino' }), sheet(3, { teamId: 'team-2' }));
+  await enqueue(database, sheet(1), sheet(1), sheet(2, { activityId: 'domino-1' }), sheet(3, { teamId: 'team-2' }));
   await enqueue(database, sheet(1, { blankCode: 'changed' }));
   await assert.rejects(
     database.transaction(async (sql) => {
@@ -162,10 +264,17 @@ test('enqueue is idempotent, validated and part of the intake transaction', asyn
     }),
     /intake failed/,
   );
-  const read = (teamId: string, activityId = 'bonuses') =>
-    database.transaction((sql) => new PostgresReviewVerdicts(sql).forTeam({ tournamentId: T1, activityId, teamId }));
-  assert.deepEqual(await read('team-1'), [{ blankCode: 'B1', taskCode: 'T1', verdict: null }]);
-  assert.equal((await read('team-1', 'domino')).length, 1);
+  const read = (teamId: string, activityId = 'bonuses-1', limit?: number) =>
+    database.transaction((sql) =>
+      new PostgresReviewVerdicts(sql).forTeam({
+        tournamentId: T1,
+        activityId,
+        teamId,
+        ...(limit === undefined ? {} : { limit }),
+      }),
+    );
+  assert.deepEqual(await read('team-1'), [{ sheetId: 's001', blankCode: 'B1', taskCode: 'T1', verdict: null }]);
+  assert.equal((await read('team-1', 'domino-1')).length, 1);
   assert.equal((await read('team-2')).length, 1);
   assert.deepEqual(await read('team-3'), []);
   for (const field of [
@@ -184,12 +293,7 @@ test('enqueue is idempotent, validated and part of the intake transaction', asyn
   for (const value of ['not a date', 42]) {
     await assert.rejects(enqueue(database, sheet(5, { submittedAt: value as string })), isError('INVALID_INPUT'));
   }
-  await assert.rejects(
-    database.transaction((sql) =>
-      new PostgresReviewVerdicts(sql).forTeam({ tournamentId: T1, activityId: '', teamId: 'team-1' }),
-    ),
-    isError('INVALID_INPUT'),
-  );
+  await assert.rejects(read('team-1', ''), isError('INVALID_INPUT'));
   await enqueue(database, sheet(6, { submittedAt: '2026-11-14T13:00:06+03:00' }));
   const order = [];
   for (
@@ -200,9 +304,17 @@ test('enqueue is idempotent, validated and part of the intake transaction', asyn
     order.push(card.card.sheetId);
   }
   assert.deepEqual(order, ['s001', 's002', 's003', 's006']);
+  await enqueue(database, ...Array.from({ length: 201 }, (_, i) => sheet(300 + i, { teamId: 'team-big' })));
+  assert.equal((await read('team-big')).length, 200);
+  assert.deepEqual(
+    (await read('team-big', 'bonuses-1', 2)).map((item) => item.sheetId),
+    ['s300', 's301'],
+  );
+  for (const limit of [0, 201, 1.5])
+    await assert.rejects(read('team-big', 'bonuses-1', limit), isError('INVALID_INPUT'));
 });
 
-test('filters split the queue by teams and task codes and are bounded', async (t) => {
+test('filters split the queue by activity, teams and task codes and are bounded', async (t) => {
   const { database, service } = await fixture(t);
   await enqueue(
     database,
@@ -224,6 +336,8 @@ test('filters split the queue by teams and task codes and are bounded', async (t
     { taskCodes: ['x'.repeat(201)] },
     { teamIds: Array.from({ length: 201 }, (_, i) => `team-${i}`) },
     { taskCodes: Array.from({ length: 101 }, (_, i) => `T${i}`) },
+    { activityId: '' },
+    { activityId: 42 },
   ];
   for (const filter of invalid) await assert.rejects(next(service, 'j1', filter), isError('INVALID_INPUT'));
   await enqueue(database, sheet(5, { teamId: 'team-1', taskCode: 'A' }));
@@ -233,50 +347,61 @@ test('filters split the queue by teams and task codes and are bounded', async (t
     taskCodes: ['A', ...Array.from({ length: 99 }, (_, i) => `T${i}`)],
   };
   assert.equal(sheetOf(await next(service, 'j1', largest)), 's005');
+  await enqueue(
+    database,
+    sheet(10, { activityId: 'bonuses-1', taskCode: '4-2' }),
+    sheet(11, { activityId: 'domino-1', taskCode: '4-2' }),
+  );
+  const domino = await finish(service, 'j1', 's005', 'wrong').then(() =>
+    next(service, 'j1', { activityId: 'domino-1', taskCodes: ['4-2'] }),
+  );
+  assert.equal(domino.card?.sheetId, 's011');
+  assert.equal(domino.card?.activityType, 'domino');
+  assert.equal(domino.card?.activityName, 'Домино');
+  const bonuses = await finish(service, 'j1', 's011', 'correct').then(() =>
+    next(service, 'j1', { activityId: 'bonuses-1', taskCodes: ['4-2'] }),
+  );
+  assert.equal(bonuses.card?.sheetId, 's010');
+  assert.equal(bonuses.card?.activityType, 'bonuses');
+  await finish(service, 'j1', 's010', 'correct');
+  assert.deepEqual(await next(service, 'j1', { activityId: 'domino-1', taskCodes: ['4-2'] }), { card: null });
 });
 
 test('a reviewer holds one sheet: repeated and concurrent requests return the same lease', async (t) => {
-  const { database, open, service, serviceOn } = await fixture(t);
+  const { database, service, store, serviceOn, fresh } = await fixture(t);
   await enqueue(database, sheet(1), sheet(2), sheet(3));
   assert.equal(sheetOf(await next(service, 'j1')), 's001');
   assert.equal(sheetOf(await next(service, 'j1', { teamIds: ['other-team'] })), 's001');
-  const other = serviceOn(new PostgresReviewStore(open()));
-  const both = await Promise.all([next(service, 'j2'), next(other, 'j2')]);
-  assert.equal(sheetOf(both[0]), 's002');
-  assert.equal(sheetOf(both[1]), 's002');
+  const paused = gate();
+  const first = settledFlag(next(serviceOn(pauseAfter(store, 'leaseNext', paused.hold)), 'j2'));
+  await paused.arrived;
+  const second = settledFlag(next(fresh(), 'j2'));
+  let waited = false;
+  try {
+    waited = await waitsOnReviewer(database, 'j2', () => second.state.done);
+  } finally {
+    paused.release();
+    await Promise.all([first.result, second.result]);
+  }
+  assert.equal(waited, true, 'the second request of the same reviewer must wait for the first one');
+  const [a, b] = [await first.result, await second.result];
+  assert.ok(a.status === 'fulfilled' && b.status === 'fulfilled');
+  assert.equal(sheetOf(a.value), 's002');
+  assert.equal(sheetOf(b.value), 's002');
   assert.equal(sheetOf(await next(service, 'j3')), 's003');
 });
 
 test('two reviewers never receive the same sheet at the same time', async (t) => {
   for (const sheets of [1, 2]) {
-    const { database, open, store, serviceOn } = await fixture(t);
+    const { database, store, serviceOn, fresh } = await fixture(t);
     await enqueue(database, ...Array.from({ length: sheets }, (_, i) => sheet(i + 1)));
-    let leased!: () => void;
-    const firstLeased = new Promise<void>((resolve) => {
-      leased = resolve;
-    });
-    let release!: () => void;
-    const released = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const holding = serviceOn(
-      onLease(store, async () => {
-        leased();
-        await released;
-      }),
-    );
-    const first = next(holding, 'j1');
-    const firstResult = Promise.allSettled([first]);
-    await firstLeased;
-    let finished = false;
-    const second = next(serviceOn(new PostgresReviewStore(open())), 'j2');
-    const secondResult = Promise.allSettled([second]).then((result) => {
-      finished = true;
-      return result;
-    });
+    const paused = gate();
+    const first = settledFlag(next(serviceOn(pauseAfter(store, 'leaseNext', paused.hold)), 'j1'));
+    await paused.arrived;
+    const second = settledFlag(next(fresh(), 'j2'));
     let waited = false;
     try {
-      for (let attempt = 0; attempt < 300 && !finished && !waited; attempt++) {
+      for (let attempt = 0; attempt < 300 && !second.state.done && !waited; attempt++) {
         waited = await database.transaction(async (sql) => {
           const { rows } = await sql.query<{ waiting: boolean }>(
             `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock'
@@ -287,19 +412,20 @@ test('two reviewers never receive the same sheet at the same time', async (t) =>
         if (!waited) await delay(10);
       }
     } finally {
-      release();
-      await Promise.all([firstResult, secondResult]);
+      paused.release();
+      await Promise.all([first.result, second.result]);
     }
     assert.equal(waited, false, 'the second reviewer must skip the locked sheet instead of waiting for it');
-    assert.equal(finished, true);
-    const [a, b] = [sheetOf(await first), sheetOf(await second)];
-    assert.equal(a, 's001');
-    assert.equal(b, sheets === 1 ? null : 's002');
+    assert.equal(second.state.done, true);
+    const [a, b] = [await first.result, await second.result];
+    assert.ok(a.status === 'fulfilled' && b.status === 'fulfilled');
+    assert.equal(sheetOf(a.value), 's001');
+    assert.equal(sheetOf(b.value), sheets === 1 ? null : 's002');
   }
 });
 
 test('four reviewers drain a shared queue and every sheet is checked exactly once', async (t) => {
-  const { database, open, serviceOn } = await fixture(t);
+  const { database, open, storeOn, serviceOn } = await fixture(t);
   const total = 60;
   await enqueue(
     database,
@@ -307,7 +433,7 @@ test('four reviewers drain a shared queue and every sheet is checked exactly onc
   );
   const seen: string[] = [];
   const drain = async (reviewer: string) => {
-    const service = serviceOn(new PostgresReviewStore(open({ max: 1 })));
+    const service = serviceOn(storeOn(open({ max: 1 })));
     for (let response = await next(service, reviewer); response.card;) {
       seen.push(response.card.sheetId);
       response = await verdict(service, reviewer, response.card.sheetId, 'correct');
@@ -327,16 +453,31 @@ test('an expired lease returns the sheet to the queue and the late verdict is re
   await enqueue(database, sheet(1));
   assert.equal(sheetOf(await next(service, 'j1')), 's001');
   assert.deepEqual(await next(service, 'j2'), { card: null });
-  clock.at += 5 * 60_000 - 1;
+  clock.at += 5 * MINUTE - 1;
   assert.deepEqual(await next(service, 'j2'), { card: null });
   clock.at += 1;
   assert.equal(sheetOf(await next(service, 'j2')), 's001');
   await assert.rejects(verdict(service, 'j1', 's001', 'correct'), isError('LEASE_NOT_HELD'));
-  clock.at += 5 * 60_000;
+  clock.at += 5 * MINUTE;
   await assert.rejects(verdict(service, 'j2', 's001', 'correct'), isError('LEASE_EXPIRED'));
   assert.equal(sheetOf(await next(service, 'j1')), 's001');
   assert.equal(sheetOf(await verdict(service, 'j1', 's001', 'wrong')), null);
+});
+
+test('a repeated identical verdict is accepted and returns the next card', async (t) => {
+  const { database, service, clock } = await fixture(t);
+  await enqueue(database, sheet(1), sheet(2));
+  assert.equal(sheetOf(await next(service, 'j1')), 's001');
+  assert.equal(sheetOf(await verdict(service, 'j1', 's001', 'wrong')), 's002');
+  clock.at += MINUTE;
+  assert.equal(sheetOf(await verdict(service, 'j1', 's001', 'wrong')), 's002');
   await assert.rejects(verdict(service, 'j1', 's001', 'correct'), isError('ALREADY_CHECKED'));
+  await assert.rejects(verdict(service, 'j2', 's001', 'wrong'), isError('ALREADY_CHECKED'));
+  const checked = await service.checked(page());
+  assert.deepEqual(
+    checked.items.map((item) => [item.sheetId, item.verdict, item.checkedAt]),
+    [['s001', 'wrong', new Date(start + 60 * MINUTE).toISOString()]],
+  );
 });
 
 test('only the jury of this tournament checks, only its organizer revokes and reads the summary', async (t) => {
@@ -345,7 +486,10 @@ test('only the jury of this tournament checks, only its organizer revokes and re
   for (const actorId of ['org', 'admin', 'author', 'stranger']) {
     await assert.rejects(next(service, actorId), forbidden);
   }
-  assert.equal(sheetOf(await service.next({ actorId: 'j2', tournamentId: T2, teamIds: [], taskCodes: [] })), 's002');
+  await assert.rejects(
+    service.next({ actorId: 'j2', tournamentId: T2, activityId: null, teamIds: [], taskCodes: [] }),
+    isError('TASK_UNAVAILABLE'),
+  );
   assert.equal(sheetOf(await next(service, 'j1')), 's001');
   await assert.rejects(verdict(service, 'j1', 's002', 'correct', T2), forbidden);
   await assert.rejects(verdict(service, 'j1', 's002', 'correct'), isError('NOT_FOUND'));
@@ -353,19 +497,16 @@ test('only the jury of this tournament checks, only its organizer revokes and re
   for (const actorId of ['j1', 'author']) {
     await assert.rejects(service.revoke({ ...revoke, actorId }), forbidden);
     await assert.rejects(service.checked(page(actorId)), forbidden);
-    await assert.rejects(service.stalled(page(actorId)), forbidden);
+    await assert.rejects(service.held(page(actorId)), forbidden);
   }
   await assert.rejects(service.revoke({ ...revoke, tournamentId: T2, actorId: 'org' }), forbidden);
   await staff.exclude({ actorId: 'admin', tournamentId: T1, memberId: members[`${T1}/j1`]!, expectedVersion: 1 });
   await assert.rejects(verdict(service, 'j1', 's001', 'correct'), forbidden);
   await assert.rejects(next(service, 'j1'), forbidden);
   for (const value of ['', ' ', 'x'.repeat(201)]) {
+    await assert.rejects(next(service, value), isError('INVALID_INPUT'));
     await assert.rejects(
-      service.next({ actorId: value, tournamentId: T1, teamIds: [], taskCodes: [] }),
-      isError('INVALID_INPUT'),
-    );
-    await assert.rejects(
-      service.next({ actorId: 'j2', tournamentId: value, teamIds: [], taskCodes: [] }),
+      service.next({ actorId: 'j2', tournamentId: value, activityId: null, teamIds: [], taskCodes: [] }),
       isError('INVALID_INPUT'),
     );
     await assert.rejects(verdict(service, 'j2', value, 'correct'), isError('INVALID_INPUT'));
@@ -387,6 +528,7 @@ test('the organizer takes a sheet away and it never returns to that reviewer', a
     revokedBy: 'org',
     revokedAt: new Date(clock.at).toISOString(),
   });
+  assert.equal((await row(database, 's001')).reviewer_id, null);
   await assert.rejects(verdict(service, 'j1', 's001', 'correct'), isError('LEASE_NOT_HELD'));
   await assert.rejects(
     service.revoke({ actorId: 'org', tournamentId: T1, sheetId: 's001', reviewerId: 'j1' }),
@@ -394,10 +536,10 @@ test('the organizer takes a sheet away and it never returns to that reviewer', a
   );
   assert.equal(sheetOf(await next(service, 'j1')), 's002');
   assert.equal(sheetOf(await verdict(service, 'j1', 's002', 'correct')), null);
-  clock.at += 60 * 60_000;
+  clock.at += 60 * MINUTE;
   assert.deepEqual(await next(service, 'j1'), { card: null });
   assert.equal(sheetOf(await next(service, 'j2')), 's001');
-  clock.at += 5 * 60_000;
+  clock.at += 5 * MINUTE;
   await service.revoke({ actorId: 'org', tournamentId: T1, sheetId: 's001', reviewerId: 'j2' });
   assert.equal(sheetOf(await next(service, 'j3')), 's001');
   await verdict(service, 'j3', 's001', 'wrong');
@@ -415,7 +557,77 @@ test('the organizer takes a sheet away and it never returns to that reviewer', a
   );
 });
 
-test('the summary pages checked sheets by time and lists leases that expired', async (t) => {
+test('a revocation and the next request of the same reviewer are serialized by the reviewer lock', async (t) => {
+  const { database, service, store, serviceOn, fresh, clock } = await fixture(t);
+  await enqueue(database, sheet(1));
+  assert.equal(sheetOf(await next(service, 'j1')), 's001');
+  clock.at += 5 * MINUTE;
+  const paused = gate();
+  const revoke = settledFlag(
+    serviceOn(pauseAfter(store, 'lock', paused.hold)).revoke({
+      actorId: 'org',
+      tournamentId: T1,
+      sheetId: 's001',
+      reviewerId: 'j1',
+    }),
+  );
+  await paused.arrived;
+  const request = settledFlag(next(fresh(), 'j1'));
+  let waited = false;
+  try {
+    waited = await waitsOnReviewer(database, 'j1', () => request.state.done);
+  } finally {
+    paused.release();
+    await Promise.all([revoke.result, request.result]);
+  }
+  assert.equal(waited, true, 'the reviewer must wait until the revocation commits');
+  const [revoked, leased] = [await revoke.result, await request.result];
+  assert.equal(revoked.status, 'fulfilled');
+  assert.ok(leased.status === 'fulfilled');
+  assert.deepEqual(leased.value, { card: null });
+  assert.equal((await row(database, 's001')).reviewer_id, null);
+});
+
+test('opposite revoke and verdict on one sheet finish without a deadlock', async (t) => {
+  const { database, service, store, serviceOn, fresh } = await fixture(t);
+  await enqueue(database, sheet(1));
+  assert.equal(sheetOf(await next(service, 'j1')), 's001');
+  const paused = gate();
+  const judged = settledFlag(verdict(serviceOn(pauseAfter(store, 'lock', paused.hold)), 'j1', 's001', 'correct'));
+  await paused.arrived;
+  const revoke = settledFlag(fresh().revoke({ actorId: 'org', tournamentId: T1, sheetId: 's001', reviewerId: 'j1' }));
+  let blockedOn: 'reviewer' | 'sheet' | null = null;
+  try {
+    for (let attempt = 0; attempt < 300 && !revoke.state.done && !blockedOn; attempt++) {
+      blockedOn = await database.transaction(async (sql) => {
+        const { rows } = await sql.query<{ reviewer: boolean; sheet: boolean }>(
+          `SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
+             AND classid = hashtext('reviews')::oid AND objid = hashtext($1)::oid) AS reviewer,
+           EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock'
+             AND query LIKE '%FROM review_items WHERE tournament_id = $1 AND sheet_id = $2 FOR UPDATE%'
+             AND pid <> pg_backend_pid()) AS sheet`,
+          [`${T1}/j1`],
+        );
+        return rows[0]!.reviewer ? 'reviewer' : rows[0]!.sheet ? 'sheet' : null;
+      });
+      if (!blockedOn) await delay(10);
+    }
+  } finally {
+    paused.release();
+    await Promise.all([judged.result, revoke.result]);
+  }
+  const [a, b] = [await judged.result, await revoke.result];
+  assert.ok(a.status === 'fulfilled', String(a.status === 'rejected' && a.reason));
+  assert.deepEqual(a.value, { card: null });
+  assert.ok(
+    b.status === 'rejected' && isError('ALREADY_CHECKED')(b.reason),
+    String(b.status === 'rejected' && b.reason),
+  );
+  assert.equal((await row(database, 's001')).verdict, 'correct');
+  assert.equal(blockedOn, 'reviewer', 'the revocation must queue behind the verdict on the reviewer lock');
+});
+
+test('the summary pages checked sheets by time and lists sheets held by reviewers', async (t) => {
   const { database, service, clock } = await fixture(t);
   await enqueue(database, ...Array.from({ length: 5 }, (_, i) => sheet(i + 1)));
   for (const [reviewer, value] of [
@@ -431,19 +643,21 @@ test('the summary pages checked sheets by time and lists leases that expired', a
   assert.deepEqual(first.items, [
     {
       sheetId: 's001',
+      activityId: 'bonuses-1',
       blankCode: 'B1',
       taskCode: 'T1',
       reviewerId: 'j1',
       verdict: 'correct',
-      checkedAt: new Date(start + 3601_000).toISOString(),
+      checkedAt: new Date(start + 60 * MINUTE + 1000).toISOString(),
     },
     {
       sheetId: 's002',
+      activityId: 'bonuses-1',
       blankCode: 'B2',
       taskCode: 'T2',
       reviewerId: 'j2',
       verdict: 'wrong',
-      checkedAt: new Date(start + 3602_000).toISOString(),
+      checkedAt: new Date(start + 60 * MINUTE + 2000).toISOString(),
     },
   ]);
   assert.equal(first.nextCursor, 's002');
@@ -453,22 +667,35 @@ test('the summary pages checked sheets by time and lists leases that expired', a
     ['s003'],
   );
   assert.equal(second.nextCursor, null);
-  assert.deepEqual((await service.checked(page('org', null, 's004'))).items, []);
-  assert.deepEqual((await service.stalled(page())).items, []);
+  for (const after of ['s004', 'missing']) {
+    await assert.rejects(service.checked(page('org', null, after)), isError('INVALID_INPUT'));
+  }
+  assert.deepEqual((await service.held(page())).items, []);
+  const takenAt = new Date(clock.at).toISOString();
   await next(service, 'j3');
+  clock.at += 1000;
   await next(service, 'j4');
-  const leasedUntil = new Date(clock.at + 5 * 60_000).toISOString();
-  assert.deepEqual((await service.stalled(page())).items, []);
-  clock.at += 5 * 60_000;
-  const stalled: ReviewPage<unknown> = await service.stalled(page('org', '1'));
-  assert.deepEqual(stalled, {
-    items: [{ sheetId: 's004', blankCode: 'B4', taskCode: 'T4', reviewerId: 'j3', leaseExpiresAt: leasedUntil }],
+  clock.at += 5 * MINUTE;
+  assert.equal(sheetOf(await next(service, 'j3')), 's004');
+  const held: ReviewPage<unknown> = await service.held(page('org', '1'));
+  assert.deepEqual(held, {
+    items: [
+      {
+        sheetId: 's004',
+        activityId: 'bonuses-1',
+        blankCode: 'B4',
+        taskCode: 'T4',
+        reviewerId: 'j3',
+        leasedAt: takenAt,
+        leaseExpiresAt: new Date(clock.at + 5 * MINUTE).toISOString(),
+      },
+    ],
     nextCursor: 's004',
   });
-  const rest = await service.stalled(page('org', '1', 's004'));
+  const rest = await service.held(page('org', '1', 's004'));
   assert.deepEqual(
-    rest.items.map((item) => item.reviewerId),
-    ['j4'],
+    rest.items.map((item) => [item.reviewerId, item.leaseExpiresAt <= new Date(clock.at).toISOString()]),
+    [['j4', true]],
   );
   assert.equal(rest.nextCursor, null);
   for (const [limit, after] of [
@@ -479,7 +706,7 @@ test('the summary pages checked sheets by time and lists leases that expired', a
     [null, ' '],
   ] as const) {
     await assert.rejects(service.checked(page('org', limit, after)), isError('INVALID_INPUT'));
-    await assert.rejects(service.stalled(page('org', limit, after)), isError('INVALID_INPUT'));
+    await assert.rejects(service.held(page('org', limit, after)), isError('INVALID_INPUT'));
   }
   const many = Array.from({ length: 60 }, (_, i) => sheet(100 + i));
   await enqueue(database, ...many);
@@ -497,32 +724,32 @@ test('the summary pages checked sheets by time and lists leases that expired', a
   assert.ok(defaultPage.nextCursor);
 });
 
-test('the card is built after commit: a failing neighbour keeps the lease for a retry', async (t) => {
-  const { database, store, runtime } = await fixture(t);
+test('a neighbour failure rolls back the lease and the verdict', async (t) => {
+  const { database, service, neighbours } = await fixture(t);
   await enqueue(database, sheet(1), sheet(2));
-  let failures = 2;
-  const flaky = new ReviewService(
-    store,
-    {
-      readTask: async (activityId, taskCode) => {
-        if (failures === 1) throw new Error('activities unavailable');
-        return tasks.readTask(activityId, taskCode);
-      },
-    },
-    {
-      issuePhotoReadLink: async (photoId) => {
-        if (failures === 2) throw new Error('intake unavailable');
-        return photos.issuePhotoReadLink(photoId);
-      },
-    },
-    runtime,
-  );
-  await assert.rejects(next(flaky, 'j1'), /intake unavailable/);
-  failures = 1;
-  await assert.rejects(next(flaky, 'j1'), /activities unavailable/);
-  failures = 0;
-  assert.equal(sheetOf(await next(flaky, 'j1')), 's001');
-  assert.equal(sheetOf(await next(flaky, 'j2')), 's002');
+  for (const failing of ['photos', 'tasks'] as const) {
+    neighbours.failing = failing;
+    await assert.rejects(next(service, 'j1'), /unavailable/);
+    assert.equal((await row(database, 's001')).reviewer_id, null);
+  }
+  neighbours.failing = null;
+  for (const task of [
+    { activityName: 'Бонусы', activityType: 'bonuses', statement: null, answer: null },
+    { activityName: 'Бонусы', activityType: 'bonuses', statement: 'Условие', answer: null },
+  ]) {
+    neighbours.task = task;
+    await assert.rejects(next(service, 'j1'), isError('TASK_UNAVAILABLE'));
+    assert.equal((await row(database, 's001')).reviewer_id, null);
+  }
+  neighbours.task = null;
+  assert.equal(sheetOf(await next(service, 'j1')), 's001');
+  neighbours.failing = 'photos';
+  await assert.rejects(verdict(service, 'j1', 's001', 'correct'), /unavailable/);
+  assert.deepEqual(await row(database, 's001'), { reviewer_id: 'j1', verdict: null });
+  assert.equal((await row(database, 's002')).reviewer_id, null);
+  neighbours.failing = null;
+  assert.equal(sheetOf(await verdict(service, 'j1', 's001', 'correct')), 's002');
+  assert.equal((await row(database, 's001')).verdict, 'correct');
 });
 
 test('storage and domain reject stale verdicts and inconsistent leases', async (t) => {
@@ -531,28 +758,32 @@ test('storage and domain reject stale verdicts and inconsistent leases', async (
   await next(service, 'j1');
   const held = await store.run(({ reviews }) => reviews.lock(T1, 's001'));
   const checked = held!.check('j1', 'correct', new Date(clock.at).toISOString());
-  await store.run(({ reviews }) => reviews.saveVerdict(checked));
+  await store.run(({ reviews }) => reviews.save(checked));
   await assert.rejects(
-    store.run(({ reviews }) => reviews.saveVerdict(checked)),
+    store.run(({ reviews }) => reviews.save(checked)),
     isError('ALREADY_CHECKED'),
   );
-  const broken = ReviewItem.restore({ ...checked.snapshot(), verdict: null, checkedAt: null, leaseExpiresAt: null });
+  const broken = ReviewItem.restore({ ...checked.snapshot(), verdict: null, checkedAt: null });
   assert.throws(() => broken.check('j1', 'correct', new Date(clock.at).toISOString()), isError('LEASE_NOT_HELD'));
   assert.throws(() => {
     (checked.snapshot() as { verdict: string }).verdict = 'tampered';
   }, TypeError);
   await assert.rejects(verdict(service, 'j1', 's001', 'maybe'), isError('INVALID_INPUT'));
-  await assert.rejects(
-    database.transaction((sql) =>
-      sql.query("UPDATE review_items SET lease_expires_at = now() WHERE sheet_id = 's001'"),
-    ),
-    (error: unknown) => (error as { code: string }).code === '23514',
-  );
+  for (const update of [
+    'lease_expires_at = now(), leased_at = now()',
+    'leased_at = now()',
+    'verdict = NULL, checked_at = NULL, reviewer_id = NULL, leased_at = now(), lease_expires_at = now()',
+  ]) {
+    await assert.rejects(
+      database.transaction((sql) => sql.query(`UPDATE review_items SET ${update} WHERE sheet_id = 's001'`)),
+      (error: unknown) => (error as { code: string }).code === '23514',
+    );
+  }
 });
 
 test('HTTP adapter trusts only the session principal and maps errors', async (t) => {
-  const { database, routes, runtime } = await fixture(t);
-  await enqueue(database, sheet(1), sheet(2));
+  const { database, routes, runtime, neighbours } = await fixture(t);
+  await enqueue(database, sheet(1), sheet(2), sheet(3, { activityId: 'domino-1' }));
   const post = (url: string, userId: string | null, body?: unknown) =>
     routes({ method: 'POST', url, principal: userId ? { userId } : null, ...(body === undefined ? {} : { body }) });
   const get = (url: string, userId: string | null) =>
@@ -566,9 +797,9 @@ test('HTTP adapter trusts only the session principal and maps errors', async (t)
   assert.equal(sheetOf(filtered.body as ReviewNextResponse), 's002');
   const judged = await post(`/tournaments/${T1}/reviews/s001/verdict`, 'j1', {
     verdict: 'correct',
-    teamIds: ['team-1'],
+    activityId: 'domino-1',
   });
-  assert.deepEqual(judged, { status: 200, body: { card: null } });
+  assert.equal(sheetOf(judged.body as ReviewNextResponse), 's003');
   assert.equal((await post(`/tournaments/${T1}/reviews/s002/verdict`, 'j1', { verdict: 'correct' })).status, 409);
   assert.equal((await post(`/tournaments/${T1}/reviews/missing/verdict`, 'j1', { verdict: 'correct' })).status, 404);
   assert.equal((await post(`/tournaments/${T1}/reviews/s002/revoke`, 'j1', { reviewerId: 'j2' })).status, 403);
@@ -578,12 +809,17 @@ test('HTTP adapter trusts only the session principal and maps errors', async (t)
   const checked = await get(`/tournaments/${T1}/reviews/checked?limit=1`, 'org');
   assert.equal(checked.status, 200);
   assert.equal((checked.body as ReviewPage<{ reviewerId: string }>).items[0]!.reviewerId, 'j1');
-  assert.deepEqual(await get(`/tournaments/${T1}/reviews/stalled`, 'org'), {
-    status: 200,
-    body: { items: [], nextCursor: null },
-  });
-  assert.equal((await get(`/tournaments/${T1}/reviews/stalled`, null)).status, 401);
+  const held = await get(`/tournaments/${T1}/reviews/held`, 'org');
+  assert.deepEqual(
+    (held.body as ReviewPage<{ sheetId: string }>).items.map((item) => item.sheetId),
+    ['s003'],
+  );
+  assert.equal((await get(`/tournaments/${T1}/reviews/held`, null)).status, 401);
   assert.equal((await get(`/tournaments/${T1}/reviews/checked?limit=0`, 'org')).status, 400);
+  assert.equal((await get(`/tournaments/${T1}/reviews/checked?after=missing`, 'org')).status, 400);
+  neighbours.task = { activityName: 'Бонусы', activityType: 'bonuses', statement: null, answer: null };
+  assert.equal((await post(`/tournaments/${T1}/reviews/next`, 'j3')).status, 409);
+  neighbours.task = null;
   for (const body of [null, [], 'text', 42]) {
     assert.equal((await post(`/tournaments/${T1}/reviews/next`, 'j1', body)).status, 400);
   }
@@ -601,7 +837,7 @@ test('HTTP adapter trusts only the session principal and maps errors', async (t)
       throw error;
     },
   });
-  const failing = (error: Error) => createReviewRoutes(new ReviewService(fail(error), tasks, photos, runtime));
+  const failing = (error: Error) => createReviewRoutes(new ReviewService(fail(error), runtime));
   await assert.rejects(
     failing(new Error('database unavailable'))({
       method: 'POST',

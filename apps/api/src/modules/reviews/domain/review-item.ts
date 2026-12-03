@@ -42,6 +42,7 @@ export function requireReviewSheet(sheet: ReviewSheet): ReviewSheet {
 
 export interface ReviewItemState extends ReviewSheet {
   reviewerId: string | null;
+  leasedAt: string | null;
   leaseExpiresAt: string | null;
   verdict: ReviewVerdict | null;
   checkedAt: string | null;
@@ -62,6 +63,10 @@ export class ReviewItem {
     return this.state;
   }
 
+  hasVerdict(reviewerId: string, verdict: ReviewVerdict): boolean {
+    return this.state.verdict === verdict && this.state.reviewerId === reviewerId;
+  }
+
   check(reviewerId: string, verdict: ReviewVerdict, now: string): ReviewItem {
     this.requirePending();
     if (this.state.reviewerId !== reviewerId || this.state.leaseExpiresAt === null) {
@@ -70,7 +75,7 @@ export class ReviewItem {
     if (Date.parse(this.state.leaseExpiresAt) <= Date.parse(now)) {
       throw new ReviewError('LEASE_EXPIRED', 'Your lease on this sheet has expired.');
     }
-    return new ReviewItem({ ...this.state, verdict, checkedAt: now, leaseExpiresAt: null });
+    return new ReviewItem({ ...this.state, verdict, checkedAt: now, leasedAt: null, leaseExpiresAt: null });
   }
 
   revoke(reviewerId: string): ReviewItem {
@@ -78,7 +83,7 @@ export class ReviewItem {
     if (this.state.reviewerId !== reviewerId) {
       throw new ReviewError('HOLDER_CHANGED', 'The sheet is not held by this reviewer.');
     }
-    return new ReviewItem({ ...this.state, reviewerId: null, leaseExpiresAt: null });
+    return new ReviewItem({ ...this.state, reviewerId: null, leasedAt: null, leaseExpiresAt: null });
   }
 
   private requirePending(): void {
