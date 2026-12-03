@@ -6,41 +6,26 @@ import {
   PostgresStaffStore,
   AppointFirstAdministrator,
   createStaffRoutes,
-  requirePostgresStaffPermission,
 } from '../../apps/api/dist/src/modules/staff/index.js';
 import { TeamService, PostgresTeamStore, createTeamRoutes } from '../../apps/api/dist/src/modules/teams/index.js';
+import {
+  PostgresTournamentRegistration,
+  PostgresTournamentStore,
+  TournamentService,
+  createTournamentRoutes,
+  readPostgresTournamentStatus,
+} from '../../apps/api/dist/src/modules/tournaments/index.js';
 
-function demoTournamentModule(database) {
+function tournamentsModule(database, runtime) {
+  const tournaments = new TournamentService(new PostgresTournamentStore(database), runtime);
   return {
-    migrations: [],
-    setup: () =>
-      database.migrate(
-        "CREATE TABLE IF NOT EXISTS demo_tournaments (id TEXT PRIMARY KEY, registration_open BOOLEAN NOT NULL); INSERT INTO demo_tournaments VALUES ('demo', true) ON CONFLICT DO NOTHING;",
-      ),
-    routes: [
-      [
-        /^\/dev\/registration$/,
-        async ({ method, body, principal }) => {
-          if (method !== 'POST') return { status: 405, body: { code: 'METHOD_NOT_ALLOWED' } };
-          if (!principal) return { status: 401, body: { code: 'UNAUTHENTICATED' } };
-          if (typeof body?.open !== 'boolean') return { status: 400, body: { code: 'INVALID_INPUT' } };
-          await database.transaction(async (sql) => {
-            await requirePostgresStaffPermission(sql, 'demo', principal.userId, 'tournament.manage');
-            await sql.query("UPDATE demo_tournaments SET registration_open=$1 WHERE id='demo'", [body.open]);
-          });
-          return { status: 200, body: { registrationOpen: body.open } };
-        },
-      ],
-    ],
-    registrationOpen: () =>
-      database.transaction(
-        async (sql) =>
-          (await sql.query("SELECT registration_open FROM demo_tournaments WHERE id='demo'")).rows[0].registration_open,
-      ),
-    registration: (sql) => async (id) => {
-      const { rows } = await sql.query('SELECT registration_open FROM demo_tournaments WHERE id=$1 FOR SHARE', [id]);
-      return rows[0] ? { open: rows[0].registration_open } : null;
+    migrations: ['005-tournaments.sql'],
+    setup: async () => {
+      if (await database.transaction((sql) => readPostgresTournamentStatus(sql, 'demo'))) return;
+      await tournaments.createDraft({ id: 'demo', name: 'Демотурнир' });
+      await tournaments.changeStatus({ actorId: 'organizer', tournamentId: 'demo', status: 'registration-opened' });
     },
+    routes: [[/^\/tournaments\/[^/]+(?:\/status)?$/, createTournamentRoutes(tournaments)]],
   };
 }
 
@@ -62,12 +47,9 @@ function staffModule(database, accounts, runtime) {
   };
 }
 
-function teamsModule(database, accounts, runtime, tournaments) {
+function teamsModule(database, accounts, runtime) {
   const teams = new TeamService(
-    new PostgresTeamStore(database, (sql) => ({
-      accounts,
-      tournaments: { registration: tournaments.registration(sql) },
-    })),
+    new PostgresTeamStore(database, (sql) => ({ accounts, tournaments: new PostgresTournamentRegistration(sql) })),
     runtime,
   );
   return {
@@ -78,11 +60,10 @@ function teamsModule(database, accounts, runtime, tournaments) {
 
 export async function createTournamentService(database, identity) {
   const runtime = { newId: randomUUID, now: () => new Date().toISOString() };
-  const tournaments = demoTournamentModule(database);
   const modules = [
-    tournaments,
     staffModule(database, identity.accounts, runtime),
-    teamsModule(database, identity.accounts, runtime, tournaments),
+    tournamentsModule(database, runtime),
+    teamsModule(database, identity.accounts, runtime),
   ];
   await migrate(
     database,
@@ -93,7 +74,6 @@ export async function createTournamentService(database, identity) {
     .flatMap((module) => module.routes)
     .map(([pattern, handler]) => [pattern, withSessionAuthentication(identity.authenticator, handler)]);
   return {
-    registrationOpen: tournaments.registrationOpen,
     find: (path) => routes.find(([pattern]) => pattern.test(path))?.[1] ?? null,
   };
 }

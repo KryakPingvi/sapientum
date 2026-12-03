@@ -120,7 +120,32 @@ async function organizerSignsIn() {
   for (const session of previous)
     if (session.state === 'active' && session.deviceLabel === 'Load check')
       await call(0, '/auth/sessions/' + session.id, 'DELETE', undefined, stand.adminToken);
-  assert.equal((await call(1, '/dev/registration', 'POST', { open: true }, stand.adminToken)).status, 200);
+  const { body } = await call(1, '/tournaments/demo');
+  if (body.status === 'registration-opened') return;
+  const opened = await call(1, '/tournaments/demo/status', 'POST', { status: 'registration-opened' }, stand.adminToken);
+  assert.equal(
+    opened.status,
+    200,
+    `Demo tournament is ${body.status}; reset it: docker compose -p sapientum-demo -f infra/compose.dev.yaml down -v`,
+  );
+}
+
+async function closedRegistrationRejectsApplicationsOnEveryReplica() {
+  const move = (replica, status) => call(replica, '/tournaments/demo/status', 'POST', { status }, stand.adminToken);
+  assert.equal((await move(1, 'registration-closed')).status, 200);
+  try {
+    const repeated = await move(0, 'registration-closed');
+    assert.equal(repeated.status, 409);
+    assert.equal(repeated.body.code, 'INVALID_TRANSITION');
+    for (const replica of [0, 1]) {
+      const rejected = await call(replica, '/tournaments/demo/teams', 'POST', newTeam(), stand.adminToken);
+      assert.equal(rejected.status, 409);
+      assert.equal(rejected.body.code, 'REGISTRATION_CLOSED');
+    }
+    assert.equal((await call(1, '/tournaments/demo')).body.status, 'registration-closed');
+  } finally {
+    assert.equal((await move(0, 'registration-opened')).status, 200);
+  }
 }
 
 async function onePoolConnectionDoesNotDeadlock() {
@@ -307,6 +332,7 @@ const scenarios = [
   ['stand starts identity and two tournament replicas', standStarts],
   ['identity rejects calls without the service key', identityRequiresServiceKey],
   ['organizer signs in through a replica', organizerSignsIn],
+  ['closed registration rejects applications on every replica', closedRegistrationRejectsApplicationsOnEveryReplica],
   ['one-connection pools do not deadlock on the account directory', onePoolConnectionDoesNotDeadlock],
   ['UTF-8 body sent byte by byte is stored exactly', utf8SurvivesSingleByteChunks],
   ['login attempts are limited per account and in parallel', loginAttemptsAreLimited],
