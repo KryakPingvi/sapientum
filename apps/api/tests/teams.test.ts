@@ -11,7 +11,7 @@ import { testSchema } from './database.js';
 
 const T1 = `t1-${randomUUID()}`;
 const T2 = `t2-${randomUUID()}`;
-const migrations = ['001-staff.sql', '002-teams.sql'].map((name) =>
+const migrations = ['001-staff.sql', '002-teams.sql', '006-team-blocks.sql'].map((name) =>
   readFileSync(new URL(`../../migrations/${name}`, import.meta.url), 'utf8'),
 );
 const runtime = { newId: randomUUID, now: () => new Date().toISOString() };
@@ -357,7 +357,8 @@ test('public pages whitelist fields, bound results and traverse tied timestamps 
   const body = page.body as { items: { id: string }[]; nextCursor: string | null };
   assert.equal(body.items.length, 2);
   assert.ok(body.nextCursor);
-  for (const team of body.items) assert.deepEqual(Object.keys(team).sort(), ['id', 'name', 'organization', 'status']);
+  for (const team of body.items)
+    assert.deepEqual(Object.keys(team).sort(), ['blocked', 'id', 'name', 'organization', 'status']);
   const next = (await request('?limit=2&after=' + encodeURIComponent(body.nextCursor))).body as typeof body;
   assert.equal(next.items.length, 1);
   assert.equal(next.nextCursor, null);

@@ -24,13 +24,37 @@ const ERROR_STATUS = {
   TOURNAMENT_FINISHED: 409,
   DUPLICATE_NAME: 409,
   ALREADY_CONFIRMED: 409,
+  NOT_CONFIRMED: 409,
+  ALREADY_BLOCKED: 409,
+  NOT_BLOCKED: 409,
 } as const;
+
+function objectBody(value: unknown): Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new TeamError('INVALID_INPUT', 'Expected a JSON object.');
+  }
+  return value as Record<string, unknown>;
+}
 
 export function createTeamRoutes(service: TeamService) {
   return async (request: TeamHttpRequest): Promise<TeamHttpResponse> => {
     try {
       const url = new URL(request.url, 'http://localhost');
-      const match = /^\/tournaments\/([^/]+)\/teams(?:\/([^/]+)\/confirm)?$/.exec(url.pathname);
+      const blocks = /^\/tournaments\/([^/]+)\/teams\/blocks$/.exec(url.pathname);
+      if (blocks) {
+        if (request.method !== 'GET') return { status: 405, body: { code: 'METHOD_NOT_ALLOWED' } };
+        if (!request.principal) return { status: 401, body: { code: 'UNAUTHENTICATED' } };
+        return {
+          status: 200,
+          body: await service.activeBlocks({
+            actorId: request.principal.userId,
+            tournamentId: decodeURIComponent(blocks[1]!),
+            limit: url.searchParams.get('limit'),
+            after: url.searchParams.get('after'),
+          }),
+        };
+      }
+      const match = /^\/tournaments\/([^/]+)\/teams(?:\/([^/]+)\/(confirm|block|unblock))?$/.exec(url.pathname);
       if (!match) return { status: 404, body: { code: 'NOT_FOUND' } };
       const tournamentId = decodeURIComponent(match[1]!);
       const teamId = match[2] ? decodeURIComponent(match[2]) : undefined;
@@ -48,12 +72,13 @@ export function createTeamRoutes(service: TeamService) {
       if (request.method !== 'POST') return { status: 405, body: { code: 'METHOD_NOT_ALLOWED' } };
       if (!request.principal) return { status: 401, body: { code: 'UNAUTHENTICATED' } };
       const actorId = request.principal.userId;
-      if (teamId) return { status: 200, body: await service.confirm({ actorId, tournamentId, teamId }) };
-      const body = request.body;
-      if (typeof body !== 'object' || body === null || Array.isArray(body)) {
-        throw new TeamError('INVALID_INPUT', 'Expected a JSON object.');
+      if (teamId) {
+        const input = { actorId, tournamentId, teamId };
+        if (match[3] === 'confirm') return { status: 200, body: await service.confirm(input) };
+        if (match[3] === 'unblock') return { status: 200, body: await service.unblock(input) };
+        return { status: 200, body: await service.block({ ...input, reason: objectBody(request.body).reason }) };
       }
-      const fields = body as Record<string, unknown>;
+      const fields = objectBody(request.body);
       return {
         status: 201,
         body: await service.submit({

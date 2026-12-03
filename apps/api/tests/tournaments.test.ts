@@ -16,7 +16,7 @@ import {
 import { Tournament } from '../src/modules/tournaments/domain/tournament.js';
 import { gate, testSchema, waitsForLock } from './database.js';
 
-const migrations = ['001-staff.sql', '002-teams.sql', '005-tournaments.sql'].map((name) =>
+const migrations = ['001-staff.sql', '002-teams.sql', '005-tournaments.sql', '006-team-blocks.sql'].map((name) =>
   readFileSync(new URL(`../../migrations/${name}`, import.meta.url), 'utf8'),
 );
 const t1 = `t1-${randomUUID()}`;
