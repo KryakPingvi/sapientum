@@ -1035,15 +1035,33 @@ async function checkRemovesItsSheetsAndPhotos() {
 }
 
 async function onePoolConnectionDoesNotDeadlock() {
-  const results = await Promise.all(
-    Array.from({ length: 8 }, (_, index) =>
-      call(index % 2, '/tournaments/demo/staff', 'POST', { userId: 'leader', roles: ['jury'] }, stand.adminToken),
-    ),
-  );
-  assert.ok(
-    results.every((result) => [201, 409].includes(result.status)),
-    'One-connection pools must not deadlock on the account directory',
-  );
+  let removed = null;
+  try {
+    const results = await Promise.all(
+      Array.from({ length: 8 }, (_, index) =>
+        call(index % 2, '/tournaments/demo/staff', 'POST', { userId: 'leader', roles: ['jury'] }, stand.adminToken),
+      ),
+    );
+    assert.ok(
+      results.every((result) => [201, 409].includes(result.status)),
+      'One-connection pools must not deadlock on the account directory',
+    );
+  } finally {
+    removed = await restore(async () => {
+      const active = await call(1, '/tournaments/demo/staff?status=active', 'GET', undefined, stand.adminToken);
+      if (active.status !== 200) return active;
+      const leader = active.body.find((member) => member.userId === 'leader');
+      if (!leader) return { status: 200 };
+      return call(
+        1,
+        `/tournaments/demo/staff/${leader.id}/exclude`,
+        'POST',
+        { expectedVersion: leader.version },
+        stand.adminToken,
+      );
+    });
+  }
+  assert.equal(removed.status, 200, 'the team leader must not stay in the demo staff');
 }
 
 async function utf8SurvivesSingleByteChunks() {
