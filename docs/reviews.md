@@ -30,7 +30,7 @@
 
 ## Подключение
 
-Миграции: `001-staff.sql`, затем `011-review-queue.sql`.
+Миграции: `001-staff.sql`, `007-activities.sql` и `008-activity-status.sql` для задач, затем `011-review-queue.sql`.
 
 ```ts
 import {
@@ -41,9 +41,10 @@ import {
   createReviewRoutes,
   type ReviewDependencyFactory,
 } from './modules/reviews/index.js';
+import { PostgresActivityReviewTasks } from './modules/activities/index.js';
 
 const dependencies: ReviewDependencyFactory = (sql) => ({
-  tasks: activityModule.reviewTasks(sql),
+  tasks: new PostgresActivityReviewTasks(sql),
   photos: photoReadLinks,
 });
 const service = new ReviewService(new PostgresReviewStore(database, dependencies), {
@@ -67,13 +68,13 @@ await new PostgresReviewQueue(sql).enqueue({
 const sheets = await new PostgresReviewVerdicts(sql).forTeam({ tournamentId, activityId, teamId });
 ```
 
-`activityModule.reviewTasks` и `photoReadLinks` в примере обозначают адаптеры модуля активностей и подписи ссылок на фото. В тестах вместо них заглушки.
+`photoReadLinks` в примере обозначает подпись ссылок на фото: её даст модуль приёма бланков. До него в тестах заглушка. Задачи читаются из настоящих таблиц активностей.
 
 ### Зависимости
 
 `ReviewDependencyFactory` вызывается внутри каждой транзакции с её `SqlClient`, как `TeamDependencyFactory` модуля команд.
 
-- `ReviewTaskReader.readTask(tournamentId, activityId, taskCode)` возвращает `{ activityName, activityType, statement, answer }` или `null`. Адаптер строится на `readPostgresActivityTask` модуля активностей и читает в той же транзакции. Если задачи нет или у неё нет формулировки или ответа, запрос получает `TASK_UNAVAILABLE`, и транзакция откатывается.
+- `ReviewTaskReader.readTask(tournamentId, activityId, taskCode)` возвращает `{ activityName, activityType, statement, answer }` или `null`. Адаптер `PostgresActivityReviewTasks` модуля активностей читает название и тип активности вместе с задачей одним запросом, в той же транзакции и без блокировок: вне черновика задачи не меняются. Активность другого турнира даёт `null`. Если задачи нет или у неё нет формулировки или ответа, запрос получает `TASK_UNAVAILABLE`, и транзакция откатывается.
 - `ReviewPhotoLinks.issuePhotoReadLink(photoId)` возвращает ссылку на фото, подписанную турниром (`sheet-photo+jwt`, 5 минут, `PhotoReadLinks` модуля приёма бланков). Сети при этом нет.
 
 ## HTTP-контракт
@@ -109,11 +110,11 @@ const sheets = await new PostgresReviewVerdicts(sql).forTeam({ tournamentId, act
 
 Выдача выполняется одним запросом: подзапрос выбирает первый подходящий бланк с `FOR UPDATE SKIP LOCKED`, затем `UPDATE` записывает проверяющего и аренду. Бланк, который в этот момент выдаёт другая транзакция, пропускается, и второй проверяющий сразу получает следующий.
 
-Все пути берут блокировки в одном порядке: сначала транзакционная advisory-блокировка проверяющего (пара «турнир, проверяющий»), потом строка бланка. Выдача берёт блокировку того, кто просит; вердикт тоже; отбор берёт блокировку того, у кого забирают. Правила держателя и срока проверяет доменный `ReviewItem`, хранилище записывает состояние, которое вернул домен. Время берётся из часов сервиса.
+Все пути берут блокировки в одном порядке: сначала транзакционная advisory-блокировка проверяющего (пара «турнир, проверяющий»), потом строка бланка. Выдача берёт блокировку того, кто просит; вердикт тоже; отбор берёт блокировку того, у кого забирают. Активность и задачу карточка читает без блокировок. Место очереди в общем порядке сервиса турнира описано в [locks.md](locks.md). Правила держателя и срока проверяет доменный `ReviewItem`, хранилище записывает состояние, которое вернул домен. Время берётся из часов сервиса.
 
 ## Проверки
 
-`apps/api/tests/reviews.test.ts` на настоящем PostgreSQL проверяет карточку и порядок выдачи, идемпотентный `enqueue` и его откат вместе с транзакцией приёма, фильтры и их границы, одну аренду на проверяющего, истечение аренды, повторный вердикт, права жюри и организатора, отбор бланка, сводку с постраничностью, откат при отказе соседнего модуля и HTTP-контракт.
+`apps/api/tests/reviews.test.ts` на настоящем PostgreSQL проверяет карточку и порядок выдачи, идемпотентный `enqueue` и его откат вместе с транзакцией приёма, фильтры и их границы, одну аренду на проверяющего, истечение аренды, повторный вердикт, права жюри и организатора, отбор бланка, сводку с постраничностью, откат при отказе соседнего модуля, карточку из настоящих таблиц активностей и HTTP-контракт.
 
 Конкурентные тесты останавливают одну транзакцию в выбранной точке и смотрят через `pg_locks` и `pg_stat_activity`, ждёт ли вторая:
 

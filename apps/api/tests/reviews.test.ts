@@ -7,6 +7,12 @@ import type { ReviewNextResponse, ReviewPage } from '@sapientum/contracts/review
 import type { PostgresDatabase } from '../src/infrastructure/postgres.js';
 import { AppointFirstAdministrator, PostgresStaffStore, StaffError, StaffService } from '../src/modules/staff/index.js';
 import {
+  ActivityService,
+  PostgresActivityReviewTasks,
+  PostgresActivityStore,
+} from '../src/modules/activities/index.js';
+import { readPostgresTournamentStatus, readPostgresTournamentVisible } from '../src/modules/tournaments/index.js';
+import {
   PostgresReviewQueue,
   PostgresReviewStore,
   PostgresReviewVerdicts,
@@ -24,9 +30,13 @@ import type { ReviewRepository } from '../src/modules/reviews/application/ports.
 import { ReviewItem } from '../src/modules/reviews/domain/review-item.js';
 import { testSchema } from './database.js';
 
-const migrations = ['001-staff.sql', '011-review-queue.sql'].map((name) =>
-  readFileSync(new URL(`../../migrations/${name}`, import.meta.url), 'utf8'),
-);
+const migrations = [
+  '001-staff.sql',
+  '005-tournaments.sql',
+  '007-activities.sql',
+  '008-activity-status.sql',
+  '011-review-queue.sql',
+].map((name) => readFileSync(new URL(`../../migrations/${name}`, import.meta.url), 'utf8'));
 const users = ['admin', 'org', 'j1', 'j2', 'j3', 'j4', 'author'];
 const accounts = { exists: async (id: string) => users.includes(id) };
 const activities: Record<string, { activityName: string; activityType: string }> = {
@@ -750,6 +760,70 @@ test('a neighbour failure rolls back the lease and the verdict', async (t) => {
   neighbours.failing = null;
   assert.equal(sheetOf(await verdict(service, 'j1', 's001', 'correct')), 's002');
   assert.equal((await row(database, 's001')).verdict, 'correct');
+});
+
+test('the card takes the statement, answer, activity name and type from the activity tables', async (t) => {
+  const { database, runtime } = await fixture(t);
+  await database.transaction((sql) =>
+    sql.query(
+      `INSERT INTO tournaments (id, name, status, version, created_at, status_changed_at)
+       VALUES ($1, 'Турнир', 'draft', 1, now(), now())`,
+      [T1],
+    ),
+  );
+  const activities = new ActivityService(
+    new PostgresActivityStore(database, (sql) => ({
+      tournaments: {
+        status: (id) => readPostgresTournamentStatus(sql, id),
+        visible: (id, viewerId) => readPostgresTournamentVisible(sql, id, viewerId),
+      },
+    })),
+    runtime,
+  );
+  const created = await activities.create({
+    actorId: 'org',
+    tournamentId: T1,
+    name: 'Бонусы, 5 класс',
+    type: 'bonuses',
+  });
+  const task = created.tasks.find((item) => item.code === '4-2')!;
+  await activities.writeTask({
+    actorId: 'author',
+    tournamentId: T1,
+    activityId: created.id,
+    code: '4-2',
+    statement: 'Сколько будет 2 + 2?',
+    answer: '4',
+    expectedVersion: task.version,
+  });
+  const store = new PostgresReviewStore(database, (sql) => ({
+    tasks: new PostgresActivityReviewTasks(sql),
+    photos: { issuePhotoReadLink: async (photoId) => `https://photos.test/${photoId}` },
+  }));
+  const service = new ReviewService(store, runtime);
+  await enqueue(
+    database,
+    sheet(1, { activityId: created.id, taskCode: '4-2' }),
+    sheet(2, { activityId: created.id, taskCode: '3-1' }),
+    sheet(3, { activityId: 'missing', taskCode: '4-2' }),
+  );
+  const { card } = await next(service, 'j1', { taskCodes: ['4-2'], activityId: created.id });
+  assert.deepEqual(
+    card && {
+      activityName: card.activityName,
+      activityType: card.activityType,
+      statement: card.statement,
+      answer: card.answer,
+    },
+    { activityName: 'Бонусы, 5 класс', activityType: 'bonuses', statement: 'Сколько будет 2 + 2?', answer: '4' },
+  );
+  await assert.rejects(next(service, 'j2', { taskCodes: ['3-1'] }), isError('TASK_UNAVAILABLE'));
+  await assert.rejects(next(service, 'j2', { activityId: 'missing' }), isError('TASK_UNAVAILABLE'));
+  assert.equal((await row(database, 's002')).reviewer_id, null);
+  assert.equal(
+    await database.transaction((sql) => new PostgresActivityReviewTasks(sql).readTask(T2, created.id, '4-2')),
+    null,
+  );
 });
 
 test('storage and domain reject stale verdicts and inconsistent leases', async (t) => {
