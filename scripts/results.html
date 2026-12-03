@@ -21,6 +21,7 @@
     }
     h1 {
       margin: 0 0 4px;
+      overflow-wrap: anywhere;
     }
     h2 {
       margin: 0 0 12px;
@@ -33,6 +34,34 @@
     }
     button {
       cursor: pointer;
+    }
+    .tabs {
+      display: flex;
+      gap: 4px;
+      margin: 16px 0 0;
+      padding: 4px;
+      width: fit-content;
+      max-width: 100%;
+      box-sizing: border-box;
+      background: #e3e8ef;
+      border-radius: 10px;
+    }
+    .tabs button {
+      border: none;
+      border-radius: 8px;
+      background: none;
+      color: #3b4756;
+      font-weight: 600;
+      min-height: 40px;
+    }
+    .tabs button[aria-selected='true'] {
+      background: white;
+      color: #18202b;
+      box-shadow: 0 1px 2px rgb(0 0 0 / 12%);
+    }
+    .tabs button:focus-visible {
+      outline: 3px solid #f0a020;
+      outline-offset: 1px;
     }
     .toolbar {
       display: flex;
@@ -194,52 +223,129 @@
     tbody tr.selectable {
       cursor: pointer;
     }
+    .short,
+    .legend,
+    #show-tasks {
+      display: none;
+    }
+    .legend {
+      margin-top: 8px;
+      font-size: 14px;
+    }
     @media (max-width: 480px) {
       body {
-        margin: 16px auto;
-        padding: 0 8px;
+        margin: 12px auto;
+        padding: 0 6px;
+      }
+      h1 {
+        font-size: 22px;
+        line-height: 1.25;
+      }
+      section > h2 {
+        display: none;
+      }
+      #activity-status {
+        margin-bottom: 8px;
       }
       section {
-        padding: 12px;
+        padding: 12px 8px;
+      }
+      .tabs {
+        width: 100%;
+      }
+      .tabs button {
+        flex: 1;
+        padding: 8px 4px;
+        font-size: 15px;
+        white-space: nowrap;
+      }
+      .full {
+        display: none;
+      }
+      .short {
+        display: inline;
+      }
+      .legend {
+        display: block;
+      }
+      #show-tasks {
+        display: inline-block;
       }
       table {
-        --place: 3.25rem;
+        --place: 2rem;
         --team: 140px;
         --total: 3.5rem;
         font-size: 14px;
       }
       th,
       td {
-        padding: 6px;
+        padding: 6px 3px;
+      }
+      .num {
+        min-width: 0;
       }
       .team {
         box-shadow: 1px 0 0 #c9d2dd;
       }
       .team .name {
-        overflow-wrap: break-word;
+        display: block;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .team .org {
+        display: none;
       }
       .total,
       thead .total {
         position: static;
         box-shadow: none;
       }
+      table:not(.tasks-shown) .task {
+        display: none;
+      }
+      table.compact {
+        width: 100%;
+        table-layout: fixed;
+      }
+      table.compact .team {
+        width: auto;
+        min-width: 0;
+        max-width: none;
+        box-shadow: none;
+      }
+      table.compact .rating {
+        width: 3rem;
+      }
+      table.compact .part {
+        width: 2.5rem;
+      }
+      .scroll:has(table.compact) {
+        width: 100%;
+      }
       .toolbar label {
         flex-basis: 100%;
       }
     }
   </style>
-  <h1>Таблица и итоги</h1>
+  <h1 id="title">Таблица и итоги</h1>
+  <p class="hint">Таблица и итоги турнира. Страница открыта всем, вход не нужен.</p>
   <nav class="hint links" aria-label="Другие страницы турнира">
     <a data-page="/jury">Рабочее место жюри</a> · <a data-page="/phone">Телефон представителя</a>
   </nav>
-  <p class="hint" id="tournament"></p>
-  <section>
-    <h2>Таблица активности</h2>
+  <nav class="tabs" role="tablist" aria-label="Раздел">
+    <button role="tab" id="tab-game" aria-controls="game" aria-selected="true">Таблица игры</button>
+    <button role="tab" id="tab-totals" aria-controls="totals" aria-selected="false" tabindex="-1">Итоги турнира</button>
+  </nav>
+  <section id="game" role="tabpanel" aria-labelledby="tab-game">
+    <h2>Таблица игры</h2>
     <div class="toolbar">
       <label
         >Активность
         <select id="activity"></select></label
-      ><button id="refresh">Обновить</button><span class="hint" id="updated"></span>
+      ><button id="refresh">Обновить</button
+      ><button id="show-tasks" type="button" aria-pressed="false">Показать задачи</button
+      ><span class="hint" id="updated"></span>
     </div>
     <p class="hint" id="activity-status"></p>
     <p class="error" id="activity-error" hidden></p>
@@ -254,11 +360,12 @@
       <div class="grid" id="grid"></div>
     </div>
   </section>
-  <section>
+  <section id="totals" role="tabpanel" aria-labelledby="tab-totals" hidden>
     <h2>Итоги турнира</h2>
     <p class="hint">Сумма рейтингов за завершённые активности. Равные суммы разводит Домино.</p>
     <p class="error" id="results-error" hidden></p>
-    <div class="scroll"><table id="results"></table></div>
+    <div class="scroll"><table id="results" class="compact"></table></div>
+    <p class="hint legend" id="legend"></p>
   </section>
   <script>
     const $ = (id) => document.getElementById(id);
@@ -299,6 +406,19 @@
       return element;
     }
 
+    function headCell(row, full, short, className) {
+      const element = cell(row, '', className, 'th');
+      const long = document.createElement('span');
+      long.className = 'full';
+      long.textContent = full;
+      const brief = document.createElement('span');
+      brief.className = 'short';
+      brief.textContent = short;
+      element.title = full;
+      element.append(long, brief);
+      return element;
+    }
+
     function teamCell(row, team, tag = 'td') {
       const element = cell(row, '', 'team', tag);
       const name = document.createElement('span');
@@ -312,16 +432,17 @@
       element.append(name, org);
     }
 
-    const narrow = matchMedia('(max-width: 480px)');
-    function fitNames(table) {
-      for (const name of table.querySelectorAll('.name')) {
-        name.textContent = name.title;
-        if (!narrow.matches) continue;
-        const limit = 2 * parseFloat(getComputedStyle(name).lineHeight) + 1;
-        const words = name.title.split(' ');
-        for (let count = words.length - 1; count > 0 && name.scrollHeight > limit; count--)
-          name.textContent = words.slice(0, count).join(' ') + '…';
-      }
+    function activityLabel(activity) {
+      const type = TYPE[activity.type];
+      const named = activity.name.toLowerCase().includes(type.toLowerCase());
+      return [activity.name, ...(named ? [] : [type]), STATUS[activity.status]].join(' · ');
+    }
+
+    function showTasks(shown) {
+      $('table').classList.toggle('tasks-shown', shown);
+      $('table').classList.toggle('compact', !shown);
+      $('show-tasks').setAttribute('aria-pressed', String(shown));
+      $('show-tasks').textContent = shown ? 'Скрыть задачи' : 'Показать задачи';
     }
 
     function renderTable(page) {
@@ -329,11 +450,11 @@
       table.replaceChildren();
       const finished = page.status === 'finished';
       const head = table.createTHead().insertRow();
-      cell(head, 'Место', 'num place', 'th');
+      headCell(head, 'Место', '#', 'num place');
       cell(head, 'Команда', 'team', 'th');
       cell(head, 'Итог', 'num total', 'th');
-      if (finished) cell(head, 'Рейтинг', 'num', 'th');
-      for (const code of page.taskCodes) cell(head, code, 'num', 'th');
+      if (finished) headCell(head, 'Рейтинг', 'Рейт.', 'num rating');
+      for (const code of page.taskCodes) cell(head, code, 'num task', 'th');
       const body = table.createTBody();
       for (const standing of page.items) {
         const row = body.insertRow();
@@ -342,10 +463,10 @@
         cell(row, String(standing.place), 'num place');
         teamCell(row, standing);
         cell(row, points(standing.points), 'num total');
-        if (finished) cell(row, String(standing.rating), 'num');
+        if (finished) cell(row, String(standing.rating), 'num rating');
         for (const code of page.taskCodes) {
           const value = scores.get(code);
-          cell(row, value === undefined ? '' : points(value), value === undefined ? 'num empty' : 'num');
+          cell(row, value === undefined ? '' : points(value), value === undefined ? 'num task empty' : 'num task');
         }
         if (page.type === 'crosses') {
           row.classList.add('selectable');
@@ -357,7 +478,6 @@
         const empty = cell(row, 'Подтверждённых команд пока нет.', 'hint');
         empty.colSpan = page.taskCodes.length + 3;
       }
-      fitNames(table);
     }
 
     function renderCrosses(page) {
@@ -409,16 +529,18 @@
       if (grid.top < 0 || grid.bottom > innerHeight) scrollTo({ top: scrollY + grid.top - 16 });
     }
 
+    async function loadTitle() {
+      const tournament = await get(base).catch(() => null);
+      if (!tournament) return;
+      $('title').textContent = tournament.name;
+      document.title = tournament.name + ': таблица и итоги';
+    }
+
     async function loadActivities() {
       activities = await allActivities();
       const select = $('activity');
       const chosen = select.value || new URLSearchParams(location.search).get('activity');
-      select.replaceChildren(
-        ...activities.map(
-          (activity) =>
-            new Option(activity.name + ' · ' + TYPE[activity.type] + ' · ' + STATUS[activity.status], activity.id),
-        ),
-      );
+      select.replaceChildren(...activities.map((activity) => new Option(activityLabel(activity), activity.id)));
       if (activities.some((activity) => activity.id === chosen)) select.value = chosen;
       else {
         const running = activities.find((activity) => activity.status === 'running');
@@ -461,10 +583,11 @@
         table.replaceChildren();
         const columns = items[0] ? items[0].activities.map((activity) => activity.activityId) : [];
         const head = table.createTHead().insertRow();
-        cell(head, 'Место', 'num place', 'th');
+        headCell(head, 'Место', '#', 'num place');
         cell(head, 'Команда', 'team', 'th');
         cell(head, 'Сумма', 'num total', 'th');
-        for (const id of columns) cell(head, names.get(id) || id, 'num', 'th');
+        for (const [index, id] of columns.entries()) headCell(head, names.get(id) || id, String(index + 1), 'num part');
+        $('legend').textContent = columns.map((id, index) => `${index + 1}: ${names.get(id) || id}`).join(' · ');
         const body = table.createTBody();
         if (columns.length === 0) {
           cell(body.insertRow(), 'Завершённых активностей пока нет.', 'hint').colSpan = 3;
@@ -475,9 +598,8 @@
           cell(row, String(standing.place), 'num place');
           teamCell(row, standing);
           cell(row, String(standing.rating), 'num total');
-          for (const activity of standing.activities) cell(row, String(activity.rating), 'num');
+          for (const activity of standing.activities) cell(row, String(activity.rating), 'num part');
         }
-        fitNames(table);
       } catch (error) {
         $('results-error').textContent = 'Итоги не загрузились: ' + error.message;
         $('results-error').hidden = false;
@@ -498,11 +620,35 @@
       }
     }
 
-    $('tournament').textContent = 'Турнир ' + tournamentId + '. Страница открыта всем, вход не нужен.';
+    function openTab(name) {
+      for (const [tab, panel] of [
+        ['tab-game', 'game'],
+        ['tab-totals', 'totals'],
+      ]) {
+        const chosen = panel === name;
+        $(tab).setAttribute('aria-selected', String(chosen));
+        $(tab).tabIndex = chosen ? 0 : -1;
+        $(panel).hidden = !chosen;
+      }
+      history.replaceState(null, '', name === 'totals' ? '#totals' : location.pathname + location.search);
+    }
+
+    $('tab-game').addEventListener('click', () => openTab('game'));
+    $('tab-totals').addEventListener('click', () => openTab('totals'));
+    for (const tab of document.querySelectorAll('[role="tab"]'))
+      tab.addEventListener('keydown', (event) => {
+        if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+        const other = tab.id === 'tab-game' ? 'tab-totals' : 'tab-game';
+        $(other).click();
+        $(other).focus();
+      });
+    $('show-tasks').addEventListener('click', () => showTasks(!$('table').classList.contains('tasks-shown')));
     $('refresh').addEventListener('click', refresh);
     $('activity').addEventListener('change', loadTable);
     $('crosses-team').addEventListener('change', drawGrid);
-    narrow.addEventListener('change', () => ['table', 'results'].forEach((id) => fitNames($(id))));
+    showTasks(false);
+    openTab(location.hash === '#totals' ? 'totals' : 'game');
+    loadTitle();
     refresh();
   </script>
 </html>
