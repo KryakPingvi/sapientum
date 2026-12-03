@@ -17,7 +17,7 @@
 
 **Обоснование.** У каждого целевого статуса ровно одна роль, поэтому право проверяется до чтения активности, в общем порядке блокировок. Таблица переходов и таблица ролей типизированы как `Record` по всем статусам: при добавлении `finished` в контракт компилятор потребует указать для него переходы и роль, а существующие переходы не меняются.
 
-**Последствия.** Для `finished` (#15) достаточно добавить значение в `ACTIVITY_STATUSES`, строки в две таблицы домена и миграцию, которая заменит ограничение `activities_status`. Миграция 008 уже заменяет его так же: `DROP CONSTRAINT IF EXISTS` и `ADD CONSTRAINT`.
+**Последствия.** Для `finished` (#15) достаточно добавить значение в `ACTIVITY_STATUSES`, строки в две таблицы домена и миграцию, которая заменит ограничение `activities_status`. Миграция 008 уже заменяет его так же: `DROP CONSTRAINT IF EXISTS` и `ADD CONSTRAINT`. Повторить 008 после появления `finished` нельзя: на первой завершённой активности `ADD CONSTRAINT … ('draft', 'planned', 'running')` упадёт, и сервис турнира не стартует. Поэтому стенд выполняет каждую миграцию один раз: под той же advisory-блокировкой `stand-migrations` он записывает имя выполненной миграции в таблицу `stand_migrations` и при следующем старте её пропускает, как обычные инструменты миграций (`scripts/stand/database.mjs`, тест `a second start does not run an applied migration again`).
 
 **Реализация.** `domain/activity.ts` (`TRANSITIONS`, `STATUS_ACTOR`, `Activity.moveTo`), `ActivityService.changeStatus`, `008-activity-status.sql`, `packages/contracts/src/activities.ts`.
 
