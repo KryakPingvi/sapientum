@@ -312,7 +312,15 @@ async function activityFromOneReplicaIsVisibleOnTheOther(author, leader) {
   assert.equal(created.status, 201);
   const path = `/tournaments/demo/activities/${created.body.id}`;
   const publicView = await call(1, path);
-  assert.deepEqual(publicView.body, { id: created.body.id, name, type: 'domino', status: 'draft' });
+  const { taskCodes, ...publicCard } = publicView.body;
+  assert.deepEqual(publicCard, {
+    id: created.body.id,
+    name,
+    type: 'domino',
+    status: 'draft',
+    blankCodes: ['attempt-1', 'attempt-2'],
+  });
+  assert.deepEqual([taskCodes.length, taskCodes[0], taskCodes.at(-1)], [28, '0-0', '1-0']);
   const cells = await call(1, path + '/tasks', 'GET', undefined, author);
   assert.equal(cells.status, 200);
   assert.equal(cells.body.tasks.length, 28);
