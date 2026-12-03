@@ -35,7 +35,7 @@ async function fixture(t: TestContext) {
   const { database, open } = await testSchema(t, ...migrations);
   const dependencies = () => ({
     accounts,
-    tournaments: { registration: async () => ({ open: true, finished: false }), exists: async () => true },
+    tournaments: { registration: async () => ({ open: true, finished: false }), visible: async () => true },
   });
   const store = new PostgresTeamStore(database, dependencies);
   const service = new TeamService(store, runtime);

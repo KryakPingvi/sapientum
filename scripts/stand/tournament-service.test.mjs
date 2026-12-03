@@ -17,7 +17,7 @@ async function admin(sql) {
   }
 }
 
-test('two tournament replicas starting together on an empty database both come up with one open demo tournament', async (t) => {
+test('two tournament replicas starting together on an empty database both come up with one open demo tournament and one committee', async (t) => {
   const schema = `stand_${randomUUID().replaceAll('-', '')}`;
   await admin(`CREATE SCHEMA ${schema}`);
   const replicas = [1, 2].map(
@@ -28,7 +28,7 @@ test('two tournament replicas starting together on an empty database both come u
     await admin(`DROP SCHEMA ${schema} CASCADE`);
   });
   const identity = {
-    accounts: { exists: async (id) => ['organizer', 'jury'].includes(id) },
+    accounts: { exists: async (id) => ['organizer', 'jury', 'author'].includes(id) },
     authenticator: { authenticate: async () => ({ userId: 'organizer' }) },
   };
   const started = await Promise.allSettled(replicas.map((database) => createTournamentService(database, identity)));
@@ -43,7 +43,7 @@ test('two tournament replicas starting together on an empty database both come u
         (SELECT count(*)::int FROM staff_members WHERE tournament_id = 'demo') AS members`,
     ),
   );
-  assert.deepEqual(rows[0], { status: 'registration-opened', transitions: 1, members: 2 });
+  assert.deepEqual(rows[0], { status: 'registration-opened', transitions: 1, members: 3 });
   const again = await createTournamentService(replicas[1], identity);
   assert.equal(typeof again.find, 'function');
 });

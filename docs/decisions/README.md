@@ -11,6 +11,7 @@
 | [04-sessions.md](04-sessions.md)                   | #18 Вход, сессии устройств и отдельные сервисы | #11 | `apps/api/src/modules/auth`        |
 | [05-tournament-status.md](05-tournament-status.md) | #12 Статусы турнира                            |     | `apps/api/src/modules/tournaments` |
 | [06-team-blocking.md](06-team-blocking.md)         | #3 Блокировка и дисквалификация команды        |     | `apps/api/src/modules/teams`       |
+| [07-activities.md](07-activities.md)               | #4 Активность и её задачи                      |     | `apps/api/src/modules/activities`  |
 
 ## Формат записи
 

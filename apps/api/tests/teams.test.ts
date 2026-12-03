@@ -39,7 +39,7 @@ async function fixture(t: TestContext) {
         const state = registration.get(id);
         return state ? { finished: false, ...state } : null;
       },
-      exists: async (id) => registration.has(id),
+      visible: async (id) => registration.has(id),
     },
   });
   const store = new PostgresTeamStore(database, dependencies);

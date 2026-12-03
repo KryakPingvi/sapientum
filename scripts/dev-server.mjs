@@ -67,4 +67,6 @@ if (!ready) {
   throw new Error('Identity service did not start');
 }
 start('tournament');
-console.log('Open http://127.0.0.1:3000 - organizer / leader / jury, password demo12345. Ctrl+C stops both processes.');
+console.log(
+  'Open http://127.0.0.1:3000 - organizer / leader / jury / author, password demo12345. Ctrl+C stops both processes.',
+);
