@@ -601,6 +601,11 @@
     function restoreSession() {
       refreshing ??= call('/auth/refresh', 'POST', undefined, false)
         .then((data) => {
+          if (token && subject(data.accessToken) !== subject(token)) {
+            signedOut();
+            say('В этом браузере вошли под другим аккаунтом, эта страница из входа вышла. Войдите снова.', true);
+            return false;
+          }
           signedIn(data);
           return true;
         })

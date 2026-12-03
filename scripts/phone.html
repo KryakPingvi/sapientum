@@ -369,6 +369,7 @@
       server: 'Сервер не ответил. Повторите чуть позже.',
       unknown: 'Не получилось. Повторите или позовите организатора.',
       UNAUTHENTICATED: 'Вход истёк. Войдите заново.',
+      OTHER_ACCOUNT: 'В этом браузере вошли под другим аккаунтом, эта страница из входа вышла. Войдите снова.',
       CSRF_REJECTED: 'Страница устарела. Обновите её.',
       FORBIDDEN: 'У вас нет права сдавать бланки в этом турнире.',
       INVALID_INPUT: 'Проверьте коды бланка и задачи.',
@@ -398,7 +399,7 @@
       unknown_blank: 'В этой игре нет такого бланка. Проверьте код бланка.',
     };
     const TAKEN = {
-      'attempt-1': 'Попытка 1 этой доминошки уже сдана или её сейчас снимает другой телефон. Выберите попытку 2.',
+      'attempt-1': 'Попытка 1 этой доминошки уже сдана или её сейчас снимает другой телефон.',
       'attempt-2': 'Попытка 2 этой доминошки уже сдана или её сейчас снимает другой телефон. Третьей попытки нет.',
       answer: 'Эта клетка уже сдана или её сейчас снимает другой телефон. Клетку сдают один раз.',
     };
@@ -502,14 +503,18 @@
     async function renew() {
       const response = await send('/auth/refresh', { method: 'POST', headers: { 'X-CSRF-Token': csrf } });
       const data = await response.json().catch(() => null);
-      if (!response.ok) {
-        token = '';
-        $('work').hidden = true;
-        $('login-section').hidden = false;
-        throw new Problem(TEXT.UNAUTHENTICATED);
-      }
+      if (!response.ok) throw leave(TEXT.UNAUTHENTICATED);
+      if (token && subject(data.accessToken) !== subject(token)) throw leave(TEXT.OTHER_ACCOUNT);
       token = data.accessToken;
       sessionId = data.sessionId;
+    }
+    function leave(message) {
+      token = '';
+      sessionId = '';
+      $('work').hidden = true;
+      $('login-section').hidden = false;
+      say('login-message', message);
+      return new Problem(message);
     }
     function subject(accessToken) {
       try {
