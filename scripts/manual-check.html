@@ -102,8 +102,8 @@
     <div id="transitions"></div>
     <p class="hint">
       Переводит только organizer. Заявку можно подать только при открытой регистрации, иначе будет REGISTRATION_CLOSED.
-      Назад можно вернуться только из «Регистрация закрыта». «Завершён» окончателен: для нового прохода сбрось
-      демостенд.
+      Назад можно вернуться только из «Регистрация закрыта». Кнопка с устаревшего экрана (статус успели сменить в другом
+      окне) получает VERSION_CONFLICT: обнови страницу. «Завершён» окончателен: для нового прохода сбрось демостенд.
     </p>
   </section>
   <section>
@@ -197,7 +197,7 @@
       $('transitions').replaceChildren();
       for (const [status, title] of TRANSITIONS[tournament.status])
         button($('transitions'), title, async () => {
-          await call('/tournaments/demo/status', 'POST', { status });
+          await call('/tournaments/demo/status', 'POST', { status, expectedVersion: tournament.version });
           await tournamentStatus();
         });
     }

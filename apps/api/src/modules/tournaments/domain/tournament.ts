@@ -19,7 +19,7 @@ export interface TournamentTransition {
 }
 
 export function requireTournamentId(value: unknown): asserts value is string {
-  if (typeof value !== 'string' || value.trim().length === 0 || value.length > 200) {
+  if (typeof value !== 'string' || value.trim().length === 0 || value.length > 200 || value.includes('\0')) {
     throw new TournamentError('INVALID_INPUT', 'Identifier must be a nonempty string of at most 200 characters.');
   }
 }
@@ -64,9 +64,20 @@ export class Tournament {
     return this.state;
   }
 
-  moveTo(status: unknown, actorId: string, at: string): { tournament: Tournament; transition: TournamentTransition } {
+  moveTo(
+    status: unknown,
+    expectedVersion: unknown,
+    actorId: string,
+    at: string,
+  ): { tournament: Tournament; transition: TournamentTransition } {
     requireTournamentId(actorId);
     const to = requireStatus(status);
+    if (!Number.isSafeInteger(expectedVersion) || (expectedVersion as number) < 1) {
+      throw new TournamentError('INVALID_INPUT', 'expectedVersion must be a positive integer.');
+    }
+    if (expectedVersion !== this.state.version) {
+      throw new TournamentError('VERSION_CONFLICT', 'Tournament has changed since it was shown.');
+    }
     const from = this.state.status;
     if (!NEXT_STATUSES[from].includes(to)) {
       throw new TournamentError('INVALID_TRANSITION', `Tournament cannot move from ${from} to ${to}.`);

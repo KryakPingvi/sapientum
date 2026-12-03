@@ -5,6 +5,7 @@ export class TeamError extends Error {
       | 'USER_NOT_FOUND'
       | 'TOURNAMENT_NOT_FOUND'
       | 'REGISTRATION_CLOSED'
+      | 'TOURNAMENT_FINISHED'
       | 'NOT_FOUND'
       | 'DUPLICATE_NAME'
       | 'ALREADY_CONFIRMED',

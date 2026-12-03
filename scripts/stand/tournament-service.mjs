@@ -30,8 +30,8 @@ function tournamentsModule(database, runtime) {
         await tournaments.createDraft({ id: 'demo', name: 'Демотурнир' }).catch(raceLostOn('ALREADY_EXISTS'));
       if ((await status()) !== 'draft') return;
       await tournaments
-        .changeStatus({ actorId: 'organizer', tournamentId: 'demo', status: 'registration-opened' })
-        .catch(raceLostOn('INVALID_TRANSITION'));
+        .changeStatus({ actorId: 'organizer', tournamentId: 'demo', status: 'registration-opened', expectedVersion: 1 })
+        .catch(raceLostOn('VERSION_CONFLICT'));
     },
     routes: [[/^\/tournaments\/[^/]+(?:\/status)?$/, createTournamentRoutes(tournaments)]],
   };

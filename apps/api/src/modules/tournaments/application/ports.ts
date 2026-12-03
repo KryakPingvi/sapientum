@@ -15,6 +15,7 @@ export interface TournamentContext {
   tournaments: TournamentRepository;
   journal: TournamentJournal;
   requireOrganizer(tournamentId: string, actorId: string): Promise<void>;
+  isOrganizer(tournamentId: string, userId: string): Promise<boolean>;
 }
 
 export interface TournamentTransaction {

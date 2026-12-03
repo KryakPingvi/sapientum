@@ -33,7 +33,14 @@ const tournament = await call('/tournaments/demo');
 assert.equal(tournament.status, 200);
 if (tournament.body.status !== 'registration-opened')
   assert.equal(
-    (await call('/tournaments/demo/status', 'POST', { status: 'registration-opened' }, access)).status,
+    (
+      await call(
+        '/tournaments/demo/status',
+        'POST',
+        { status: 'registration-opened', expectedVersion: tournament.body.version },
+        access,
+      )
+    ).status,
     200,
     `Demo tournament is ${tournament.body.status}; reset the demo stand to check applications.`,
   );

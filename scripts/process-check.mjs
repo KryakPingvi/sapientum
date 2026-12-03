@@ -122,7 +122,13 @@ async function organizerSignsIn() {
       await call(0, '/auth/sessions/' + session.id, 'DELETE', undefined, stand.adminToken);
   const { body } = await call(1, '/tournaments/demo');
   if (body.status === 'registration-opened') return;
-  const opened = await call(1, '/tournaments/demo/status', 'POST', { status: 'registration-opened' }, stand.adminToken);
+  const opened = await call(
+    1,
+    '/tournaments/demo/status',
+    'POST',
+    { status: 'registration-opened', expectedVersion: body.version },
+    stand.adminToken,
+  );
   assert.equal(
     opened.status,
     200,
@@ -131,12 +137,16 @@ async function organizerSignsIn() {
 }
 
 async function closedRegistrationRejectsApplicationsOnEveryReplica() {
-  const move = (replica, status) => call(replica, '/tournaments/demo/status', 'POST', { status }, stand.adminToken);
-  assert.equal((await move(1, 'registration-closed')).status, 200);
+  const move = (replica, status, expectedVersion) =>
+    call(replica, '/tournaments/demo/status', 'POST', { status, expectedVersion }, stand.adminToken);
+  const seen = (await call(0, '/tournaments/demo')).body.version;
+  const closed = await move(1, 'registration-closed', seen);
+  assert.equal(closed.status, 200);
+  let reopened = null;
   try {
-    const repeated = await move(0, 'registration-closed');
+    const repeated = await move(0, 'registration-closed', seen);
     assert.equal(repeated.status, 409);
-    assert.equal(repeated.body.code, 'INVALID_TRANSITION');
+    assert.equal(repeated.body.code, 'VERSION_CONFLICT');
     for (const replica of [0, 1]) {
       const rejected = await call(replica, '/tournaments/demo/teams', 'POST', newTeam(), stand.adminToken);
       assert.equal(rejected.status, 409);
@@ -144,8 +154,9 @@ async function closedRegistrationRejectsApplicationsOnEveryReplica() {
     }
     assert.equal((await call(1, '/tournaments/demo')).body.status, 'registration-closed');
   } finally {
-    assert.equal((await move(0, 'registration-opened')).status, 200);
+    reopened = await move(0, 'registration-opened', closed.body.version).catch((error) => ({ status: error.message }));
   }
+  assert.equal(reopened.status, 200, 'registration must be reopened');
 }
 
 async function onePoolConnectionDoesNotDeadlock() {

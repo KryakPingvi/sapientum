@@ -11,14 +11,15 @@ export interface PublicTournamentDto {
   readonly id: string;
   readonly name: string;
   readonly status: TournamentStatus;
+  readonly version: number;
 }
 
 export interface TournamentDto extends PublicTournamentDto {
-  readonly version: number;
   readonly createdAt: string;
   readonly statusChangedAt: string;
 }
 
 export interface ChangeTournamentStatusRequest {
   status: TournamentStatus;
+  expectedVersion: number;
 }

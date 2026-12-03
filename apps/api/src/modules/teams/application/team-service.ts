@@ -33,7 +33,9 @@ export class TeamService {
       requireTeamId(input.tournamentId);
       requireTeamId(input.actorId);
       await context.requireOrganizer(input.tournamentId, input.actorId);
-      await this.registration(context, input.tournamentId);
+      if ((await this.registration(context, input.tournamentId)).finished) {
+        throw new TeamError('TOURNAMENT_FINISHED', 'The tournament has finished.');
+      }
       requireTeamId(input.teamId);
       const before = await context.teams.findById(input.tournamentId, input.teamId);
       if (!before) throw new TeamError('NOT_FOUND', 'Team does not exist in this tournament.');
@@ -72,7 +74,10 @@ export class TeamService {
       if (!status) {
         throw new TeamError('INVALID_INPUT', 'Unknown team status.');
       }
-      await this.registration(context, input.tournamentId);
+      requireTeamId(input.tournamentId);
+      if (!(await context.tournaments.exists(input.tournamentId))) {
+        throw new TeamError('TOURNAMENT_NOT_FOUND', 'Tournament does not exist.');
+      }
       return (await context.teams.list(input.tournamentId, status, limit, after)).map((team) => team.snapshot());
     });
   }

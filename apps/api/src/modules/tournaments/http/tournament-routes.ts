@@ -29,17 +29,19 @@ export function createTournamentRoutes(service: TournamentService) {
       const match = /^\/tournaments\/([^/]+)(\/status)?$/.exec(url.pathname);
       if (!match) return { status: 404, body: { code: 'NOT_FOUND' } };
       const tournamentId = decodeURIComponent(match[1]!);
-      if (!match[2] && request.method === 'GET') return { status: 200, body: await service.getPublic(tournamentId) };
+      if (!match[2] && request.method === 'GET') {
+        return { status: 200, body: await service.getPublic(tournamentId, request.principal?.userId ?? null) };
+      }
       if (!match[2] || request.method !== 'POST') return { status: 405, body: { code: 'METHOD_NOT_ALLOWED' } };
       if (!request.principal) return { status: 401, body: { code: 'UNAUTHENTICATED' } };
       const body = request.body;
       if (typeof body !== 'object' || body === null || Array.isArray(body)) {
         throw new TournamentError('INVALID_INPUT', 'Expected a JSON object.');
       }
-      const status = (body as Record<string, unknown>).status;
+      const { status, expectedVersion } = body as Record<string, unknown>;
       return {
         status: 200,
-        body: await service.changeStatus({ actorId: request.principal.userId, tournamentId, status }),
+        body: await service.changeStatus({ actorId: request.principal.userId, tournamentId, status, expectedVersion }),
       };
     } catch (error) {
       if (error instanceof TournamentError)

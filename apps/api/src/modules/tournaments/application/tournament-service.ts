@@ -17,27 +17,41 @@ export class TournamentService {
     });
   }
 
-  changeStatus(input: { actorId: string; tournamentId: string; status: unknown }): Promise<TournamentDto> {
+  changeStatus(input: {
+    actorId: string;
+    tournamentId: string;
+    status: unknown;
+    expectedVersion: unknown;
+  }): Promise<TournamentDto> {
     return this.transactions.run(async ({ tournaments, journal, requireOrganizer }) => {
       requireTournamentId(input.tournamentId);
       requireTournamentId(input.actorId);
       await requireOrganizer(input.tournamentId, input.actorId);
       const before = await tournaments.findForUpdate(input.tournamentId);
       if (!before) throw new TournamentError('NOT_FOUND', 'Tournament does not exist.');
-      const { tournament, transition } = before.moveTo(input.status, input.actorId, this.runtime.now());
+      const { tournament, transition } = before.moveTo(
+        input.status,
+        input.expectedVersion,
+        input.actorId,
+        this.runtime.now(),
+      );
       await tournaments.update(tournament, before.snapshot().version);
       await journal.append(transition);
       return tournament.snapshot();
     });
   }
 
-  getPublic(tournamentId: string): Promise<PublicTournamentDto> {
-    return this.transactions.run(async ({ tournaments }) => {
+  getPublic(tournamentId: string, viewerId: string | null = null): Promise<PublicTournamentDto> {
+    return this.transactions.run(async ({ tournaments, isOrganizer }) => {
       requireTournamentId(tournamentId);
+      if (viewerId !== null) requireTournamentId(viewerId);
       const tournament = await tournaments.find(tournamentId);
-      if (!tournament) throw new TournamentError('NOT_FOUND', 'Tournament does not exist.');
-      const { id, name, status } = tournament.snapshot();
-      return { id, name, status };
+      const hidden =
+        tournament?.snapshot().status === 'draft' &&
+        (viewerId === null || !(await isOrganizer(tournamentId, viewerId)));
+      if (!tournament || hidden) throw new TournamentError('NOT_FOUND', 'Tournament does not exist.');
+      const { id, name, status, version } = tournament.snapshot();
+      return { id, name, status, version };
     });
   }
 }

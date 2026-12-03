@@ -44,12 +44,19 @@ async function fixture(t: TestContext) {
   const bootstrap = new AppointFirstAdministrator(new PostgresStaffStore(database), accounts, runtime);
   const administrator = await bootstrap.execute({ tournamentId: t1, userId: 'admin', actorId: 'owner' });
   await service.createDraft({ id: t1, name: 'Турнир 5 класса' });
-  const move = (status: string, actorId = 'admin') => service.changeStatus({ actorId, tournamentId: t1, status });
+  const version = async (tournamentId = t1) => {
+    const { rows } = await database.transaction((sql) =>
+      sql.query<{ version: number }>('SELECT version FROM tournaments WHERE id = $1', [tournamentId]),
+    );
+    return rows[0]!.version;
+  };
+  const move = async (status: string, actorId = 'admin') =>
+    service.changeStatus({ actorId, tournamentId: t1, status, expectedVersion: await version() });
   const teams = new TeamService(
     new PostgresTeamStore(database, (sql) => ({ accounts, tournaments: new PostgresTournamentRegistration(sql) })),
     runtime,
   );
-  return { database, open, store, service, staff, bootstrap, administrator, move, teams };
+  return { database, open, store, service, staff, bootstrap, administrator, version, move, teams };
 }
 
 async function journal(database: Awaited<ReturnType<typeof fixture>>['database'], tournamentId: string) {
@@ -65,8 +72,8 @@ async function journal(database: Awaited<ReturnType<typeof fixture>>['database']
 
 test('tournament goes forward through every status and returns only from closed to opened registration', async (t) => {
   const { database, open, service, move } = await fixture(t);
-  const created = await service.getPublic(t1);
-  assert.deepEqual(created, { id: t1, name: 'Турнир 5 класса', status: 'draft' });
+  const created = await service.getPublic(t1, 'admin');
+  assert.deepEqual(created, { id: t1, name: 'Турнир 5 класса', status: 'draft', version: 1 });
   const invalid: Record<string, string[]> = {
     draft: ['draft', 'registration-closed', 'started', 'finished'],
     'registration-opened': ['draft', 'registration-opened', 'started', 'finished'],
@@ -84,7 +91,12 @@ test('tournament goes forward through every status and returns only from closed 
   }
   for (const wrong of invalid.finished!) await assert.rejects(move(wrong), isError('INVALID_TRANSITION'));
   const restarted = new TournamentService(new PostgresTournamentStore(open()), runtime);
-  assert.deepEqual(await restarted.getPublic(t1), { id: t1, name: 'Турнир 5 класса', status: 'finished' });
+  assert.deepEqual(await restarted.getPublic(t1), {
+    id: t1,
+    name: 'Турнир 5 класса',
+    status: 'finished',
+    version: 7,
+  });
   const statuses = ['draft', ...path, 'finished'];
   assert.deepEqual(
     await journal(database, t1),
@@ -98,10 +110,15 @@ test('tournament goes forward through every status and returns only from closed 
 });
 
 test('transition records who and when, and the stored version follows the journal', async (t) => {
-  const { database, move } = await fixture(t);
+  const { database, version, move } = await fixture(t);
   const before = Date.now();
   const opened = await move('registration-opened');
   assert.equal(opened.version, 2);
+  assert.equal(await version(), 2);
+  assert.deepEqual(
+    (await journal(database, t1)).map((row) => row.version),
+    [2],
+  );
   assert.ok(Date.parse(opened.statusChangedAt) >= before);
   assert.ok(Date.parse(opened.createdAt) <= Date.parse(opened.statusChangedAt));
   assert.throws(() => {
@@ -159,10 +176,20 @@ test('concurrent duplicate transitions are serialized by the tournament row lock
   );
   const name = `second-${randomUUID()}`;
   const second = new TournamentService(new PostgresTournamentStore(open({ application_name: name })), runtime);
-  const first = paused.changeStatus({ actorId: 'admin', tournamentId: t1, status: 'registration-opened' });
+  const first = paused.changeStatus({
+    actorId: 'admin',
+    tournamentId: t1,
+    status: 'registration-opened',
+    expectedVersion: 1,
+  });
   const firstResult = Promise.allSettled([first]);
   await locked.opened;
-  const duplicate = second.changeStatus({ actorId: 'admin', tournamentId: t1, status: 'registration-opened' });
+  const duplicate = second.changeStatus({
+    actorId: 'admin',
+    tournamentId: t1,
+    status: 'registration-opened',
+    expectedVersion: 1,
+  });
   const duplicateResult = Promise.allSettled([duplicate]);
   try {
     assert.equal(await waitsForLock(database, name), true, 'second transition must wait for the row lock');
@@ -171,14 +198,14 @@ test('concurrent duplicate transitions are serialized by the tournament row lock
     await Promise.all([firstResult, duplicateResult]);
   }
   assert.equal((await first).version, 2);
-  await assert.rejects(duplicate, isError('INVALID_TRANSITION'));
+  await assert.rejects(duplicate, isError('VERSION_CONFLICT'));
   assert.equal((await journal(database, t1)).length, 1);
   assert.equal((await service.getPublic(t1)).status, 'registration-opened');
   await move('registration-closed');
 });
 
 test('closing registration waits for an admitted team application, later applications are rejected', async (t) => {
-  const { database, open, move, teams } = await fixture(t);
+  const { database, open, version, move, teams } = await fixture(t);
   await assert.rejects(teams.submit(application), isTeamError('REGISTRATION_CLOSED'));
   await assert.rejects(teams.submit({ ...application, tournamentId: missing }), isTeamError('TOURNAMENT_NOT_FOUND'));
   await move('registration-opened');
@@ -195,6 +222,7 @@ test('closing registration waits for an admitted team application, later applica
           operation({
             ...context,
             tournaments: {
+              exists: (id) => context.tournaments.exists(id),
               registration: async (id) => {
                 const state = await context.tournaments.registration(id);
                 admitted.open();
@@ -212,7 +240,12 @@ test('closing registration waits for an admitted team application, later applica
   await admitted.opened;
   const name = `closing-${randomUUID()}`;
   const organizer = new TournamentService(new PostgresTournamentStore(open({ application_name: name })), runtime);
-  const closing = organizer.changeStatus({ actorId: 'admin', tournamentId: t1, status: 'registration-closed' });
+  const closing = organizer.changeStatus({
+    actorId: 'admin',
+    tournamentId: t1,
+    status: 'registration-closed',
+    expectedVersion: await version(),
+  });
   const closingResult = Promise.allSettled([closing]);
   try {
     assert.equal(await waitsForLock(database, name), true, 'closing must wait for the admitted application');
@@ -229,7 +262,7 @@ test('closing registration waits for an admitted team application, later applica
 });
 
 test('status reader for other modules holds the status until commit and reports missing tournaments', async (t) => {
-  const { database, open, move } = await fixture(t);
+  const { database, open, version, move } = await fixture(t);
   assert.equal(await database.transaction((sql) => readPostgresTournamentStatus(sql, missing)), null);
   assert.deepEqual(
     await database.transaction((sql) => new PostgresTournamentRegistration(sql).registration(missing)),
@@ -248,7 +281,12 @@ test('status reader for other modules holds the status until commit and reports 
   await read.opened;
   const name = `finishing-${randomUUID()}`;
   const organizer = new TournamentService(new PostgresTournamentStore(open({ application_name: name })), runtime);
-  const finishing = organizer.changeStatus({ actorId: 'admin', tournamentId: t1, status: 'finished' });
+  const finishing = organizer.changeStatus({
+    actorId: 'admin',
+    tournamentId: t1,
+    status: 'finished',
+    expectedVersion: await version(),
+  });
   const finishingResult = Promise.allSettled([finishing]);
   try {
     assert.equal(await waitsForLock(database, name), true, 'finishing must wait for the status reader');
@@ -266,15 +304,15 @@ test('drafts validate name and identifier, transitions validate input and missin
   for (const name of [undefined, null, 42, '', '  ', 'x'.repeat(201), 'a\0b']) {
     await assert.rejects(service.createDraft({ id: 't9', name }), isError('INVALID_INPUT'));
   }
-  for (const id of [undefined, 42, '', ' ', 'x'.repeat(201)]) {
+  for (const id of [undefined, 42, '', ' ', 'x'.repeat(201), 'a\0b']) {
     await assert.rejects(service.createDraft({ id, name: 'Турнир' }), isError('INVALID_INPUT'));
     await assert.rejects(service.getPublic(id as string), isError('INVALID_INPUT'));
     await assert.rejects(
-      service.changeStatus({ actorId: 'admin', tournamentId: id as string, status: 'started' }),
+      service.changeStatus({ actorId: 'admin', tournamentId: id as string, status: 'started', expectedVersion: 1 }),
       isError('INVALID_INPUT'),
     );
     await assert.rejects(
-      service.changeStatus({ actorId: id as string, tournamentId: t1, status: 'started' }),
+      service.changeStatus({ actorId: id as string, tournamentId: t1, status: 'started', expectedVersion: 1 }),
       isError('INVALID_INPUT'),
     );
   }
@@ -286,17 +324,28 @@ test('drafts validate name and identifier, transitions validate input and missin
   await assert.rejects(service.getPublic(missing), isError('NOT_FOUND'));
   await bootstrap.execute({ tournamentId: missing, userId: 'admin', actorId: 'owner' });
   await assert.rejects(
-    service.changeStatus({ actorId: 'admin', tournamentId: missing, status: 'registration-opened' }),
+    service.changeStatus({
+      actorId: 'admin',
+      tournamentId: missing,
+      status: 'registration-opened',
+      expectedVersion: 1,
+    }),
     isError('NOT_FOUND'),
   );
   const draft = Tournament.draft({ id: 'domain', name: 'Турнир', at: runtime.now() });
-  assert.throws(() => draft.moveTo('registration-opened', '', runtime.now()), isError('INVALID_INPUT'));
+  assert.throws(() => draft.moveTo('registration-opened', 1, '', runtime.now()), isError('INVALID_INPUT'));
+  for (const expectedVersion of [undefined, null, '1', 0, 1.5, -1]) {
+    assert.throws(
+      () => draft.moveTo('registration-opened', expectedVersion, 'admin', runtime.now()),
+      isError('INVALID_INPUT'),
+    );
+  }
 });
 
 test('storage rejects stale versions, failures roll back the status and unrelated SQL errors stay intact', async (t) => {
   const { database, store, service } = await fixture(t);
   const draft = (await store.run(({ tournaments }) => tournaments.find(t1)))!;
-  const { tournament } = draft.moveTo('registration-opened', 'admin', runtime.now());
+  const { tournament } = draft.moveTo('registration-opened', 1, 'admin', runtime.now());
   await assert.rejects(
     store.run(({ tournaments }) => tournaments.update(tournament, 7)),
     isError('VERSION_CONFLICT'),
@@ -308,7 +357,7 @@ test('storage rejects stale versions, failures roll back the status and unrelate
     }),
     /failure after update/,
   );
-  assert.equal((await service.getPublic(t1)).status, 'draft');
+  assert.equal((await service.getPublic(t1, 'admin')).status, 'draft');
   await database.migrate("ALTER TABLE tournaments ADD CONSTRAINT reject_name CHECK (name <> 'Rejected')");
   await assert.rejects(
     service.createDraft({ id: 't3', name: 'Rejected' }),
@@ -335,11 +384,21 @@ test('storage rejects stale versions, failures roll back the status and unrelate
 });
 
 test('public HTTP status needs no session and transitions trust only the session principal', async (t) => {
-  const { service } = await fixture(t);
+  const { database, service } = await fixture(t);
   const routes = createTournamentRoutes(service);
-  const read = await routes({ method: 'GET', url: `/tournaments/${t1}`, principal: null });
-  assert.deepEqual(read, { status: 200, body: { id: t1, name: 'Турнир 5 класса', status: 'draft' } });
-  const base = { method: 'POST', url: `/tournaments/${t1}/status`, body: { status: 'registration-opened' } };
+  const draftFor = (principal: { userId: string } | null) =>
+    routes({ method: 'GET', url: `/tournaments/${t1}`, principal });
+  assert.equal((await draftFor(null)).status, 404);
+  assert.equal((await draftFor({ userId: 'leader' })).status, 404);
+  assert.deepEqual(await draftFor({ userId: 'admin' }), {
+    status: 200,
+    body: { id: t1, name: 'Турнир 5 класса', status: 'draft', version: 1 },
+  });
+  const base = {
+    method: 'POST',
+    url: `/tournaments/${t1}/status`,
+    body: { status: 'registration-opened', expectedVersion: 1 },
+  };
   assert.equal((await routes({ ...base, principal: null })).status, 401);
   const spoofed = await routes({ ...base, principal: { userId: 'leader' }, body: { ...base.body, actorId: 'admin' } });
   assert.equal(spoofed.status, 403);
@@ -347,18 +406,33 @@ test('public HTTP status needs no session and transitions trust only the session
   assert.equal(moved.status, 200);
   assert.equal((moved.body as { status: string; version: number }).version, 2);
   assert.equal((await routes({ ...base, principal: { userId: 'admin' } })).status, 409);
-  const after = await routes({ method: 'GET', url: `/tournaments/${t1}`, principal: { userId: 'admin' } });
-  assert.deepEqual(Object.keys(after.body as object).sort(), ['id', 'name', 'status']);
+  await service.createDraft({ id: t2, name: 'Черновик' });
+  await database.transaction((sql) => sql.query('ALTER TABLE staff_members RENAME TO staff_members_moved'));
+  await assert.rejects(service.getPublic(t2, 'admin'), /staff_members/);
+  await database.transaction((sql) => sql.query('ALTER TABLE staff_members_moved RENAME TO staff_members'));
+  const after = await routes({ method: 'GET', url: `/tournaments/${t1}`, principal: null });
+  assert.deepEqual(after.body, { id: t1, name: 'Турнир 5 класса', status: 'registration-opened', version: 2 });
 });
 
 test('tournament HTTP adapter maps validation and domain errors and rethrows infrastructure failures', async (t) => {
   const { service } = await fixture(t);
   const routes = createTournamentRoutes(service);
   const base = { method: 'POST', url: `/tournaments/${t1}/status`, principal: { userId: 'admin' }, body: {} };
-  for (const body of [undefined, null, [], 'text', 42, {}, { status: 'unknown' }]) {
+  const bodies = [
+    undefined,
+    null,
+    [],
+    'text',
+    42,
+    {},
+    { status: 'unknown', expectedVersion: 1 },
+    { status: 'registration-opened' },
+    { status: 'registration-opened', expectedVersion: '1' },
+  ];
+  for (const body of bodies) {
     assert.equal((await routes({ ...base, body })).status, 400);
   }
-  for (const url of ['/tournaments/%XX', '/tournaments/%XX/status', '/tournaments/%20']) {
+  for (const url of ['/tournaments/%XX', '/tournaments/%XX/status', '/tournaments/%20', '/tournaments/%00']) {
     assert.equal((await routes({ ...base, method: 'GET', url })).status, 400);
   }
   assert.equal((await routes({ ...base, method: 'GET', url: '/tournaments/missing' })).status, 404);
@@ -379,4 +453,60 @@ test('tournament HTTP adapter maps validation and domain errors and rethrows inf
     },
   };
   await assert.rejects(createTournamentRoutes(new TournamentService(badStaff, runtime))(base), /broken integration/);
+});
+
+test('a stale click cannot repeat a transition after the status went round the open and closed cycle', async (t) => {
+  const { database, service, move } = await fixture(t);
+  await move('registration-opened');
+  const seen = (await service.getPublic(t1)).version;
+  await move('registration-closed');
+  await move('registration-opened');
+  await assert.rejects(
+    service.changeStatus({ actorId: 'admin', tournamentId: t1, status: 'registration-closed', expectedVersion: seen }),
+    isError('VERSION_CONFLICT'),
+  );
+  assert.equal((await service.getPublic(t1)).status, 'registration-opened');
+  assert.equal((await journal(database, t1)).length, 3);
+});
+
+test('organizer confirms teams until the tournament finishes, not after', async (t) => {
+  const { move, teams } = await fixture(t);
+  await move('registration-opened');
+  const early = await teams.submit(application);
+  const late = await teams.submit({ ...application, name: 'Опоздавшие' });
+  const confirm = (teamId: string) => teams.confirm({ actorId: 'admin', tournamentId: t1, teamId });
+  await move('registration-closed');
+  await move('started');
+  assert.equal((await confirm(early.id)).status, 'confirmed');
+  await move('finished');
+  await assert.rejects(confirm(late.id), isTeamError('TOURNAMENT_FINISHED'));
+});
+
+test('public team lists check the tournament without locking its row', async (t) => {
+  const { open, move, teams } = await fixture(t);
+  await move('registration-opened');
+  await teams.submit(application);
+  const held = gate();
+  const release = gate();
+  const holder = open().transaction(async (sql) => {
+    await sql.query('SELECT id FROM tournaments WHERE id = $1 FOR NO KEY UPDATE', [t1]);
+    held.open();
+    await release.opened;
+  });
+  const holderResult = Promise.allSettled([holder]);
+  await held.opened;
+  try {
+    const page = await Promise.race([
+      teams.listPublic({ tournamentId: t1, status: 'all', limit: null, after: null }),
+      new Promise((resolve) => setTimeout(resolve, 3000, 'blocked')),
+    ]);
+    assert.notEqual(page, 'blocked', 'a public list must not wait for a status change');
+    await assert.rejects(
+      teams.listPublic({ tournamentId: missing, status: 'all', limit: null, after: null }),
+      isTeamError('TOURNAMENT_NOT_FOUND'),
+    );
+  } finally {
+    release.open();
+    await holderResult;
+  }
 });

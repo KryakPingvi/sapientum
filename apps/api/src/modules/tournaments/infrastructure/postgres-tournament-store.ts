@@ -1,6 +1,6 @@
 import type { TournamentStatus } from '@sapientum/contracts/tournaments';
 import type { PostgresDatabase, SqlClient } from '../../../infrastructure/postgres.js';
-import { requirePostgresStaffPermission } from '../../staff/index.js';
+import { StaffError, requirePostgresStaffPermission } from '../../staff/index.js';
 import type { TournamentDirectory } from '../../teams/index.js';
 import type {
   TournamentContext,
@@ -25,9 +25,13 @@ export async function readPostgresTournamentStatus(
 export class PostgresTournamentRegistration implements TournamentDirectory {
   constructor(private readonly sql: SqlClient) {}
 
-  async registration(tournamentId: string): Promise<{ open: boolean } | null> {
+  async registration(tournamentId: string): Promise<{ open: boolean; finished: boolean } | null> {
     const status = await readPostgresTournamentStatus(this.sql, tournamentId);
-    return status === null ? null : { open: status === 'registration-opened' };
+    return status === null ? null : { open: status === 'registration-opened', finished: status === 'finished' };
+  }
+
+  async exists(tournamentId: string): Promise<boolean> {
+    return (await this.sql.query('SELECT 1 FROM tournaments WHERE id = $1', [tournamentId])).rowCount === 1;
   }
 }
 
@@ -78,7 +82,7 @@ class PostgresTournamentRepository implements TournamentRepository {
   }
 
   findForUpdate(tournamentId: string): Promise<Tournament | null> {
-    return this.one('SELECT * FROM tournaments WHERE id = $1 FOR UPDATE', tournamentId);
+    return this.one('SELECT * FROM tournaments WHERE id = $1 FOR NO KEY UPDATE', tournamentId);
   }
 
   async update(tournament: Tournament, expectedVersion: number): Promise<void> {
@@ -118,6 +122,14 @@ export class PostgresTournamentStore implements TournamentTransaction {
         journal: new PostgresTournamentJournal(sql),
         requireOrganizer: (tournamentId, actorId) =>
           requirePostgresStaffPermission(sql, tournamentId, actorId, 'tournament.manage'),
+        isOrganizer: (tournamentId, userId) =>
+          requirePostgresStaffPermission(sql, tournamentId, userId, 'tournament.manage').then(
+            () => true,
+            (error: unknown) => {
+              if (error instanceof StaffError && error.code === 'FORBIDDEN') return false;
+              throw error;
+            },
+          ),
       }),
     );
   }
