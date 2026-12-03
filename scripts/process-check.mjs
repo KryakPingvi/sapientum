@@ -590,6 +590,40 @@ async function pointsReachTheTableAndTheRatingAfterFinish(rep, jury, author) {
 const RUN = `/tournaments/${env.DEMO_CHECK_RUN}`;
 const RUN_TEAMS = [1, 2, 3].map((index) => `${env.DEMO_CHECK_RUN}-team-${index}`);
 const runActivity = (type) => `${env.DEMO_CHECK_RUN}-${type}`;
+const RUN_CLEANUP = [
+  'DELETE FROM review_revocations WHERE sheet_id IN (SELECT sheet_id FROM review_items WHERE tournament_id = $1)',
+  'DELETE FROM review_items WHERE tournament_id = $1',
+  'DELETE FROM team_scores WHERE tournament_id = $1',
+  'DELETE FROM answer_sheets WHERE tournament_id = $1',
+  'DELETE FROM activity_tasks WHERE activity_id IN (SELECT id FROM activities WHERE tournament_id = $1)',
+  'DELETE FROM activity_journal WHERE activity_id IN (SELECT id FROM activities WHERE tournament_id = $1)',
+  'DELETE FROM activities WHERE tournament_id = $1',
+  'DELETE FROM team_blocks WHERE team_id IN (SELECT id FROM teams WHERE tournament_id = $1)',
+  'DELETE FROM teams WHERE tournament_id = $1',
+  'DELETE FROM staff_audit WHERE tournament_id = $1',
+  'DELETE FROM staff_members WHERE tournament_id = $1',
+  'DELETE FROM tournament_transitions WHERE tournament_id = $1',
+  'DELETE FROM tournaments WHERE id = $1',
+];
+
+async function removeRunTournament() {
+  const sheetIds = await withTournamentClient(async (client) => {
+    await client.query('BEGIN');
+    try {
+      const { rows } = await client.query('SELECT id FROM answer_sheets WHERE tournament_id = $1', [
+        env.DEMO_CHECK_RUN,
+      ]);
+      for (const statement of RUN_CLEANUP) await client.query(statement, [env.DEMO_CHECK_RUN]);
+      await client.query('COMMIT');
+      return rows.map((row) => row.id);
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    }
+  });
+  await intakeRows('DELETE FROM intake_outbox WHERE sheet_id = ANY($1::text[])', [sheetIds]);
+  await intakeRows('DELETE FROM intake_photos WHERE sheet_id = ANY($1::text[])', [sheetIds]);
+}
 
 async function submitRunSheet(rep, replica, activityId, teamId, taskCode, blankCode) {
   const granted = await call(
@@ -1193,4 +1227,5 @@ try {
   if (stand.sessionId && stand.auth?.child.exitCode === null)
     await call(0, `/auth/sessions/${stand.sessionId}`, 'DELETE', undefined, stand.adminToken).catch(() => null);
   await Promise.all(children.map(stop));
+  await removeRunTournament().catch((error) => console.error(error));
 }

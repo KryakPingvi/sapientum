@@ -226,6 +226,24 @@
       outline: 3px solid #f0a020;
       outline-offset: 2px;
     }
+    .toggle {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      min-height: 44px;
+      margin: -4px 0 4px;
+      font-weight: 400;
+      font-size: 16px;
+      color: #526070;
+      cursor: pointer;
+    }
+    .toggle input {
+      width: 24px;
+      height: 24px;
+      min-height: 0;
+      margin: 0;
+      flex: none;
+    }
     [hidden] {
       display: none !important;
     }
@@ -291,6 +309,7 @@
     </section>
     <section>
       <h2>Мои бланки</h2>
+      <label class="toggle"><input type="checkbox" id="all-sheets" />Все активности и команды</label>
       <ul id="sheets"></ul>
       <button class="secondary" id="reload">Обновить</button>
       <p class="message" id="list-message" role="status"></p>
@@ -361,6 +380,7 @@
     let intakeUrls = [];
     let games = {};
     let mode = 'text';
+    let mySheets = [];
     let photo = null;
     let pending = null;
 
@@ -537,9 +557,16 @@
       for (const input of $('sheet').querySelectorAll('.pick input')) input.checked = false;
     }
     async function loadSheets() {
-      const list = await call(`/tournaments/${encodeURIComponent(tournamentId)}/sheets/mine?limit=20`);
+      mySheets = (await call(`/tournaments/${encodeURIComponent(tournamentId)}/sheets/mine?limit=100`)).items;
+      renderSheets();
+    }
+    function renderSheets() {
+      const all = $('all-sheets').checked;
+      const shown = all
+        ? mySheets
+        : mySheets.filter((sheet) => sheet.activityId === $('activity').value && sheet.teamId === $('team').value);
       $('sheets').replaceChildren();
-      for (const sheet of list.items) {
+      for (const sheet of shown) {
         const item = document.createElement('li');
         const codes = document.createElement('div');
         codes.className = 'codes';
@@ -551,10 +578,13 @@
         const state = document.createElement('div');
         state.className = 'state ' + sheet.state;
         state.textContent = STATES[sheet.state](sheet);
-        item.append(codes, meta, state);
+        item.append(codes, ...(all ? [meta] : []), state);
         $('sheets').append(item);
       }
-      if (!list.items.length) $('sheets').textContent = 'Вы ещё не сдавали бланки.';
+      if (!shown.length)
+        $('sheets').textContent = all
+          ? 'Вы ещё не сдавали бланки.'
+          : 'По этой активности и команде вы ещё не сдавали бланки.';
     }
     async function shrink(file) {
       const url = URL.createObjectURL(file);
@@ -651,9 +681,12 @@
     for (const id of ['activity', 'team']) {
       $(id).onchange = () => {
         localStorage.setItem('phone.' + id, $(id).value);
+        say('sheet-message', '');
         showMode();
+        renderSheets();
       };
     }
+    $('all-sheets').onchange = renderSheets;
     $('sheet').onsubmit = guard($('send'), 'sheet-message', async () => {
       if (!$('activity').value) throw new Problem('Выберите идущую активность.');
       if (!$('team').value) throw new Problem('Выберите команду.');
