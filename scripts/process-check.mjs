@@ -98,11 +98,53 @@ async function withTournamentClient(operation) {
   }
 }
 
+const DEMO_TOURNAMENTS = ['demo', 'game'];
+const OWN_NAMES = ['Process %', 'Load %', 'Ёжики %'];
+let demoRowsBefore = null;
+
+async function demoRows(client) {
+  const { rows } = await client.query(
+    `SELECT 'teams' AS kind, id FROM teams WHERE tournament_id = ANY($1::text[])
+     UNION ALL SELECT 'activities', id FROM activities WHERE tournament_id = ANY($1::text[])`,
+    [DEMO_TOURNAMENTS],
+  );
+  return rows;
+}
+
+async function removeOwnDemoRows() {
+  if (!demoRowsBefore) return;
+  const known = demoRowsBefore.map((row) => row.id);
+  await withTournamentClient(async (client) => {
+    const own = (table) =>
+      `SELECT id FROM ${table} WHERE tournament_id = ANY($1::text[]) AND name LIKE ANY($2::text[]) AND NOT (id = ANY($3::text[]))`;
+    const params = [DEMO_TOURNAMENTS, OWN_NAMES, known];
+    await client.query('BEGIN');
+    await client.query(`DELETE FROM team_blocks WHERE team_id IN (${own('teams')})`, params);
+    await client.query(`DELETE FROM teams WHERE id IN (${own('teams')})`, params);
+    await client.query(`DELETE FROM activity_journal WHERE activity_id IN (${own('activities')})`, params);
+    await client.query(`DELETE FROM activity_tasks WHERE activity_id IN (${own('activities')})`, params);
+    await client.query(`DELETE FROM activities WHERE id IN (${own('activities')})`, params);
+    await client.query('COMMIT');
+  });
+}
+
+async function checkLeavesDemoTournamentsAsTheyWere() {
+  await removeOwnDemoRows();
+  const after = await withTournamentClient(demoRows);
+  const count = (rows) => ({
+    teams: rows.filter((row) => row.kind === 'teams').length,
+    activities: rows.filter((row) => row.kind === 'activities').length,
+  });
+  console.log(`demo and game rows ${JSON.stringify({ before: count(demoRowsBefore), after: count(after) })}`);
+  assert.deepEqual(count(after), count(demoRowsBefore));
+}
+
 async function standStarts() {
   await startIdentity();
   for (let i = 0; i < origins.length; i++) await restartTournament(i);
   await Promise.all([startIntake(0), startIntake(1)]);
   assert.deepEqual(contexts[0].intakeUrls, intakeOrigins);
+  demoRowsBefore = await withTournamentClient(demoRows);
 }
 
 async function identityRequiresServiceKey() {
@@ -984,6 +1026,7 @@ const scenarios = [
   ['tournament database holds no identity tables', tournamentDatabaseHasNoIdentityData],
   ['load through one and two replicas, then three sessions of one account', loadThroughOneAndTwoReplicas],
   ['the check removes its sheets, photos and activities from check-game', checkRemovesItsSheetsAndPhotos],
+  ['the check leaves no teams or activities of its own in demo and game', checkLeavesDemoTournamentsAsTheyWere],
 ];
 
 try {
@@ -998,6 +1041,7 @@ try {
   }
   console.log(`Process checks passed: ${scenarios.length} scenarios.`);
 } finally {
+  await removeOwnDemoRows().catch((error) => console.error(error));
   if (stand.sessionId && stand.auth?.child.exitCode === null)
     await call(0, `/auth/sessions/${stand.sessionId}`, 'DELETE', undefined, stand.adminToken).catch(() => null);
   await Promise.all(children.map(stop));
