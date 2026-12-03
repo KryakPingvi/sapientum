@@ -4,7 +4,7 @@ import { PostgresDatabase } from '../apps/api/dist/src/infrastructure/postgres.j
 import { createIdentityService } from './stand/identity-service.mjs';
 import { createIdentityHandler } from './stand/identity-http.mjs';
 import { createIdentityClient } from './stand/identity-client.mjs';
-import { SHEET_ISSUER, createTournamentService } from './stand/tournament-service.mjs';
+import { GAMES, SHEET_ISSUER, createTournamentService } from './stand/tournament-service.mjs';
 import { createTournamentHandler } from './stand/tournament-http.mjs';
 import { createIntakeService, runOutbox } from './stand/intake-service.mjs';
 import { MAX_UPLOADS_IN_FLIGHT, createIntakeHandler } from './stand/intake-http.mjs';
@@ -22,6 +22,10 @@ const tournamentOrigins = (process.env.DEMO_TOURNAMENT_URLS ?? 'http://127.0.0.1
 );
 const intakeUrls = (process.env.DEMO_INTAKE_URLS ?? 'http://127.0.0.1:3003,http://127.0.0.1:3004').split(',');
 const sheetKey = () => Buffer.from(requireKey('DEMO_SHEET_KEY_BASE64'), 'base64');
+const checkRun = process.env.DEMO_CHECK_RUN;
+if (checkRun !== undefined && !/^check-run-[0-9a-f]{8}$/.test(checkRun))
+  throw new Error('DEMO_CHECK_RUN must be check-run-<8 hex digits>');
+const games = checkRun ? [...GAMES, [checkRun, 'Прогон межпроцессной проверки']] : GAMES;
 
 const services = {
   auth: {
@@ -44,10 +48,15 @@ const services = {
     database: 'postgres://postgres:postgres@127.0.0.1:55435/sapientum_tournament',
     start: async (database, port) => {
       const identity = createIdentityClient({ origin: identityOrigin, serviceKey: requireKey('DEMO_SERVICE_KEY') });
-      const tournament = await createTournamentService(database, identity, {
-        sheetKey: sheetKey(),
-        intakeServiceKey: requireKey('DEMO_INTAKE_SERVICE_KEY'),
-      });
+      const tournament = await createTournamentService(
+        database,
+        identity,
+        {
+          sheetKey: sheetKey(),
+          intakeServiceKey: requireKey('DEMO_INTAKE_SERVICE_KEY'),
+        },
+        games,
+      );
       return { handler: await createTournamentHandler(tournament, identity, port, { intakeUrls }) };
     },
   },

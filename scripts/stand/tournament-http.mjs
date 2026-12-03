@@ -1,8 +1,12 @@
 import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+import { blankCodes, taskCodes } from '@sapientum/game-rules';
 import { readJson } from '../dev-security.mjs';
 import { sendJson, sendFailure } from './http.mjs';
 
+const FIXED_SHEET_GAMES = Object.fromEntries(
+  ['domino', 'crosses'].map((game) => [game, { blankCodes: blankCodes(game, {}), taskCodes: taskCodes(game) }]),
+);
 const REFRESH_COOKIE = /(?:^|;\s*)sapientum_demo_refresh=([A-Za-z0-9_-]+)/;
 
 function refreshCookieHeader(cookie) {
@@ -48,7 +52,8 @@ export async function createTournamentHandler(tournament, identity, port, { inta
         });
         return response.end(pages.get(path));
       }
-      if (method === 'GET' && path === '/dev/context') return sendJson(response, 200, { csrf, intakeUrls });
+      if (method === 'GET' && path === '/dev/context')
+        return sendJson(response, 200, { csrf, intakeUrls, games: FIXED_SHEET_GAMES });
       const internal = path.startsWith('/internal/') ? tournament.internal(path) : null;
       if (internal) {
         const result = await internal({
