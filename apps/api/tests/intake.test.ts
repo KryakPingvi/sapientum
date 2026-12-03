@@ -277,7 +277,7 @@ test('a ticket whose subject is not a sheet id is refused', async (t) => {
   assert.equal(response.status, 401);
 });
 
-test('two dispatcher copies deliver every outbox row exactly once', async (t) => {
+test('two dispatcher copies deliver every outbox row at least once and the tournament takes each once', async (t) => {
   const { upload, open, now, query } = await intakeFixture(t);
   for (let i = 0; i < 30; i++) await upload(`sheet-${i}`);
   const { calls, tournament } = recordingTournament(async () => {
@@ -324,13 +324,13 @@ test('a dispatcher skips an outbox row locked by another copy instead of waiting
         throw new Error('dispatcher waited for a locked outbox row');
       }),
     ]);
-    assert.deepEqual(report, { accepted: 1, rejected: 0, failed: 0 });
+    assert.deepEqual(report, { accepted: 1, rejected: 0, failed: 0, errors: [] });
     assert.deepEqual(calls, ['free']);
   } finally {
     release.resolve();
     await holding;
   }
-  assert.deepEqual(await dispatcher.dispatchOnce(), { accepted: 1, rejected: 0, failed: 0 });
+  assert.deepEqual(await dispatcher.dispatchOnce(), { accepted: 1, rejected: 0, failed: 0, errors: [] });
   assert.deepEqual(calls, ['free', 'locked']);
   assert.deepEqual(await query('SELECT * FROM intake_outbox'), []);
 });
@@ -343,23 +343,24 @@ test('tournament outage keeps the photo and retries it with a growing, capped de
     if (down) throw new Error('connect ECONNREFUSED');
     return 'accepted';
   });
-  const dispatcher = new OutboxDispatcher(store, tournament, now);
+  const dispatcher = new OutboxDispatcher(store, tournament, now, { ...DEFAULT_DELIVERY_POLICY, jitter: 0 });
   const due = async () =>
     (await query<{ attempts: number; next_attempt_at: Date; last_error: string }>('SELECT * FROM intake_outbox'))[0]!;
   const delays: number[] = [];
   for (let attempt = 1; attempt <= 3; attempt++) {
-    assert.deepEqual(await dispatcher.dispatchOnce(), { accepted: 0, rejected: 0, failed: 1 });
+    assert.deepEqual(await dispatcher.dispatchOnce(), { accepted: 0, rejected: 0, failed: 1, errors: [] });
     const row = await due();
     assert.equal(row.attempts, attempt);
     assert.equal(row.last_error, 'connect ECONNREFUSED');
     delays.push(row.next_attempt_at.getTime() - clock.now.getTime());
     tick(delays.at(-1)! - 1);
-    assert.deepEqual(await dispatcher.dispatchOnce(), { accepted: 0, rejected: 0, failed: 0 });
+    assert.deepEqual(await dispatcher.dispatchOnce(), { accepted: 0, rejected: 0, failed: 0, errors: [] });
     tick(1);
   }
   assert.deepEqual(delays, [2000, 4000, 8000]);
-  await query('UPDATE intake_outbox SET attempts = 40');
-  assert.deepEqual(await dispatcher.dispatchOnce(), { accepted: 0, rejected: 0, failed: 1 });
+  await query('UPDATE intake_outbox SET attempts = 5000');
+  assert.deepEqual(await dispatcher.dispatchOnce(), { accepted: 0, rejected: 0, failed: 1, errors: [] });
+  assert.equal((await due()).attempts, 5001);
   assert.equal((await due()).next_attempt_at.getTime() - clock.now.getTime(), 60_000);
   const nonError: TournamentSheets = {
     photoReady: async () => {
@@ -372,7 +373,7 @@ test('tournament outage keeps the photo and retries it with a growing, capped de
   assert.deepEqual(await query<{ state: string }>('SELECT state FROM intake_photos'), [{ state: 'pending' }]);
   down = false;
   tick(60_000);
-  assert.deepEqual(await dispatcher.dispatchOnce(), { accepted: 1, rejected: 0, failed: 0 });
+  assert.deepEqual(await dispatcher.dispatchOnce(), { accepted: 1, rejected: 0, failed: 0, errors: [] });
   assert.equal(calls.length, 5);
   assert.deepEqual(await query('SELECT * FROM intake_outbox'), []);
   const [photo] = await query<{ state: string; settled_at: Date }>('SELECT state, settled_at FROM intake_photos');
@@ -380,14 +381,68 @@ test('tournament outage keeps the photo and retries it with a growing, capped de
   assert.equal(photo!.settled_at.getTime(), clock.now.getTime());
 });
 
+test('retry delays are spread below the capped exponential delay, also after thousands of attempts', async (t) => {
+  const { upload, store, tick, now, query, clock } = await intakeFixture(t);
+  for (let i = 0; i < 40; i++) await upload(`sheet-${i}`);
+  const { tournament } = recordingTournament(async () => {
+    throw new Error('connect ECONNREFUSED');
+  });
+  const dispatcher = new OutboxDispatcher(store, tournament, now, { ...DEFAULT_DELIVERY_POLICY, batch: 40 });
+  const delays = async () =>
+    (await query<{ next_attempt_at: Date }>('SELECT next_attempt_at FROM intake_outbox')).map(
+      (row) => row.next_attempt_at.getTime() - clock.now.getTime(),
+    );
+  assert.equal((await dispatcher.dispatchOnce()).failed, 40);
+  const first = await delays();
+  assert.ok(first.every((ms) => ms >= 1500 && ms <= 2000));
+  assert.ok(new Set(first).size > 1);
+  await query('UPDATE intake_outbox SET attempts = 5000');
+  tick(2000);
+  assert.equal((await dispatcher.dispatchOnce()).failed, 40);
+  const capped = await delays();
+  assert.ok(capped.every((ms) => ms >= 45_000 && ms <= 60_000));
+  assert.ok(new Set(capped).size > 1);
+});
+
+test('one failing settlement does not abort the other deliveries of the batch', async (t) => {
+  const { upload, store, now, query } = await intakeFixture(t);
+  await upload('good');
+  await upload('broken');
+  const { tournament } = recordingTournament(async () => 'accepted');
+  const ids = Object.fromEntries(
+    (await query<{ id: string; sheet_id: string }>('SELECT id, sheet_id FROM intake_photos')).map((row) => [
+      row.sheet_id,
+      row.id,
+    ]),
+  );
+  const outbox = {
+    claim: store.claim.bind(store),
+    postpone: store.postpone.bind(store),
+    settle: async (photoId: string, outcome: 'accepted' | 'rejected', at: Date) => {
+      if (photoId === ids.broken) throw new Error('connection terminated');
+      await store.settle(photoId, outcome, at);
+    },
+  };
+  assert.deepEqual(await new OutboxDispatcher(outbox, tournament, now).dispatchOnce(), {
+    accepted: 1,
+    rejected: 0,
+    failed: 1,
+    errors: ['connection terminated'],
+  });
+  assert.deepEqual(
+    (await query<{ sheet_id: string }>('SELECT sheet_id FROM intake_outbox')).map((row) => row.sheet_id),
+    ['broken'],
+  );
+});
+
 test('a tournament refusal marks the photo rejected, stops retrying and keeps the photo', async (t) => {
   const { upload, store, now, query, tick } = await intakeFixture(t);
   await upload('refused');
   const { calls, tournament } = recordingTournament(async () => 'rejected');
   const dispatcher = new OutboxDispatcher(store, tournament, now);
-  assert.deepEqual(await dispatcher.dispatchOnce(), { accepted: 0, rejected: 1, failed: 0 });
+  assert.deepEqual(await dispatcher.dispatchOnce(), { accepted: 0, rejected: 1, failed: 0, errors: [] });
   tick(120_000);
-  assert.deepEqual(await dispatcher.dispatchOnce(), { accepted: 0, rejected: 0, failed: 0 });
+  assert.deepEqual(await dispatcher.dispatchOnce(), { accepted: 0, rejected: 0, failed: 0, errors: [] });
   assert.equal(calls.length, 1);
   assert.deepEqual(await query<{ state: string }>('SELECT state FROM intake_photos'), [{ state: 'rejected' }]);
   await store.settle((await query<{ id: string }>('SELECT id FROM intake_photos'))[0]!.id, 'accepted', now());
@@ -496,6 +551,7 @@ test('photo delivery reaches the tournament over HTTP, keeps the upload time thr
     accepted: 0,
     rejected: 0,
     failed: 2,
+    errors: [],
   });
   await retryNow();
   assert.equal((await deliver(new HttpTournamentSheets(tournamentServer.url, 'w'.repeat(40)))).failed, 2);
@@ -513,7 +569,7 @@ test('photo delivery reaches the tournament over HTTP, keeps the upload time thr
   mode = 'ok';
   await retryNow();
   const client = new HttpTournamentSheets(`${tournamentServer.url}/`, serviceKey);
-  assert.deepEqual(await deliver(client), { accepted: 1, rejected: 1, failed: 0 });
+  assert.deepEqual(await deliver(client), { accepted: 1, rejected: 1, failed: 0, errors: [] });
   const states = await query<{ sheet_id: string; state: string }>('SELECT sheet_id, state FROM intake_photos');
   assert.deepEqual(
     new Map(states.map((row) => [row.sheet_id, row.state])),

@@ -21,12 +21,14 @@ export async function createIntakeService(database, { sheetKey, issuer, tourname
 
 export async function runOutbox(dispatcher, signal, pollMs = 500) {
   while (!signal.aborted) {
+    let claimed = 0;
     try {
       const report = await dispatcher.dispatchOnce();
-      if (report.accepted + report.rejected + report.failed > 0) console.log(`intake outbox ${JSON.stringify(report)}`);
+      claimed = report.accepted + report.rejected + report.failed;
+      if (claimed > 0) console.log(`intake outbox ${JSON.stringify(report)}`);
     } catch (error) {
       console.error('Intake outbox failed:', error.message);
     }
-    await delay(pollMs, undefined, { signal }).catch(() => {});
+    if (claimed === 0) await delay(pollMs, undefined, { signal }).catch(() => {});
   }
 }

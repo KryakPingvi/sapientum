@@ -39,12 +39,13 @@ export class PostgresIntakeStore implements PhotoRepository, PhotoOutbox {
       const { rows } = await sql.query<{ photo_id: string; sheet_id: string; uploaded_at: Date; attempts: number }>(
         `UPDATE intake_outbox o SET attempts = o.attempts + 1,
            next_attempt_at = $1::timestamptz
-             + least($3::float8, $4::float8 * power(2, o.attempts)) * interval '1 millisecond'
+             + least($3::float8, $4::float8 * power(2, least(o.attempts, 20)))
+               * (1 - $5::float8 * random()) * interval '1 millisecond'
          FROM (SELECT photo_id FROM intake_outbox WHERE next_attempt_at <= $1
                ORDER BY next_attempt_at, photo_id LIMIT $2 FOR UPDATE SKIP LOCKED) due
          WHERE o.photo_id = due.photo_id
          RETURNING o.photo_id, o.sheet_id, o.uploaded_at, o.attempts`,
-        [now, policy.batch, policy.maxRetryMs, policy.firstRetryMs],
+        [now, policy.batch, policy.maxRetryMs, policy.firstRetryMs, policy.jitter],
       );
       return rows.map((row) => ({
         photoId: row.photo_id,

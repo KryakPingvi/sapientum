@@ -20,6 +20,7 @@ export interface DeliveryPolicy {
   readonly batch: number;
   readonly firstRetryMs: number;
   readonly maxRetryMs: number;
+  readonly jitter: number;
 }
 
 export interface PhotoOutbox {
