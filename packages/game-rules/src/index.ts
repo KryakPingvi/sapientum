@@ -1,4 +1,5 @@
 import { bonuses } from './bonuses/bonuses.js';
+import { crosses } from './crosses/crosses.js';
 import { domino } from './domino/domino.js';
 import {
   rejected,
@@ -32,10 +33,10 @@ export {
 } from './rating/rating.js';
 export { DOMINO_ORDER } from './domino/domino.js';
 
-export const GAME_TYPES = ['bonuses', 'domino'] as const;
+export const GAME_TYPES = ['bonuses', 'domino', 'crosses'] as const;
 export type GameType = (typeof GAME_TYPES)[number];
 
-const games: Record<GameType, GameRules> = { bonuses, domino };
+const games: Record<GameType, GameRules> = { bonuses, domino, crosses };
 
 export function taskCodes(game: GameType): readonly string[] {
   return games[game].taskCodes();
