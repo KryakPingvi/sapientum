@@ -131,7 +131,7 @@ function sheetsModule(database, sheets) {
 }
 
 function reviewsModule(database, runtime, sheets) {
-  const photos = new PhotoReadLinks(sheets.sheetKey, SHEET_ISSUER, sheets.photoUrl);
+  const photos = new PhotoReadLinks(sheets.sheetKey, SHEET_ISSUER);
   const store = new PostgresReviewStore(database, (sql) => ({ tasks: new PostgresActivityReviewTasks(sql), photos }));
   return {
     migrations: ['011-review-queue.sql'],

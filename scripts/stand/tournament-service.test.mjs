@@ -31,7 +31,7 @@ test('two tournament replicas starting together on an empty database both come u
     accounts: { exists: async (id) => ['organizer', 'jury', 'author', 'leader', 'rep'].includes(id) },
     authenticator: { authenticate: async () => ({ userId: 'organizer' }) },
   };
-  const sheets = { sheetKey: randomBytes(32), intakeServiceKey: 'i'.repeat(40), photoUrl: 'http://127.0.0.1:3003' };
+  const sheets = { sheetKey: randomBytes(32), intakeServiceKey: 'i'.repeat(40) };
   const started = await Promise.allSettled(
     replicas.map((database) => createTournamentService(database, identity, sheets)),
   );

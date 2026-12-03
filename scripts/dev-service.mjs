@@ -43,7 +43,6 @@ const services = {
       const tournament = await createTournamentService(database, identity, {
         sheetKey: sheetKey(),
         intakeServiceKey: requireKey('DEMO_INTAKE_SERVICE_KEY'),
-        photoUrl: intakeUrls[0],
       });
       return { handler: await createTournamentHandler(tournament, identity, port, { intakeUrls }) };
     },
@@ -55,7 +54,7 @@ const services = {
       const intake = await createIntakeService(database, {
         sheetKey: sheetKey(),
         issuer: SHEET_ISSUER,
-        tournamentUrl: process.env.DEMO_INTAKE_TOURNAMENT_URL ?? tournamentOrigins[0],
+        tournamentUrls: tournamentOrigins,
         serviceKey: requireKey('DEMO_INTAKE_SERVICE_KEY'),
       });
       const outbox = new AbortController();

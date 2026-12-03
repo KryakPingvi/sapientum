@@ -405,6 +405,7 @@
     const base = '/tournaments/' + tournament + '/reviews';
     let token = '',
       csrf = '',
+      intakeUrls = [],
       card = null,
       pending = null,
       busy = false,
@@ -502,6 +503,23 @@
       $('empty-text').textContent = text;
     }
 
+    function showPhoto(sources) {
+      const photo = $('photo');
+      const [first = '', ...rest] = sources;
+      photo.onload = () => {
+        const index = intakeUrls.findIndex((origin) => first.startsWith(origin + '/'));
+        if (index > 0) intakeUrls = [...intakeUrls.slice(index), ...intakeUrls.slice(0, index)];
+      };
+      photo.onerror = () => {
+        if (photo.src !== first) return;
+        if (rest.length) showPhoto(rest);
+        else say('Фото не загрузилось: копии приёма не отвечают.', true);
+      };
+      photo.src = first;
+      $('photo-link').href = first || '#';
+      if (!first) say('Фото не загрузилось: стенд не назвал адреса приёма.', true);
+    }
+
     function render(response) {
       card = response.card;
       queueEmpty = !card;
@@ -514,9 +532,11 @@
       }
       $('empty').hidden = true;
       $('card').hidden = false;
-      const url = safeUrl(card.photoUrl);
-      $('photo').src = url;
-      $('photo-link').href = url || '#';
+      showPhoto(
+        card.photoUrl.startsWith('/photos/')
+          ? intakeUrls.map((origin) => safeUrl(origin + card.photoUrl)).filter(Boolean)
+          : [],
+      );
       $('activity-name').textContent = card.activityName;
       $('task-code').textContent = card.taskCode;
       $('blank-code').textContent = card.blankCode;
@@ -805,7 +825,7 @@
 
     (async () => {
       try {
-        csrf = (await call('/dev/context')).csrf;
+        ({ csrf, intakeUrls = [] } = await call('/dev/context'));
       } catch {
         say('Стенд недоступен: страница работает только с запущенным сервером.', true);
       }

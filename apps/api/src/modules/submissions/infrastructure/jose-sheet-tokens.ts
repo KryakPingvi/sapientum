@@ -48,22 +48,19 @@ export class JoseUploadTickets implements UploadTickets {
 
 export class PhotoReadLinks implements ReviewPhotoLinks {
   private readonly signer: SheetTokenSigner;
-  private readonly intakeUrl: string;
 
   constructor(
     key: Uint8Array,
     issuer: string,
-    intakeUrl: string,
     private readonly clock: () => Date = () => new Date(),
   ) {
     this.signer = new SheetTokenSigner(key, issuer);
-    this.intakeUrl = new URL(intakeUrl).href.replace(/\/+$/, '');
   }
 
   async issuePhotoReadLink(photoId: string): Promise<string> {
     requireSheetId(photoId, 'photoId');
     const now = this.clock();
     const token = await this.signer.sign(PHOTO_LINK_TYPE, photoId, now, new Date(now.getTime() + PHOTO_LINK_MS));
-    return `${this.intakeUrl}/photos/${encodeURIComponent(photoId)}?access=${token}`;
+    return `/photos/${encodeURIComponent(photoId)}?access=${token}`;
   }
 }

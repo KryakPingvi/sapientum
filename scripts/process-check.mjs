@@ -371,6 +371,32 @@ async function intakeRows(query, values) {
   }
 }
 
+async function cardFor(replica, jury, filter, sheetId) {
+  let next = await call(replica, `${GAME}/reviews/next`, 'POST', filter, jury);
+  for (let i = 0; i < 5 && next.body.card && next.body.card.sheetId !== sheetId; i++) {
+    const revoked = await call(
+      0,
+      `${GAME}/reviews/${next.body.card.sheetId}/revoke`,
+      'POST',
+      { reviewerId: 'jury' },
+      stand.adminToken,
+    );
+    assert.equal(revoked.status, 200);
+    next = await call(replica, `${GAME}/reviews/next`, 'POST', filter, jury);
+  }
+  assert.equal(next.body.card?.sheetId, sheetId, JSON.stringify(next.body));
+  return next.body.card;
+}
+
+async function judge(replica, jury, filter, card, verdict) {
+  const judged = await call(replica, `${GAME}/reviews/${card.sheetId}/verdict`, 'POST', { ...filter, verdict }, jury);
+  assert.equal(judged.status, 200, JSON.stringify(judged.body));
+  const { rows } = await withTournamentClient((client) =>
+    client.query('SELECT verdict FROM review_items WHERE sheet_id = $1', [card.sheetId]),
+  );
+  assert.deepEqual(rows, [{ verdict }]);
+}
+
 async function sheetTravelsAcrossReplicasAndIntakeCopies(rep, jury, author) {
   stand.gameActivity = await runningGameActivity(author);
   const granted = await reserve(0, rep, stand.gameActivity, GAME_TEAMS[0], 0);
@@ -380,36 +406,35 @@ async function sheetTravelsAcrossReplicasAndIntakeCopies(rep, jury, author) {
   const submitted = await sheetState(1, rep, granted.sheet.id, (sheet) => sheet.state !== 'awaiting-photo');
   assert.equal(submitted.state, 'submitted');
   const filter = { activityId: stand.gameActivity, teamIds: [GAME_TEAMS[0]], taskCodes: [granted.sheet.taskCode] };
-  let next = await call(1, `${GAME}/reviews/next`, 'POST', filter, jury);
-  for (let i = 0; i < 5 && next.body.card && next.body.card.sheetId !== granted.sheet.id; i++) {
-    const revoked = await call(
-      0,
-      `${GAME}/reviews/${next.body.card.sheetId}/revoke`,
-      'POST',
-      { reviewerId: 'jury' },
-      stand.adminToken,
-    );
-    assert.equal(revoked.status, 200);
-    next = await call(1, `${GAME}/reviews/next`, 'POST', filter, jury);
+  const card = await cardFor(1, jury, filter, granted.sheet.id);
+  assert.ok(card.photoUrl.startsWith('/photos/'), card.photoUrl);
+  for (const origin of intakeOrigins) {
+    const read = await fetch(origin + card.photoUrl);
+    assert.equal(read.status, 200);
+    assert.deepEqual(Buffer.from(await read.arrayBuffer()), photo);
   }
-  const card = next.body.card;
-  assert.equal(card?.sheetId, granted.sheet.id, JSON.stringify(next.body));
-  assert.ok(card.photoUrl.startsWith(intakeOrigins[0] + '/photos/'), card.photoUrl);
-  const read = await fetch(card.photoUrl);
-  assert.equal(read.status, 200);
-  assert.deepEqual(Buffer.from(await read.arrayBuffer()), photo);
-  const verdict = await call(
-    1,
-    `${GAME}/reviews/${card.sheetId}/verdict`,
-    'POST',
-    { ...filter, verdict: 'correct' },
-    jury,
-  );
-  assert.equal(verdict.status, 200, JSON.stringify(verdict.body));
-  const { rows } = await withTournamentClient((client) =>
-    client.query('SELECT verdict FROM review_items WHERE sheet_id = $1', [card.sheetId]),
-  );
-  assert.deepEqual(rows, [{ verdict: 'correct' }]);
+  await judge(1, jury, filter, card, 'correct');
+}
+
+async function juryReadsPhotoFromSecondCopyWhileFirstIsStopped(rep, jury) {
+  await stop(intakes[0].child);
+  try {
+    const granted = await reserve(0, rep, stand.gameActivity, GAME_TEAMS[1], 0);
+    const photo = jpeg(32 * 1024);
+    await assert.rejects(upload(0, granted, photo));
+    assert.equal((await upload(1, granted, photo)).status, 201);
+    const submitted = await sheetState(0, rep, granted.sheet.id, (sheet) => sheet.state !== 'awaiting-photo');
+    assert.equal(submitted.state, 'submitted');
+    const filter = { activityId: stand.gameActivity, teamIds: [GAME_TEAMS[1]], taskCodes: [granted.sheet.taskCode] };
+    const card = await cardFor(0, jury, filter, granted.sheet.id);
+    await assert.rejects(fetch(intakeOrigins[0] + card.photoUrl, { signal: AbortSignal.timeout(5000) }));
+    const read = await fetch(intakeOrigins[1] + card.photoUrl);
+    assert.equal(read.status, 200);
+    assert.deepEqual(Buffer.from(await read.arrayBuffer()), photo);
+    await judge(0, jury, filter, card, 'wrong');
+  } finally {
+    await startIntake(0);
+  }
 }
 
 async function tournamentWorksWhileIntakeIsStopped(rep, jury) {
@@ -447,9 +472,27 @@ async function tournamentWorksWhileIntakeIsStopped(rep, jury) {
   );
 }
 
+async function photoReachesTheOtherReplicaWhileOneIsStopped(rep) {
+  const granted = await reserve(1, rep, stand.gameActivity, GAME_TEAMS[1], 1);
+  await stop(tournamentReplicas[0].child);
+  try {
+    const logged = intakes.map((instance) => instance.output().length);
+    assert.equal((await upload(0, granted, jpeg(2048))).status, 201);
+    const submitted = await sheetState(1, rep, granted.sheet.id, (sheet) => sheet.state !== 'awaiting-photo', 10000);
+    assert.equal(submitted.state, 'submitted');
+    const [photo] = await intakeRows('SELECT state FROM intake_photos WHERE sheet_id = $1', [granted.sheet.id]);
+    assert.equal(photo.state, 'accepted');
+    const reports = intakes.map((instance, index) => instance.output().slice(logged[index])).join('');
+    assert.match(reports, /intake outbox \{"accepted":1/);
+    assert.doesNotMatch(reports, /"failed":[1-9]/);
+  } finally {
+    await restartTournament(0);
+  }
+}
+
 async function photoWaitsForStoppedTournament(rep) {
   const granted = await reserve(1, rep, stand.gameActivity, GAME_TEAMS[0], 2);
-  await stop(tournamentReplicas[0].child);
+  await Promise.all(tournamentReplicas.map((replica) => stop(replica.child)));
   assert.equal((await upload(0, granted, jpeg(2048))).status, 201);
   const [photo] = await intakeRows('SELECT uploaded_at FROM intake_photos WHERE sheet_id = $1', [granted.sheet.id]);
   for (let i = 0; i < 50; i++) {
@@ -461,9 +504,12 @@ async function photoWaitsForStoppedTournament(rep) {
     granted.sheet.id,
   ]);
   assert.ok(outbox.attempts >= 2 && outbox.last_error, JSON.stringify(outbox));
-  assert.equal((await sheetState(1, rep, granted.sheet.id, () => true)).state, 'awaiting-photo');
+  const { rows: waiting } = await withTournamentClient((client) =>
+    client.query('SELECT state FROM answer_sheets WHERE id = $1', [granted.sheet.id]),
+  );
+  assert.deepEqual(waiting, [{ state: 'awaiting-photo' }]);
   const restartedAt = new Date();
-  await restartTournament(0);
+  await Promise.all([restartTournament(0), restartTournament(1)]);
   const submitted = await sheetState(1, rep, granted.sheet.id, (sheet) => sheet.state !== 'awaiting-photo', 70000);
   assert.equal(submitted.state, 'submitted');
   assert.equal(submitted.submittedAt, photo.uploaded_at.toISOString());
@@ -714,7 +760,7 @@ const scenarios = [
   ['login attempts are limited per account and in parallel', loginAttemptsAreLimited],
   ['role revocation waits for an admitted confirmation', roleRevocationWaitsForAdmittedConfirmation],
   [
-    'a sheet reserved on replica 0 goes through intake copy 1 to the jury on replica 1, its photo is read from copy 0',
+    'a sheet reserved on replica 0 goes through intake copy 1 to the jury on replica 1, one photo link reads from both copies',
     () => withSignedIn(['rep', 'jury', 'author'], sheetTravelsAcrossReplicasAndIntakeCopies),
   ],
   [
@@ -722,7 +768,15 @@ const scenarios = [
     () => withSignedIn(['rep', 'jury'], tournamentWorksWhileIntakeIsStopped),
   ],
   [
-    'with the tournament replica stopped intake keeps the photo and delivers it with its upload time after restart',
+    'with intake copy 0 stopped the phone sends to copy 1 and the jury reads the photo from copy 1',
+    () => withSignedIn(['rep', 'jury'], juryReadsPhotoFromSecondCopyWhileFirstIsStopped),
+  ],
+  [
+    'with tournament replica 0 stopped intake delivers the photo to replica 1 on the first attempt',
+    () => withSignedIn(['rep'], photoReachesTheOtherReplicaWhileOneIsStopped),
+  ],
+  [
+    'with both tournament replicas stopped intake keeps the photo and delivers it with its upload time after restart',
     () => withSignedIn(['rep'], photoWaitsForStoppedTournament),
   ],
   [

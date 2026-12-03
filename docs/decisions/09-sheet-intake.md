@@ -20,7 +20,7 @@
 
 **Последствия.** Появился третий сервис со своей базой и сетевым протоколом. На стенде он работает двумя копиями (3003 и 3004) с общей базой, у связки «приём → турнир» свой служебный ключ. Межпроцессная проверка проводит бланк от резерва на одной реплике турнира через другую копию приёма до вердикта жюри, проверяет работу турнира без приёма и доставку после остановки турнира; замер «одна копия против двух» лежит в [performance.md](../performance.md).
 
-**Решили сами.** На стенде у связки «приём → турнир» свой служебный ключ (`DEMO_INTAKE_SERVICE_KEY`): утечка ключа идентификации не даёт права сдавать бланки, и наоборот. Копии приёма доставляют в одну реплику турнира (3000), ссылки на фото для жюри подписываются на первую копию приёма: сетевого балансировщика на стенде нет. Страница телефона сама переходит на другую копию приёма, если первая не отвечает или отвечает 5xx. Межпроцессная проверка играет в отдельном начатом турнире `check-game`, чтобы её бланки не попадали в очередь жюри Демоигры.
+**Решили сами.** На стенде у связки «приём → турнир» свой служебный ключ (`DEMO_INTAKE_SERVICE_KEY`): утечка ключа идентификации не даёт права сдавать бланки, и наоборот. Сетевого балансировщика на стенде нет, поэтому копию выбирает тот, кто звонит. Ссылка на фото в карточке жюри не называет копию приёма: это путь `/photos/<photoId>?access=<токен>`, и токен подходит к любой копии. Адреса копий страницы берут из `/dev/context` турнира (`intakeUrls`). Страница телефона отправляет фото в первую копию, страница жюри грузит фото с первой; если копия не отвечает или отвечает 5xx, обе пробуют следующую. Доставка «фото готово» знает обе реплики турнира: при отказе соединения, таймауте или ответе 5xx тот же вызов уходит в другую реплику, и ответившая реплика становится первой. Ответ 4xx, кроме 409, на другую реплику не переносится: настройки у реплик общие, и ответ будет тем же. Межпроцессная проверка играет в отдельном начатом турнире `check-game`, чтобы её бланки не попадали в очередь жюри Демоигры.
 
 **Реализация.** `intake/application/intake-service.ts`, `intake/infrastructure/postgres-intake-store.ts`, `010-intake.sql`. Стенд: `scripts/dev-service.mjs` (сервис `intake`), `scripts/stand/tournament-service.mjs`, `scripts/stand/tournament-http.mjs`.
 
@@ -77,7 +77,7 @@
 
 **Реализация.** `submissions/infrastructure/jose-sheet-tokens.ts`, `intake/infrastructure/jose-intake-tokens.ts`, `packages/contracts/src/sheets.ts`.
 
-**Проверка.** `only a representative of this tournament reserves a blank for an eligible team in a running activity`, `upload refuses missing, foreign, expired and mistyped tickets before reading the body`, `a signed photo link serves the JPEG privately and expires after five minutes`.
+**Проверка.** `only a representative of this tournament reserves a blank for an eligible team in a running activity`, `upload refuses missing, foreign, expired and mistyped tickets before reading the body`, `a signed photo link names no intake copy, serves the JPEG privately and expires after five minutes`.
 
 ## 5. Исходящая очередь в сервисе приёма
 
@@ -93,7 +93,7 @@
 
 **Реализация.** `intake/application/outbox-dispatcher.ts`, `intake/infrastructure/postgres-intake-store.ts`, `intake/infrastructure/http-tournament-sheets.ts`, `submissions/http/internal-sheet-routes.ts`.
 
-**Проверка.** `a dispatcher skips an outbox row locked by another copy instead of waiting for it`, `tournament outage keeps the photo and retries it with a growing, capped delay`, `retry delays are spread below the capped exponential delay, also after thousands of attempts`, `one failing settlement does not abort the other deliveries of the batch`, `a tournament refusal marks the photo rejected, stops retrying and keeps the photo`, `photo delivery reaches the tournament over HTTP, keeps the upload time through a long outage and a repeated request, and is not queued twice`, `concurrent repeated photo ready calls from intake copies queue the sheet only once`, `a team blocked in the middle of a submission gets the sheet rejected instead of queued`, `internal photo ready route requires the service key, is idempotent and refuses rejected sheets`.
+**Проверка.** `a dispatcher skips an outbox row locked by another copy instead of waiting for it`, `tournament outage keeps the photo and retries it with a growing, capped delay`, `retry delays are spread below the capped exponential delay, also after thousands of attempts`, `one failing settlement does not abort the other deliveries of the batch`, `a tournament refusal marks the photo rejected, stops retrying and keeps the photo`, `photo delivery reaches the tournament over HTTP, moves to the next replica on a network failure or 5xx, keeps the upload time through a long outage and a repeated request, and is not queued twice`, `concurrent repeated photo ready calls from intake copies queue the sheet only once`, `a team blocked in the middle of a submission gets the sheet rejected instead of queued`, `internal photo ready route requires the service key, is idempotent and refuses rejected sheets`.
 
 ## 6. Размер и формат проверяются по байтам, ужимает телефон
 
@@ -133,4 +133,4 @@
 
 **Реализация.** `AnswerSheet.receivePhoto`, `requireInstant`, `SubmissionService.photoReady`, `010-intake.sql` (`intake_outbox.uploaded_at`), `HttpTournamentSheets.photoReady`.
 
-**Проверка.** `a sheet is submitted at its upload time, never before its reservation, and a late upload is refused`, `photo delivery reaches the tournament over HTTP, keeps the upload time through a long outage and a repeated request, and is not queued twice`, `reservation rejects invalid identifiers and codes before writing anything`.
+**Проверка.** `a sheet is submitted at its upload time, never before its reservation, and a late upload is refused`, `photo delivery reaches the tournament over HTTP, moves to the next replica on a network failure or 5xx, keeps the upload time through a long outage and a repeated request, and is not queued twice`, `reservation rejects invalid identifiers and codes before writing anything`.

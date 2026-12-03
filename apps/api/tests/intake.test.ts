@@ -145,7 +145,7 @@ test('upload refuses missing, foreign, expired and mistyped tickets before readi
   const { routes, ticketFor, tick, query, clock } = await intakeFixture(t);
   const foreignKey = new JoseUploadTickets(randomBytes(32), issuer);
   const foreignIssuer = new JoseUploadTickets(key, 'someone-else');
-  const link = new PhotoReadLinks(key, issuer, 'http://127.0.0.1:3003', () => clock.now);
+  const link = new PhotoReadLinks(key, issuer, () => clock.now);
   const expiry = new Date(clock.now.getTime() + 60_000);
   const shortTicket = await ticketFor('sheet-1', 1000);
   const authorizations = [
@@ -155,7 +155,7 @@ test('upload refuses missing, foreign, expired and mistyped tickets before readi
     `Bearer ${await ticketFor('sheet-2')}`,
     `Bearer ${await foreignKey.issue('sheet-1', clock.now, expiry)}`,
     `Bearer ${await foreignIssuer.issue('sheet-1', clock.now, expiry)}`,
-    `Bearer ${new URL(await link.issuePhotoReadLink('sheet-1')).searchParams.get('access')}`,
+    `Bearer ${new URL(await link.issuePhotoReadLink('sheet-1'), 'http://intake.test').searchParams.get('access')}`,
     'Bearer not-a-token',
   ];
   tick(1000);
@@ -203,13 +203,14 @@ test('upload stops reading past 3 MB, accepts exactly 3 MB and checks the JPEG s
   );
 });
 
-test('a signed photo link serves the JPEG privately and expires after five minutes', async (t) => {
+test('a signed photo link names no intake copy, serves the JPEG privately and expires after five minutes', async (t) => {
   const { routes, upload, tick, clock, service, ticketFor } = await intakeFixture(t);
   const bytes = jpeg(500, 9);
   const { photoId } = (await upload('sheet-1', bytes)).body as { photoId: string };
-  const links = new PhotoReadLinks(key, issuer, 'http://127.0.0.1:3003/', () => clock.now);
-  const link = new URL(await links.issuePhotoReadLink(photoId));
-  assert.equal(link.origin + link.pathname, `http://127.0.0.1:3003/photos/${photoId}`);
+  const links = new PhotoReadLinks(key, issuer, () => clock.now);
+  const path = await links.issuePhotoReadLink(photoId);
+  assert.ok(path.startsWith(`/photos/${photoId}?access=`), path);
+  const link = new URL(path, 'http://intake.test');
   const get = (url: string): IntakeHttpRequest => ({
     method: 'GET',
     url,
@@ -228,7 +229,7 @@ test('a signed photo link serves the JPEG privately and expires after five minut
   assert.equal((await routes(get(`/photos/other${link.search}`))).status, 401);
   const ticketAsLink = await ticketFor(photoId);
   assert.equal((await routes(get(`/photos/${photoId}?access=${ticketAsLink}`))).status, 401);
-  const ghost = new URL(await links.issuePhotoReadLink('ghost'));
+  const ghost = new URL(await links.issuePhotoReadLink('ghost'), 'http://intake.test');
   assert.equal((await routes(get(ghost.pathname + ghost.search))).status, 404);
   tick(PHOTO_LINK_MS);
   assert.equal((await routes(get(link.pathname + link.search))).status, 401);
@@ -261,9 +262,8 @@ test('intake HTTP adapter rejects unknown routes, methods, bad encoding and reth
   assert.throws(() => new JoseIntakeTokens(randomBytes(31), issuer), isError('INVALID_INPUT'));
   assert.throws(() => new JoseIntakeTokens(key, ' '), isError('INVALID_INPUT'));
   assert.throws(() => new JoseUploadTickets(randomBytes(31), issuer), SubmissionError);
-  assert.throws(() => new PhotoReadLinks(key, '', 'http://127.0.0.1:3003'), SubmissionError);
-  assert.throws(() => new PhotoReadLinks(key, issuer, 'not a url'), TypeError);
-  const live = new URL(await new PhotoReadLinks(key, issuer, 'http://127.0.0.1:3003').issuePhotoReadLink('p 1'));
+  assert.throws(() => new PhotoReadLinks(key, ''), SubmissionError);
+  const live = new URL(await new PhotoReadLinks(key, issuer).issuePhotoReadLink('p 1'), 'http://intake.test');
   assert.equal(live.pathname, '/photos/p%201');
   assert.equal(await tokens.verifyRead(live.searchParams.get('access')!, new Date()), 'p 1');
 });
@@ -479,7 +479,7 @@ async function serve(handler: (request: IncomingMessage, response: ServerRespons
   return { url, close };
 }
 
-test('photo delivery reaches the tournament over HTTP, keeps the upload time through a long outage and a repeated request, and is not queued twice', async (t) => {
+test('photo delivery reaches the tournament over HTTP, moves to the next replica on a network failure or 5xx, keeps the upload time through a long outage and a repeated request, and is not queued twice', async (t) => {
   const tournamentDb = await testSchema(t, ...sheetMigrations);
   const { upload, store, now, query, tick } = await intakeFixture(t);
   const tournamentId = `t-${randomUUID()}`;
@@ -544,20 +544,28 @@ test('photo delivery reaches the tournament over HTTP, keeps the upload time thr
   const retryNow = () => query('UPDATE intake_outbox SET next_attempt_at = $1', [now()]);
   const down = await serve(() => {});
   await down.close();
-  assert.deepEqual(await deliver(new HttpTournamentSheets(down.url, serviceKey)), {
+  let busyHits = 0;
+  const busy = await serve((_request, response) => {
+    busyHits++;
+    response.writeHead(503).end();
+  });
+  t.after(busy.close);
+  assert.deepEqual(await deliver(new HttpTournamentSheets([down.url], serviceKey)), {
     accepted: 0,
     rejected: 0,
     failed: 2,
     errors: [],
   });
   await retryNow();
-  assert.equal((await deliver(new HttpTournamentSheets(tournamentServer.url, 'w'.repeat(40)))).failed, 2);
+  assert.equal((await deliver(new HttpTournamentSheets([tournamentServer.url, busy.url], 'w'.repeat(40)))).failed, 2);
+  assert.equal(busyHits, 0);
   mode = 'unavailable';
   await retryNow();
-  assert.equal((await deliver(new HttpTournamentSheets(tournamentServer.url, serviceKey))).failed, 2);
+  assert.equal((await deliver(new HttpTournamentSheets([tournamentServer.url, down.url], serviceKey))).failed, 2);
   mode = 'hang';
   await retryNow();
-  assert.equal((await deliver(new HttpTournamentSheets(tournamentServer.url, serviceKey, 100))).failed, 2);
+  assert.equal((await deliver(new HttpTournamentSheets([busy.url, tournamentServer.url], serviceKey, 100))).failed, 2);
+  busyHits = 0;
   const errors = await query<{ last_error: string }>('SELECT last_error FROM intake_outbox');
   assert.ok(errors.every((row) => /aborted|timeout/i.test(row.last_error)));
   assert.deepEqual(await query<{ state: string }>("SELECT state FROM intake_photos WHERE state <> 'pending'"), []);
@@ -571,8 +579,9 @@ test('photo delivery reaches the tournament over HTTP, keeps the upload time thr
   assert.equal((repeated.body as { state: string }).state, 'pending');
   mode = 'ok';
   await retryNow();
-  const client = new HttpTournamentSheets(`${tournamentServer.url}/`, serviceKey);
+  const client = new HttpTournamentSheets([busy.url, `${tournamentServer.url}/`], serviceKey);
   assert.deepEqual(await deliver(client), { accepted: 1, rejected: 1, failed: 0, errors: [] });
+  assert.equal(busyHits, 2);
   const states = await query<{ sheet_id: string; state: string }>('SELECT sheet_id, state FROM intake_photos');
   assert.deepEqual(
     new Map(states.map((row) => [row.sheet_id, row.state])),
@@ -593,9 +602,11 @@ test('photo delivery reaches the tournament over HTTP, keeps the upload time thr
   assert.equal(now().toISOString(), '2026-12-03T10:30:00.000Z');
   assert.equal(await client.photoReady(accepted.sheet.id, photo!.id, photo!.uploaded_at), 'accepted');
   assert.equal(await client.photoReady(refused.sheet.id, 'any', photo!.uploaded_at), 'rejected');
+  assert.equal(busyHits, 2);
   assert.deepEqual(
     (await reviewItems(tournamentDb.database)).map((item) => [item.sheetId, item.photoId, item.submittedAt]),
     [[accepted.sheet.id, photo!.id, '2026-12-03T10:00:00.000Z']],
   );
-  assert.throws(() => new HttpTournamentSheets(tournamentServer.url, 'short'), /at least 32/);
+  assert.throws(() => new HttpTournamentSheets([tournamentServer.url], 'short'), /at least 32/);
+  assert.throws(() => new HttpTournamentSheets([], serviceKey), /At least one tournament address/);
 });
