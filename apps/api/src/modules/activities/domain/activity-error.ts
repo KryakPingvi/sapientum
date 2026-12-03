@@ -4,7 +4,11 @@ export type ActivityErrorCode =
   | 'TOURNAMENT_FINISHED'
   | 'NOT_FOUND'
   | 'TASK_NOT_FOUND'
-  | 'VERSION_CONFLICT';
+  | 'VERSION_CONFLICT'
+  | 'NOT_DRAFT'
+  | 'INVALID_TRANSITION'
+  | 'TASKS_INCOMPLETE'
+  | 'TOURNAMENT_NOT_STARTED';
 
 export class ActivityError extends Error {
   constructor(

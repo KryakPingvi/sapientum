@@ -1,6 +1,6 @@
 export const ACTIVITY_TYPES = ['bonuses', 'domino', 'crosses'] as const;
 export type ActivityType = (typeof ACTIVITY_TYPES)[number];
-export const ACTIVITY_STATUSES = ['draft'] as const;
+export const ACTIVITY_STATUSES = ['draft', 'planned', 'running'] as const;
 export type ActivityStatus = (typeof ACTIVITY_STATUSES)[number];
 
 export interface PublicActivityDto {
@@ -45,4 +45,20 @@ export interface SwapTasksRequest {
   second: string;
   firstVersion: number;
   secondVersion: number;
+}
+
+export interface ActivityTransitionDto {
+  readonly from: ActivityStatus;
+  readonly to: ActivityStatus;
+  readonly actorId: string;
+  readonly at: string;
+}
+
+export interface ActivityJournalPage {
+  readonly items: readonly ActivityTransitionDto[];
+  readonly nextCursor: string | null;
+}
+
+export interface ChangeActivityStatusRequest {
+  status: ActivityStatus;
 }
