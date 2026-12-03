@@ -43,4 +43,4 @@
 
 **Реализация.** `crosses.score`, `neighbours` в `src/crosses/crosses.ts`.
 
-**Проверка.** `a correct cell earns one plus its correct side neighbours and raises their points retroactively`, `a fully solved crosses board scores corners 3, edges 4 and inner cells 5`, `crosses points do not depend on the order of submissions or verdicts`. Последний тест перебирает все 720 порядков сдачи шести клеток и все 720 порядков их проверки.
+**Проверка.** `a correct cell earns one plus its correct side neighbours and raises their points retroactively`, `a fully solved crosses board scores corners 3, edges 4 and inner cells 5`, `crosses points do not depend on the order of submissions or verdicts`. Последний тест перебирает все 720 порядков шести клеток. Для каждого порядка очки бланков, сданных в этом порядке, сверяются с итогом. Затем в том же порядке по одному ставятся вердикты, и после каждого очки сверяются с отдельным подсчётом по расстоянию между клетками.
