@@ -23,6 +23,8 @@ const env = {
   ...process.env,
   DEMO_SERVICE_KEY: randomBytes(32).toString('hex'),
   DEMO_JWT_KEY_BASE64: randomBytes(32).toString('base64'),
+  DEMO_SHEET_KEY_BASE64: randomBytes(32).toString('base64'),
+  DEMO_INTAKE_SERVICE_KEY: randomBytes(32).toString('hex'),
 };
 const children = [];
 let stopping = false;
@@ -32,12 +34,16 @@ function stop(code = 0) {
   for (const child of children) child.kill();
   process.exitCode = code;
 }
-const start = (role) => {
-  const child = spawn(process.execPath, ['scripts/dev-service.mjs', role], { cwd: root, env, stdio: 'inherit' });
+const start = (role, port) => {
+  const child = spawn(process.execPath, ['scripts/dev-service.mjs', role], {
+    cwd: root,
+    env: { ...env, ...(port ? { DEMO_PORT: String(port) } : {}) },
+    stdio: 'inherit',
+  });
   children.push(child);
   child.on('exit', (code, signal) => {
     if (!stopping) {
-      console.error(`${role} stopped (${code ?? signal})`);
+      console.error(`${role}${port ? ' ' + port : ''} stopped (${code ?? signal})`);
       stop(code || 1);
     }
   });
@@ -67,6 +73,10 @@ if (!ready) {
   throw new Error('Identity service did not start');
 }
 start('tournament');
+start('intake', 3003);
+start('intake', 3004);
 console.log(
-  'Open http://127.0.0.1:3000 - organizer / leader / jury / author, password demo12345. Ctrl+C stops both processes.',
+  'Open http://127.0.0.1:3000 - organizer / leader / jury / author / rep, password demo12345. ' +
+    'Phone page: http://127.0.0.1:3000/phone (rep), jury page: http://127.0.0.1:3000/jury (jury). ' +
+    'Ctrl+C stops all processes.',
 );

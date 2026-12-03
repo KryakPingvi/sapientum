@@ -216,7 +216,7 @@
     const MAX_BYTES = 3 * 1024 * 1024;
     const QUALITIES = [0.8, 0.6];
     const params = new URLSearchParams(location.search);
-    const tournamentId = params.get('tournament') || 'demo';
+    const tournamentId = params.get('tournament') || 'game';
     const TEXT = {
       offline: 'Нет сети. Проверьте связь и повторите.',
       server: 'Сервер не ответил. Повторите чуть позже.',
@@ -255,7 +255,7 @@
     const teams = new Map();
     let csrf = '';
     let token = '';
-    let intakeUrl = '';
+    let intakeUrls = [];
     let photo = null;
     let pending = null;
 
@@ -283,6 +283,26 @@
       } catch {
         throw new Problem(TEXT.offline);
       }
+    }
+    async function upload(sheet) {
+      let failure = new Problem(TEXT.offline);
+      for (const [index, url] of intakeUrls.entries()) {
+        try {
+          const response = await send(`${url}/sheets/${encodeURIComponent(sheet.sheet.id)}/photo`, {
+            method: 'PUT',
+            headers: { Authorization: 'Bearer ' + sheet.ticket, 'Content-Type': 'image/jpeg' },
+            body: photo.blob,
+          });
+          if (response.status < 500) {
+            if (index > 0) intakeUrls = [...intakeUrls.slice(index), ...intakeUrls.slice(0, index)];
+            return response;
+          }
+          failure = problem(response.status, (await response.json().catch(() => null))?.code);
+        } catch (error) {
+          failure = error;
+        }
+      }
+      throw failure;
     }
     async function call(path, method = 'GET', body, retry = true) {
       const headers = { 'X-CSRF-Token': csrf };
@@ -472,11 +492,7 @@
         pending = { key, ...granted };
       }
       say('sheet-message', 'Отправляем фото…');
-      const response = await send(`${intakeUrl}/sheets/${encodeURIComponent(pending.sheet.id)}/photo`, {
-        method: 'PUT',
-        headers: { Authorization: 'Bearer ' + pending.ticket, 'Content-Type': 'image/jpeg' },
-        body: photo.blob,
-      });
+      const response = await upload(pending);
       const data = await response.json().catch(() => null);
       if (!response.ok) {
         if (response.status === 401 || response.status === 404) pending = null;
@@ -500,7 +516,7 @@
       const data = await response.json().catch(() => null);
       if (!response.ok) throw problem(response.status, data?.code);
       csrf = data.csrf;
-      intakeUrl = data.intakeUrl ?? '';
+      intakeUrls = data.intakeUrls ?? [];
     })();
   </script>
 </html>

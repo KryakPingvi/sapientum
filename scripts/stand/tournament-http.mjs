@@ -22,24 +22,42 @@ async function proxyAuth(identity, request, response, base) {
   return result;
 }
 
-export async function createTournamentHandler(tournament, identity, port) {
+export async function createTournamentHandler(tournament, identity, port, { intakeUrls }) {
   const origin = `http://127.0.0.1:${port}`;
   const csrf = randomBytes(32).toString('hex');
-  const page = await readFile(new URL('../manual-check.html', import.meta.url));
+  const pages = new Map(
+    await Promise.all(
+      [
+        ['/', 'manual-check.html'],
+        ['/phone', 'phone.html'],
+        ['/jury', 'jury.html'],
+      ].map(async ([path, file]) => [path, await readFile(new URL('../' + file, import.meta.url))]),
+    ),
+  );
   return async (request, response) => {
     try {
       if (request.headers.host !== `127.0.0.1:${port}`) return sendJson(response, 403, { code: 'INVALID_HOST' });
       const path = new URL(request.url, origin).pathname;
       const method = request.method;
-      if (method === 'GET' && path === '/') {
+      if (method === 'GET' && pages.has(path)) {
         response.writeHead(200, {
           'Content-Type': 'text/html; charset=utf-8',
           'Cache-Control': 'no-store',
           'X-Content-Type-Options': 'nosniff',
         });
-        return response.end(page);
+        return response.end(pages.get(path));
       }
-      if (method === 'GET' && path === '/dev/context') return sendJson(response, 200, { csrf });
+      if (method === 'GET' && path === '/dev/context') return sendJson(response, 200, { csrf, intakeUrls });
+      const internal = path.startsWith('/internal/') ? tournament.internal(path) : null;
+      if (internal) {
+        const result = await internal({
+          method,
+          url: request.url,
+          body: await readJson(request),
+          serviceKey: request.headers['x-service-key'] ?? null,
+        });
+        return sendJson(response, result.status, result.body);
+      }
       const csrfVerified = request.headers.origin === origin && request.headers['x-csrf-token'] === csrf;
       if (!['GET', 'HEAD'].includes(method) && !csrfVerified) return sendJson(response, 403, { code: 'CSRF_REJECTED' });
       const base = {

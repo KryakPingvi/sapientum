@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { PostgresDatabase } from '../../apps/api/dist/src/infrastructure/postgres.js';
 import { createTournamentService } from './tournament-service.mjs';
@@ -17,7 +17,7 @@ async function admin(sql) {
   }
 }
 
-test('two tournament replicas starting together on an empty database both come up with one open demo tournament and one committee', async (t) => {
+test('two tournament replicas starting together on an empty database both come up with one open demo tournament, one committee and one running demo game', async (t) => {
   const schema = `stand_${randomUUID().replaceAll('-', '')}`;
   await admin(`CREATE SCHEMA ${schema}`);
   const replicas = [1, 2].map(
@@ -28,10 +28,13 @@ test('two tournament replicas starting together on an empty database both come u
     await admin(`DROP SCHEMA ${schema} CASCADE`);
   });
   const identity = {
-    accounts: { exists: async (id) => ['organizer', 'jury', 'author'].includes(id) },
+    accounts: { exists: async (id) => ['organizer', 'jury', 'author', 'leader', 'rep'].includes(id) },
     authenticator: { authenticate: async () => ({ userId: 'organizer' }) },
   };
-  const started = await Promise.allSettled(replicas.map((database) => createTournamentService(database, identity)));
+  const sheets = { sheetKey: randomBytes(32), intakeServiceKey: 'i'.repeat(40), photoUrl: 'http://127.0.0.1:3003' };
+  const started = await Promise.allSettled(
+    replicas.map((database) => createTournamentService(database, identity, sheets)),
+  );
   assert.deepEqual(
     started.map((result) => (result.status === 'rejected' ? String(result.reason) : 'started')),
     ['started', 'started'],
@@ -44,8 +47,31 @@ test('two tournament replicas starting together on an empty database both come u
     ),
   );
   assert.deepEqual(rows[0], { status: 'registration-opened', transitions: 1, members: 3 });
-  const again = await createTournamentService(replicas[1], identity);
+  const game = await replicas[0].transaction((sql) =>
+    sql.query(
+      `SELECT (SELECT status FROM tournaments WHERE id = 'game') AS status,
+        (SELECT count(*)::int FROM tournament_transitions WHERE tournament_id = 'game') AS transitions,
+        (SELECT string_agg(user_id || ':' || array_to_string(roles, ','), ' ' ORDER BY user_id)
+          FROM staff_members WHERE tournament_id = 'game' AND excluded_at IS NULL) AS members,
+        (SELECT string_agg(id || ':' || status, ' ' ORDER BY id) FROM teams WHERE tournament_id = 'game') AS teams,
+        (SELECT string_agg(id || ':' || type || ':' || status, ' ') FROM activities WHERE tournament_id = 'game') AS activities,
+        (SELECT count(*)::int FROM activity_tasks WHERE activity_id = 'game-bonuses' AND statement IS NOT NULL) AS tasks,
+        (SELECT count(*)::int FROM activity_journal WHERE activity_id = 'game-bonuses') AS steps`,
+    ),
+  );
+  assert.deepEqual(game.rows[0], {
+    status: 'started',
+    transitions: 3,
+    members: 'author:author jury:jury organizer:administrator,organizer rep:representative',
+    teams: 'game-team-1:confirmed game-team-2:confirmed game-team-3:confirmed',
+    activities: 'game-bonuses:bonuses:running',
+    tasks: 24,
+    steps: 2,
+  });
+  const again = await createTournamentService(replicas[1], identity, sheets);
   assert.equal(typeof again.find, 'function');
+  assert.equal(typeof again.internal('/internal/sheets/s1/photo'), 'function');
+  assert.equal(again.internal('/internal/other'), null);
 });
 
 test('a second start does not run an applied migration again', async (t) => {

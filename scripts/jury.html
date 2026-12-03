@@ -56,6 +56,58 @@
       align-items: center;
       margin: 0;
     }
+    .picker {
+      position: relative;
+    }
+    .picker summary {
+      list-style: none;
+      cursor: pointer;
+      padding: 6px 28px 6px 10px;
+      border: 1px solid #8a96a3;
+      border-radius: 3px;
+      background: white;
+      max-width: 260px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      position: relative;
+    }
+    .picker summary::-webkit-details-marker {
+      display: none;
+    }
+    .picker summary::after {
+      content: '▾';
+      position: absolute;
+      right: 10px;
+    }
+    .picker-list {
+      position: absolute;
+      z-index: 2;
+      top: calc(100% + 4px);
+      left: 0;
+      min-width: 260px;
+      max-height: 320px;
+      overflow: auto;
+      padding: 4px 0;
+      background: white;
+      border: 1px solid #dae0e8;
+      border-radius: 4px;
+      box-shadow: 0 6px 18px rgb(24 32 43 / 14%);
+    }
+    .picker-list label {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      padding: 6px 12px;
+      cursor: pointer;
+    }
+    .picker-list label:hover {
+      background: #eef2f6;
+    }
+    .picker-list .hint {
+      padding: 6px 12px;
+      margin: 0;
+    }
     .hint {
       color: #526070;
       font-size: 14px;
@@ -284,13 +336,15 @@
       <section>
         <form id="filter">
           <select id="activity" aria-label="Активность">
-            <option value="">Все активности</option></select
-          ><input id="teams" placeholder="Команды через запятую" aria-label="Команды" size="24" /><input
-            id="tasks"
-            placeholder="Коды задач через запятую"
-            aria-label="Коды задач"
-            size="24"
-          /><button>Применить фильтр</button>
+            <option value="">Все активности</option>
+          </select>
+          <details class="picker" id="teams-picker">
+            <summary id="teams-summary" aria-label="Команды">Все команды</summary>
+            <div class="picker-list" id="teams"><p class="hint">Список команд загружается…</p></div>
+          </details>
+          <input id="tasks" placeholder="Коды задач через запятую" aria-label="Коды задач" size="24" /><button>
+            Применить фильтр
+          </button>
           <span class="hint">Пустое поле: все.</span>
         </form>
       </section>
@@ -342,7 +396,7 @@
     </div>
   </main>
   <script>
-    const tournament = 'demo';
+    const tournament = new URLSearchParams(location.search).get('tournament') || 'game';
     const base = '/tournaments/' + tournament + '/reviews';
     let token = '',
       csrf = '',
@@ -396,6 +450,13 @@
       return data;
     }
 
+    function chosenTeams() {
+      return [...$('teams').querySelectorAll('input:checked')].map((box) => box.value);
+    }
+    function describeTeams() {
+      const names = [...$('teams').querySelectorAll('input:checked')].map((box) => box.dataset.name);
+      $('teams-summary').textContent = names.length ? 'Команды: ' + names.join(', ') : 'Все команды';
+    }
     function list(value) {
       return value
         .split(',')
@@ -403,7 +464,7 @@
         .filter(Boolean);
     }
     function filter() {
-      const value = { teamIds: list($('teams').value), taskCodes: list($('tasks').value) };
+      const value = { teamIds: chosenTeams(), taskCodes: list($('tasks').value) };
       if ($('activity').value) value.activityId = $('activity').value;
       return value;
     }
@@ -676,6 +737,42 @@
       }
     }
 
+    async function teams() {
+      const items = [];
+      try {
+        let after = '';
+        do {
+          const page = await call('/tournaments/' + tournament + '/teams?status=confirmed&limit=100' + after);
+          items.push(...page.items);
+          after = page.nextCursor ? '&after=' + encodeURIComponent(page.nextCursor) : '';
+        } while (after && items.length < 200);
+      } catch {
+        $('teams').replaceChildren(
+          Object.assign(document.createElement('p'), {
+            className: 'hint',
+            textContent: 'Список команд недоступен',
+          }),
+        );
+        return;
+      }
+      $('teams').replaceChildren();
+      for (const team of items) {
+        const label = document.createElement('label');
+        const box = Object.assign(document.createElement('input'), { type: 'checkbox', value: team.id });
+        box.dataset.name = team.name;
+        box.onchange = describeTeams;
+        label.append(box, team.name);
+        $('teams').append(label);
+      }
+      if (!items.length)
+        $('teams').append(
+          Object.assign(document.createElement('p'), { className: 'hint', textContent: 'Подтверждённых команд нет' }),
+        );
+    }
+    document.addEventListener('click', (event) => {
+      if (!$('teams-picker').contains(event.target)) $('teams-picker').open = false;
+    });
+
     $('login').onsubmit = async (event) => {
       event.preventDefault();
       try {
@@ -705,7 +802,7 @@
       } catch {
         say('Стенд недоступен: страница работает только с запущенным сервером.', true);
       }
-      await activities();
+      await Promise.all([activities(), teams()]);
     })();
   </script>
 </html>

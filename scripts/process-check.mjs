@@ -9,11 +9,17 @@ const env = {
   ...process.env,
   DEMO_SERVICE_KEY: randomBytes(32).toString('hex'),
   DEMO_JWT_KEY_BASE64: randomBytes(32).toString('base64'),
+  DEMO_SHEET_KEY_BASE64: randomBytes(32).toString('base64'),
+  DEMO_INTAKE_SERVICE_KEY: randomBytes(32).toString('hex'),
   DEMO_POOL_MAX: '1',
 };
 const identityUrl = 'http://127.0.0.1:3001/internal/account';
 const tournamentDatabase = 'postgres://postgres:postgres@127.0.0.1:55435/sapientum_tournament';
 const origins = ['http://127.0.0.1:3000', 'http://127.0.0.1:3002'];
+const intakeOrigins = ['http://127.0.0.1:3003', 'http://127.0.0.1:3004'];
+const intakeDatabase = 'postgres://postgres:postgres@127.0.0.1:55436/sapientum_intake';
+const tournamentReplicas = [];
+const intakes = [];
 const contexts = [];
 const children = [];
 const stand = { auth: null, adminToken: '', sessionId: '' };
@@ -42,11 +48,11 @@ async function stop(child) {
   await ended;
 }
 
-async function ready(instance, url, options) {
+async function ready(instance, url, options, accept = (response) => response.ok) {
   for (let i = 0; i < 80; i++) {
     if (instance.child.exitCode !== null) throw new Error(instance.output());
     const response = await fetch(url, { ...options, signal: AbortSignal.timeout(500) }).catch(() => null);
-    if (response?.ok) return;
+    if (response && accept(response)) return;
     await delay(100);
   }
   throw new Error('Process not ready: ' + instance.output());
@@ -93,10 +99,9 @@ async function withTournamentClient(operation) {
 
 async function standStarts() {
   await startIdentity();
-  for (let i = 0; i < origins.length; i++) {
-    await ready(start('tournament', i === 0 ? 3000 : 3002), origins[i] + '/dev/context');
-    contexts[i] = (await call(i, '/dev/context')).body;
-  }
+  for (let i = 0; i < origins.length; i++) await restartTournament(i);
+  await Promise.all([startIntake(0), startIntake(1)]);
+  assert.deepEqual(contexts[0].intakeUrls, intakeOrigins);
 }
 
 async function identityRequiresServiceKey() {
@@ -267,6 +272,251 @@ async function activityFromOneReplicaIsVisibleOnTheOther(author, leader) {
     [['draft', 'planned', 'author']],
   );
   assert.equal((await call(1, path)).body.status, 'planned');
+}
+
+const GAME = '/tournaments/game';
+const GAME_TEAMS = ['game-team-1', 'game-team-2', 'game-team-3'];
+const BONUS_TASKS = [3, 4, 5].flatMap((cost) => Array.from({ length: 8 }, (_, index) => `${cost}-${index + 1}`));
+const BONUS_BLANKS = [
+  ['+2', 6],
+  ['+3', 4],
+  ['+4', 2],
+  ['x2', 6],
+  ['x3', 4],
+  ['x4', 2],
+].flatMap(([bonus, count]) => Array.from({ length: count }, (_, index) => `${bonus}/${index + 1}`));
+
+function jpeg(size) {
+  const bytes = randomBytes(size);
+  bytes.set([0xff, 0xd8, 0xff], 0);
+  return bytes;
+}
+
+async function startIntake(index) {
+  intakes[index] = start('intake', 3003 + index, { DEMO_POOL_MAX: '10' });
+  await ready(intakes[index], intakeOrigins[index] + '/photos/probe', undefined, () => true);
+}
+
+async function restartTournament(index) {
+  tournamentReplicas[index] = start('tournament', index === 0 ? 3000 : 3002);
+  await ready(tournamentReplicas[index], origins[index] + '/dev/context');
+  contexts[index] = (await call(index, '/dev/context')).body;
+}
+
+async function runningGameActivity(author) {
+  const created = await call(
+    0,
+    `${GAME}/activities`,
+    'POST',
+    { name: `Process ${randomUUID()}`, type: 'bonuses' },
+    stand.adminToken,
+  );
+  assert.equal(created.status, 201);
+  const path = `${GAME}/activities/${created.body.id}`;
+  const cells = await call(1, path + '/tasks', 'GET', undefined, author);
+  for (const task of cells.body.tasks) {
+    const written = await call(
+      0,
+      `${path}/tasks/${task.code}`,
+      'PUT',
+      { statement: `Задача ${task.code}`, answer: task.code, expectedVersion: task.version },
+      author,
+    );
+    assert.equal(written.status, 200);
+  }
+  assert.equal((await call(1, path + '/status', 'POST', { status: 'planned' }, author)).status, 200);
+  assert.equal((await call(0, path + '/status', 'POST', { status: 'running' }, stand.adminToken)).status, 200);
+  return created.body.id;
+}
+
+async function reserve(replica, token, activityId, teamId, n) {
+  const granted = await call(
+    replica,
+    `${GAME}/activities/${activityId}/sheets`,
+    'POST',
+    { teamId, taskCode: BONUS_TASKS[n], blankCode: BONUS_BLANKS[n] },
+    token,
+  );
+  assert.equal(granted.status, 201, JSON.stringify(granted.body));
+  return granted.body;
+}
+
+async function upload(copy, granted, body) {
+  const response = await fetch(`${intakeOrigins[copy]}/sheets/${encodeURIComponent(granted.sheet.id)}/photo`, {
+    method: 'PUT',
+    headers: { Origin: origins[0], Authorization: 'Bearer ' + granted.ticket, 'Content-Type': 'image/jpeg' },
+    body,
+    signal: AbortSignal.timeout(10000),
+  });
+  return { status: response.status, body: await response.json().catch(() => null) };
+}
+
+async function sheetState(replica, token, sheetId, until, timeoutMs = 30000) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const mine = await call(replica, `${GAME}/sheets/mine?limit=100`, 'GET', undefined, token);
+    const sheet = mine.body.items.find((item) => item.id === sheetId);
+    if (until(sheet) || Date.now() > deadline) return sheet;
+    await delay(200);
+  }
+}
+
+async function intakeRows(query, values) {
+  const client = new pg.Client({ connectionString: intakeDatabase });
+  await client.connect();
+  try {
+    return (await client.query(query, values)).rows;
+  } finally {
+    await client.end();
+  }
+}
+
+async function sheetTravelsAcrossReplicasAndIntakeCopies(rep, jury, author) {
+  stand.gameActivity = await runningGameActivity(author);
+  const granted = await reserve(0, rep, stand.gameActivity, 'game-team-1', 0);
+  const photo = jpeg(64 * 1024);
+  const uploaded = await upload(1, granted, photo);
+  assert.equal(uploaded.status, 201);
+  const submitted = await sheetState(1, rep, granted.sheet.id, (sheet) => sheet.state !== 'awaiting-photo');
+  assert.equal(submitted.state, 'submitted');
+  const filter = { activityId: stand.gameActivity, teamIds: ['game-team-1'], taskCodes: [granted.sheet.taskCode] };
+  let next = await call(1, `${GAME}/reviews/next`, 'POST', filter, jury);
+  for (let i = 0; i < 5 && next.body.card && next.body.card.sheetId !== granted.sheet.id; i++) {
+    const revoked = await call(
+      0,
+      `${GAME}/reviews/${next.body.card.sheetId}/revoke`,
+      'POST',
+      { reviewerId: 'jury' },
+      stand.adminToken,
+    );
+    assert.equal(revoked.status, 200);
+    next = await call(1, `${GAME}/reviews/next`, 'POST', filter, jury);
+  }
+  const card = next.body.card;
+  assert.equal(card?.sheetId, granted.sheet.id, JSON.stringify(next.body));
+  assert.ok(card.photoUrl.startsWith(intakeOrigins[0] + '/photos/'), card.photoUrl);
+  const read = await fetch(card.photoUrl);
+  assert.equal(read.status, 200);
+  assert.deepEqual(Buffer.from(await read.arrayBuffer()), photo);
+  const verdict = await call(
+    1,
+    `${GAME}/reviews/${card.sheetId}/verdict`,
+    'POST',
+    { ...filter, verdict: 'correct' },
+    jury,
+  );
+  assert.equal(verdict.status, 200, JSON.stringify(verdict.body));
+  const { rows } = await withTournamentClient((client) =>
+    client.query('SELECT verdict FROM review_items WHERE sheet_id = $1', [card.sheetId]),
+  );
+  assert.deepEqual(rows, [{ verdict: 'correct' }]);
+}
+
+async function tournamentWorksWhileIntakeIsStopped(rep, jury) {
+  await Promise.all(intakes.map((instance) => stop(instance.child)));
+  assert.equal((await call(1, `${GAME}/teams?status=confirmed`)).status, 200);
+  const login = await call(1, '/auth/login', 'POST', {
+    login: 'leader',
+    password: 'demo12345',
+    deviceLabel: 'Process check',
+  });
+  assert.equal(login.status, 200);
+  assert.equal(
+    (await call(1, `/auth/sessions/${login.body.sessionId}`, 'DELETE', undefined, login.body.accessToken)).status,
+    204,
+  );
+  const granted = await reserve(1, rep, stand.gameActivity, 'game-team-1', 1);
+  const next = await call(0, `${GAME}/reviews/next`, 'POST', { activityId: stand.gameActivity }, jury);
+  assert.equal(next.status, 200);
+  if (next.body.card) {
+    const released = await call(
+      0,
+      `${GAME}/reviews/${next.body.card.sheetId}/revoke`,
+      'POST',
+      { reviewerId: 'jury' },
+      stand.adminToken,
+    );
+    assert.equal(released.status, 200);
+  }
+  await assert.rejects(upload(0, granted, jpeg(1024)));
+  await Promise.all([startIntake(0), startIntake(1)]);
+  assert.equal((await upload(0, granted, jpeg(1024))).status, 201);
+  assert.equal(
+    (await sheetState(1, rep, granted.sheet.id, (sheet) => sheet.state !== 'awaiting-photo')).state,
+    'submitted',
+  );
+}
+
+async function photoWaitsForStoppedTournament(rep) {
+  const granted = await reserve(1, rep, stand.gameActivity, 'game-team-1', 2);
+  await stop(tournamentReplicas[0].child);
+  assert.equal((await upload(0, granted, jpeg(2048))).status, 201);
+  const [photo] = await intakeRows('SELECT uploaded_at FROM intake_photos WHERE sheet_id = $1', [granted.sheet.id]);
+  for (let i = 0; i < 50; i++) {
+    const [row] = await intakeRows('SELECT attempts FROM intake_outbox WHERE sheet_id = $1', [granted.sheet.id]);
+    if (row.attempts >= 2) break;
+    await delay(200);
+  }
+  const [outbox] = await intakeRows('SELECT attempts, last_error FROM intake_outbox WHERE sheet_id = $1', [
+    granted.sheet.id,
+  ]);
+  assert.ok(outbox.attempts >= 2 && outbox.last_error, JSON.stringify(outbox));
+  assert.equal((await sheetState(1, rep, granted.sheet.id, () => true)).state, 'awaiting-photo');
+  const restartedAt = new Date();
+  await restartTournament(0);
+  const submitted = await sheetState(1, rep, granted.sheet.id, (sheet) => sheet.state !== 'awaiting-photo', 70000);
+  assert.equal(submitted.state, 'submitted');
+  assert.equal(submitted.submittedAt, photo.uploaded_at.toISOString());
+  assert.ok(Date.parse(submitted.submittedAt) < restartedAt.getTime());
+}
+
+function percentile(sorted, share) {
+  return sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * share))];
+}
+
+async function uploadSeries(copies, rep, activityId) {
+  const granted = [];
+  for (const teamId of GAME_TEAMS)
+    for (let n = 0; n < BONUS_TASKS.length; n++) granted.push(await reserve(n % 2, rep, activityId, teamId, n));
+  const photos = granted.map(() => jpeg(500 * 1024));
+  const durations = [];
+  let busy = 0;
+  let next = 0;
+  const startedAt = performance.now();
+  await Promise.all(
+    Array.from({ length: 12 }, async () => {
+      while (next < granted.length) {
+        const index = next++;
+        const began = performance.now();
+        for (let attempt = 0; ; attempt++) {
+          const result = await upload(copies[(index + attempt) % copies.length], granted[index], photos[index]);
+          if (result.status === 201) break;
+          assert.equal(result.status, 503, JSON.stringify(result.body));
+          busy++;
+          await delay(100);
+        }
+        durations.push(performance.now() - began);
+      }
+    }),
+  );
+  const elapsed = performance.now() - startedAt;
+  durations.sort((a, b) => a - b);
+  return {
+    copies: copies.length,
+    uploads: granted.length,
+    busy,
+    elapsedMs: Math.round(elapsed),
+    uploadsPerSecond: Number(((granted.length * 1000) / elapsed).toFixed(1)),
+    p50Ms: Math.round(percentile(durations, 0.5)),
+    p95Ms: Math.round(percentile(durations, 0.95)),
+  };
+}
+
+async function oneAndTwoIntakeCopiesTakeTheSameSeries(rep, author) {
+  for (const copies of [[0], [0, 1]]) {
+    const activityId = await runningGameActivity(author);
+    console.log(`intake series ${JSON.stringify(await uploadSeries(copies, rep, activityId))}`);
+  }
 }
 
 async function onePoolConnectionDoesNotDeadlock() {
@@ -450,7 +700,7 @@ async function loadThroughOneAndTwoReplicas() {
 }
 
 const scenarios = [
-  ['stand starts identity and two tournament replicas', standStarts],
+  ['stand starts identity, two tournament replicas and two intake copies', standStarts],
   ['identity rejects calls without the service key', identityRequiresServiceKey],
   ['organizer signs in through a replica', organizerSignsIn],
   ['closed registration rejects applications on every replica', closedRegistrationRejectsApplicationsOnEveryReplica],
@@ -463,6 +713,22 @@ const scenarios = [
   ['UTF-8 body sent byte by byte is stored exactly', utf8SurvivesSingleByteChunks],
   ['login attempts are limited per account and in parallel', loginAttemptsAreLimited],
   ['role revocation waits for an admitted confirmation', roleRevocationWaitsForAdmittedConfirmation],
+  [
+    'a sheet reserved on replica 0 goes through intake copy 1 to the jury on replica 1, its photo is read from copy 0',
+    () => withSignedIn(['rep', 'jury', 'author'], sheetTravelsAcrossReplicasAndIntakeCopies),
+  ],
+  [
+    'with intake stopped the tournament keeps lists, login, reservations and jury work',
+    () => withSignedIn(['rep', 'jury'], tournamentWorksWhileIntakeIsStopped),
+  ],
+  [
+    'with the tournament replica stopped intake keeps the photo and delivers it with its upload time after restart',
+    () => withSignedIn(['rep'], photoWaitsForStoppedTournament),
+  ],
+  [
+    'the same upload series through one and two intake copies',
+    () => withSignedIn(['rep', 'author'], oneAndTwoIntakeCopiesTakeTheSameSeries),
+  ],
   ['identity failure gives 503, restart keeps sessions', identityFailureKeepsPublicPagesAndRestartKeepsSessions],
   ['logout on one replica closes the session on the other', logoutOnOneReplicaClosesSessionOnTheOther],
   ['tournament database holds no identity tables', tournamentDatabaseHasNoIdentityData],
