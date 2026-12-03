@@ -1,7 +1,6 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { PostgresDatabase } from '../src/infrastructure/postgres.js';
 import { AppointFirstAdministrator, PostgresStaffStore, StaffError, StaffService } from '../src/modules/staff/index.js';
@@ -9,30 +8,19 @@ import {
   AnswerSheet,
   JoseUploadTickets,
   MAX_TEAM_SHEETS,
-  PostgresSheetHistory,
   PostgresSubmissionStore,
   RESERVATION_MS,
   SubmissionError,
   SubmissionService,
   createInternalSheetRoutes,
   createSubmissionRoutes,
+  postgresSubmissionDependencies,
 } from '../src/modules/submissions/index.js';
-import type {
-  PreviousSheet,
-  RunningActivity,
-  SheetAcceptance,
-  SheetDraft,
-  SubmissionDependencyFactory,
-  SubmissionTransaction,
-} from '../src/modules/submissions/index.js';
+import type { SubmissionDependencyFactory, SubmissionTransaction } from '../src/modules/submissions/index.js';
 import { JoseIntakeTokens } from '../src/modules/intake/index.js';
 import { testSchema } from './database.js';
+import { blockTeam, checkSheet, reviewItems, seedPlay, sheetMigrations } from './playing-world.js';
 
-const migrations = ['001-staff.sql', '009-answer-sheets.sql'].map((name) =>
-  readFileSync(new URL(`../../migrations/${name}`, import.meta.url), 'utf8'),
-);
-const reviewQueueTable =
-  'CREATE TABLE review_queue_stub (sheet_id TEXT NOT NULL, photo_id TEXT NOT NULL, payload JSONB NOT NULL)';
 const key = randomBytes(32);
 const issuer = 'sapientum-tournament';
 const serviceKey = 'k'.repeat(40);
@@ -40,7 +28,10 @@ const accounts = { exists: async (id: string) => ['admin', 'rep', 'rep2', 'jury'
 const staffRuntime = { newId: randomUUID, now: () => new Date().toISOString() };
 const isError = (code: SubmissionError['code']) => (error: unknown) =>
   error instanceof SubmissionError && error.code === code;
+const rulesSay = (reason: string) => (error: unknown) =>
+  isError('RULES_REJECTED')(error) && (error as Error).message === reason;
 const forbidden = (error: unknown) => error instanceof StaffError && error.code === 'FORBIDDEN';
+const bonus = (n: number) => ({ blankCode: `+2/${n}`, taskCode: `3-${n}` });
 
 function deferred() {
   let resolve!: () => void;
@@ -50,77 +41,59 @@ function deferred() {
   return { promise, resolve };
 }
 
-interface RuleCall {
-  game: string;
-  config: unknown;
-  previous: readonly PreviousSheet[];
-  next: SheetDraft;
-}
-
 interface World {
-  teams: Map<string, boolean>;
-  activities: Map<string, RunningActivity>;
-  ruleCalls: RuleCall[];
-  verdict: (call: RuleCall) => SheetAcceptance;
+  historyCalls: number;
   canPlayHook: () => Promise<void>;
   historyHook: () => Promise<void>;
   queueFailure: Error | null;
 }
 
 async function fixture(t: TestContext) {
-  const { database, open } = await testSchema(t, ...migrations, reviewQueueTable);
+  const { database, open } = await testSchema(t, ...sheetMigrations);
   const T = `t-${randomUUID()}`;
   const T2 = `t-${randomUUID()}`;
+  await seedPlay(database, T, {
+    activities: {
+      a1: ['bonuses', 'running'],
+      a2: ['domino', 'running'],
+      a3: ['crosses', 'running'],
+      a4: ['bonuses', 'planned'],
+    },
+    teams: { 'team-a': 'confirmed', 'team-b': 'confirmed', pending: 'pending' },
+  });
   const world: World = {
-    teams: new Map([
-      ['team-a', true],
-      ['team-b', true],
-      ['pending', false],
-    ]),
-    activities: new Map([
-      ['a1', { game: 'domino', config: {} }],
-      ['a2', { game: 'crosses', config: {} }],
-    ]),
-    ruleCalls: [],
-    verdict: () => ({ ok: true }),
+    historyCalls: 0,
     canPlayHook: async () => {},
     historyHook: async () => {},
     queueFailure: null,
   };
-  const dependencies: SubmissionDependencyFactory = (sql) => ({
-    teams: {
-      canPlay: async (_tournamentId, teamId) => {
-        const result = world.teams.get(teamId) ?? false;
-        await world.canPlayHook();
-        return result;
+  const dependencies: SubmissionDependencyFactory = (sql) => {
+    const real = postgresSubmissionDependencies(sql);
+    return {
+      ...real,
+      teams: {
+        canPlay: async (tournamentId, teamId) => {
+          const result = await real.teams.canPlay(tournamentId, teamId);
+          await world.canPlayHook();
+          return result;
+        },
       },
-    },
-    activities: { running: async (_tournamentId, activityId) => world.activities.get(activityId) ?? null },
-    rules: {
-      accept: (game, config, previous, next) => {
-        const call = { game, config, previous, next };
-        world.ruleCalls.push(call);
-        return world.verdict(call);
+      history: {
+        list: async (...args) => {
+          world.historyCalls++;
+          const previous = await real.history.list(...args);
+          await world.historyHook();
+          return previous;
+        },
       },
-    },
-    history: {
-      list: async (...args) => {
-        const previous = await new PostgresSheetHistory(sql).list(...args);
-        await world.historyHook();
-        return previous;
+      reviewQueue: {
+        enqueue: async (sheet) => {
+          await real.reviewQueue.enqueue(sheet);
+          if (world.queueFailure) throw world.queueFailure;
+        },
       },
-    },
-    reviewQueue: {
-      enqueue: async (sheet) => {
-        await sql.query('INSERT INTO review_queue_stub (sheet_id, photo_id, payload) VALUES ($1, $2, $3)', [
-          sheet.sheetId,
-          sheet.photoId,
-          JSON.stringify(sheet),
-        ]);
-        if (world.queueFailure) throw world.queueFailure;
-      },
-    },
-  });
+    };
+  };
   const clock = { now: new Date('2026-12-03T10:00:00.000Z') };
   const tick = (ms = 1000) => {
     clock.now = new Date(clock.now.getTime() + ms);
@@ -147,17 +120,9 @@ async function fixture(t: TestContext) {
     tournamentId: T,
     activityId: 'a1',
     teamId: 'team-a',
-    blankCode: 'B1',
-    taskCode: '7',
+    ...bonus(1),
   };
-  const queued = async () =>
-    (
-      await database.transaction((sql) =>
-        sql.query<{ sheet_id: string; photo_id: string; payload: Record<string, unknown> }>(
-          'SELECT * FROM review_queue_stub',
-        ),
-      )
-    ).rows;
+  const queued = () => reviewItems(database);
   const sheetRows = async () =>
     (
       await database.transaction((sql) =>
@@ -236,16 +201,17 @@ test('only a representative of this tournament reserves a blank for an eligible 
   await assert.rejects(service.requestTicket({ ...request, teamId: 'pending' }), isError('TEAM_NOT_ELIGIBLE'));
   await assert.rejects(service.requestTicket({ ...request, teamId: 'unknown' }), isError('TEAM_NOT_ELIGIBLE'));
   await assert.rejects(service.requestTicket({ ...request, activityId: 'a9' }), isError('ACTIVITY_NOT_RUNNING'));
+  await assert.rejects(service.requestTicket({ ...request, activityId: 'a4' }), isError('ACTIVITY_NOT_RUNNING'));
   assert.deepEqual(await sheetRows(), []);
-  assert.equal(world.ruleCalls.length, 0);
+  assert.equal(world.historyCalls, 0);
 
-  const { sheet, ticket } = await service.requestTicket({ ...request, blankCode: ' B1 ', taskCode: ' 7 ' });
+  const { sheet, ticket } = await service.requestTicket({ ...request, blankCode: ' +2/1 ', taskCode: ' 3-1 ' });
   assert.deepEqual(sheet, {
     id: sheet.id,
     activityId: 'a1',
     teamId: 'team-a',
-    blankCode: 'B1',
-    taskCode: '7',
+    blankCode: '+2/1',
+    taskCode: '3-1',
     state: 'awaiting-photo',
     reservedAt: '2026-12-03T10:00:00.000Z',
     expiresAt: '2026-12-03T10:10:00.000Z',
@@ -255,12 +221,10 @@ test('only a representative of this tournament reserves a blank for an eligible 
   const verifier = new JoseIntakeTokens(key, issuer);
   assert.equal(await verifier.verifyUpload(ticket, new Date('2026-12-03T10:09:59.000Z')), sheet.id);
   await assert.rejects(verifier.verifyUpload(ticket, new Date('2026-12-03T10:10:00.000Z')));
-  assert.deepEqual(world.ruleCalls, [
-    { game: 'domino', config: {}, previous: [], next: { blankCode: 'B1', taskCode: '7' } },
-  ]);
+  assert.equal(world.historyCalls, 1);
 
   await staff.exclude({ actorId: 'admin', tournamentId: request.tournamentId, memberId: rep.id, expectedVersion: 1 });
-  await assert.rejects(service.requestTicket({ ...request, blankCode: 'B2' }), forbidden);
+  await assert.rejects(service.requestTicket({ ...request, ...bonus(2) }), forbidden);
   assert.equal((await sheetRows()).length, 1);
 });
 
@@ -272,36 +236,31 @@ test('two phones with the same blank and task: the second waits for the team loc
   assert.equal(a.status, 'fulfilled');
   assert.ok(b.status === 'rejected' && isError('BLANK_TAKEN')(b.reason));
   assert.equal((await sheetRows()).length, 1);
-  await service.requestTicket({ ...request, taskCode: '8' });
+  await service.requestTicket({ ...request, ...bonus(2) });
   await service.requestTicket({ ...request, teamId: 'team-b' });
-  await service.requestTicket({ ...request, activityId: 'a2' });
+  await service.requestTicket({ ...request, activityId: 'a2', blankCode: 'attempt-1', taskCode: '6-6' });
   assert.equal((await sheetRows()).length, 4);
 });
 
 test('two phones with different blanks: the second waits and the game rules see the first in its history', async (t) => {
   const context = await fixture(t);
-  const { request, world, sheetRows } = context;
-  world.verdict = ({ previous, next }) =>
-    previous.at(-1)?.taskCode === next.taskCode ? { ok: false, reason: 'consecutive_attempt' } : { ok: true };
-  const first = { ...request, blankCode: 'attempt-1' };
+  const { request, sheetRows } = context;
+  const first = { ...request, activityId: 'a2', blankCode: 'attempt-1', taskCode: '6-6' };
   const { waited, a, b } = await twoPhones(context, first, { ...first, actorId: 'rep2', blankCode: 'attempt-2' });
   assert.equal(waited, true, 'second phone must wait for the team lock');
   assert.equal(a.status, 'fulfilled');
-  assert.ok(
-    b.status === 'rejected' && isError('RULES_REJECTED')(b.reason) && b.reason.message === 'consecutive_attempt',
-  );
-  assert.deepEqual(world.ruleCalls.at(-1)!.previous, [{ blankCode: 'attempt-1', taskCode: '7', verdict: null }]);
+  assert.ok(b.status === 'rejected' && rulesSay('consecutive_attempt')(b.reason));
   assert.equal((await sheetRows()).length, 1);
 });
 
 test('one blank code may repeat across tasks, as in domino attempts and crosses answers', async (t) => {
   const { request, service, sheetRows } = await fixture(t);
-  await service.requestTicket({ ...request, blankCode: 'attempt-1', taskCode: '6-6' });
-  await service.requestTicket({ ...request, blankCode: 'attempt-1', taskCode: '5-5' });
-  await service.requestTicket({ ...request, activityId: 'a2', blankCode: 'answer', taskCode: 'c1' });
-  await service.requestTicket({ ...request, activityId: 'a2', blankCode: 'answer', taskCode: 'c2' });
+  await service.requestTicket({ ...request, activityId: 'a2', blankCode: 'attempt-1', taskCode: '6-6' });
+  await service.requestTicket({ ...request, activityId: 'a2', blankCode: 'attempt-1', taskCode: '5-5' });
+  await service.requestTicket({ ...request, activityId: 'a3', blankCode: 'answer', taskCode: 'A1' });
+  await service.requestTicket({ ...request, activityId: 'a3', blankCode: 'answer', taskCode: 'A2' });
   await assert.rejects(
-    service.requestTicket({ ...request, actorId: 'rep2', activityId: 'a2', blankCode: 'answer', taskCode: 'c2' }),
+    service.requestTicket({ ...request, actorId: 'rep2', activityId: 'a3', blankCode: 'answer', taskCode: 'A2' }),
     isError('BLANK_TAKEN'),
   );
   assert.equal((await sheetRows()).length, 4);
@@ -310,7 +269,7 @@ test('one blank code may repeat across tasks, as in domino attempts and crosses 
 test('a lost ticket response is recovered: the same representative gets a new ticket for the same reservation', async (t) => {
   const { iso, request, service, tick, world, sheetRows } = await fixture(t);
   const first = await service.requestTicket(request);
-  const ruleCalls = world.ruleCalls.length;
+  const historyCalls = world.historyCalls;
   tick(60_000);
   const again = await service.requestTicket(request);
   assert.deepEqual(again.sheet, first.sheet);
@@ -319,14 +278,14 @@ test('a lost ticket response is recovered: the same representative gets a new ti
   const expiresAt = Date.parse(first.sheet.expiresAt);
   assert.equal(await verifier.verifyUpload(again.ticket, new Date(expiresAt - 1000)), first.sheet.id);
   await assert.rejects(verifier.verifyUpload(again.ticket, new Date(expiresAt)));
-  assert.equal(world.ruleCalls.length, ruleCalls);
+  assert.equal(world.historyCalls, historyCalls);
   await assert.rejects(service.requestTicket({ ...request, actorId: 'rep2' }), isError('BLANK_TAKEN'));
-  const otherTask = await service.requestTicket({ ...request, taskCode: '8' });
+  const otherTask = await service.requestTicket({ ...request, ...bonus(2) });
   assert.notEqual(otherTask.sheet.id, first.sheet.id);
   await service.photoReady({ sheetId: first.sheet.id, photoId: 'p1', uploadedAt: iso() });
   await assert.rejects(service.requestTicket(request), isError('BLANK_TAKEN'));
   tick(RESERVATION_MS);
-  const taken = await service.requestTicket({ ...request, actorId: 'rep2', taskCode: '8' });
+  const taken = await service.requestTicket({ ...request, actorId: 'rep2', ...bonus(2) });
   assert.notEqual(taken.sheet.id, otherTask.sheet.id);
   assert.equal(taken.sheet.reservedAt, iso());
   assert.deepEqual(
@@ -345,13 +304,13 @@ test('an own expired reservation without a photo is extended, so a photo uploade
   tick(5 * 60 * 1000);
   const uploadedAt = iso();
   tick(20 * 60 * 1000);
-  const ruleCalls = world.ruleCalls.length;
+  const historyCalls = world.historyCalls;
   const renewed = await service.requestTicket(request);
   assert.deepEqual(renewed.sheet, {
     ...first.sheet,
     expiresAt: new Date(Date.parse(iso()) + RESERVATION_MS).toISOString(),
   });
-  assert.equal(world.ruleCalls.length, ruleCalls);
+  assert.equal(world.historyCalls, historyCalls);
   const verifier = new JoseIntakeTokens(key, issuer);
   assert.equal(await verifier.verifyUpload(renewed.ticket, new Date(Date.parse(iso()) + 60_000)), first.sheet.id);
   await assert.rejects(service.requestTicket({ ...request, actorId: 'rep2' }), isError('BLANK_TAKEN'));
@@ -369,7 +328,7 @@ test('an expired unused reservation is released, its late photo is refused and a
   const { iso, request, service, tick, sheetRows, queued } = await fixture(t);
   const old = await service.requestTicket(request);
   tick();
-  const slow = await service.requestTicket({ ...request, blankCode: 'B2' });
+  const slow = await service.requestTicket({ ...request, ...bonus(2) });
   tick(RESERVATION_MS - 1001);
   await assert.rejects(service.requestTicket({ ...request, actorId: 'rep2' }), isError('BLANK_TAKEN'));
   tick(1);
@@ -395,8 +354,8 @@ test('an expired unused reservation is released, its late photo is refused and a
     (await service.photoReady({ sheetId: slow.sheet.id, photoId: 'p-slow', uploadedAt: slow.sheet.reservedAt })).state,
     'submitted',
   );
-  await assert.rejects(service.requestTicket({ ...request, blankCode: 'B2' }), isError('BLANK_TAKEN'));
-  assert.deepEqual((await queued()).map((row) => row.photo_id).sort(), ['p-new', 'p-slow']);
+  await assert.rejects(service.requestTicket({ ...request, ...bonus(2) }), isError('BLANK_TAKEN'));
+  assert.deepEqual((await queued()).map((row) => row.photoId).sort(), ['p-new', 'p-slow']);
 });
 
 test('a sheet is submitted at its upload time, never before its reservation, and a late upload is refused', async (t) => {
@@ -410,8 +369,8 @@ test('a sheet is submitted at its upload time, never before its reservation, and
   });
   assert.equal(submitted.state, 'submitted');
   assert.equal(submitted.submittedAt, '2026-12-03T10:04:00.000Z');
-  assert.equal((await queued())[0]!.payload.submittedAt, '2026-12-03T10:04:00.000Z');
-  const early = await service.requestTicket({ ...request, blankCode: 'B3' });
+  assert.equal((await queued())[0]!.submittedAt, '2026-12-03T10:04:00.000Z');
+  const early = await service.requestTicket({ ...request, ...bonus(3) });
   const skewed = await service.photoReady({
     sheetId: early.sheet.id,
     photoId: 'p-early',
@@ -419,8 +378,8 @@ test('a sheet is submitted at its upload time, never before its reservation, and
   });
   assert.equal(skewed.state, 'submitted');
   assert.equal(skewed.submittedAt, early.sheet.reservedAt);
-  assert.equal((await queued())[1]!.payload.submittedAt, early.sheet.reservedAt);
-  const after = await service.requestTicket({ ...request, blankCode: 'B2' });
+  assert.equal((await queued())[1]!.submittedAt, early.sheet.reservedAt);
+  const after = await service.requestTicket({ ...request, ...bonus(2) });
   const refused = await service.photoReady({
     sheetId: after.sheet.id,
     photoId: 'p-after',
@@ -433,34 +392,50 @@ test('a sheet is submitted at its upload time, never before its reservation, and
   assert.equal((await queued()).length, 2);
 });
 
-test('game rules get the activity game, its config and the live history of the team in order', async (t) => {
-  const { iso, request, service, world, tick, sheetRows } = await fixture(t);
-  world.activities.set('a1', { game: 'bonuses', config: { bonuses: [{ operation: 'add', value: 2, count: 1 }] } });
-  const expired = await service.requestTicket({ ...request, blankCode: 'B0', taskCode: '1' });
+test('game rules see the activity game, the default bonus set and the live sheets of the team only', async (t) => {
+  const { iso, request, service, tick, sheetRows } = await fixture(t);
+  const expired = await service.requestTicket(request);
   tick(RESERVATION_MS);
-  const first = await service.requestTicket({ ...request, blankCode: 'B1', taskCode: '7' });
+  const first = await service.requestTicket({ ...request, ...bonus(2) });
   await service.photoReady({ sheetId: first.sheet.id, photoId: 'p1', uploadedAt: iso() });
   tick();
-  await service.requestTicket({ ...request, actorId: 'rep2', blankCode: 'B0', taskCode: '1' });
-  tick();
-  await service.requestTicket({ ...request, teamId: 'team-b', blankCode: 'B9' });
-  await service.requestTicket({ ...request, activityId: 'a2', blankCode: 'B5' });
-  world.verdict = ({ next }) => (next.taskCode === '13' ? { ok: false, reason: 'unknown_task' } : { ok: true });
-  await assert.rejects(
-    service.requestTicket({ ...request, blankCode: 'B3', taskCode: '13' }),
-    (error: unknown) => isError('RULES_REJECTED')(error) && (error as Error).message === 'unknown_task',
-  );
-  assert.deepEqual(world.ruleCalls.at(-1), {
-    game: 'bonuses',
-    config: { bonuses: [{ operation: 'add', value: 2, count: 1 }] },
-    previous: [
-      { blankCode: 'B1', taskCode: '7', verdict: null },
-      { blankCode: 'B0', taskCode: '1', verdict: null },
-    ],
-    next: { blankCode: 'B3', taskCode: '13' },
-  });
+  const retaken = await service.requestTicket({ ...request, actorId: 'rep2' });
+  assert.notEqual(retaken.sheet.id, expired.sheet.id);
+  await service.requestTicket({ ...request, teamId: 'team-b', blankCode: '+2/3', taskCode: '3-2' });
+  await service.requestTicket({ ...request, activityId: 'a3', blankCode: 'answer', taskCode: 'A1' });
+  const refused = (input: { blankCode: string; taskCode: string }, reason: string) =>
+    assert.rejects(service.requestTicket({ ...request, ...input }), rulesSay(reason));
+  await refused({ blankCode: '+2/4', taskCode: '3-2' }, 'task_already_submitted');
+  await refused({ blankCode: '+2/1', taskCode: '3-5' }, 'blank_already_used');
+  await refused({ blankCode: '+2/4', taskCode: '9-9' }, 'unknown_task');
+  await refused({ blankCode: 'x4/3', taskCode: '3-5' }, 'unknown_blank');
+  await refused({ blankCode: 'attempt-1', taskCode: '3-5' }, 'unknown_blank');
+  await service.requestTicket({ ...request, blankCode: 'x4/2', taskCode: '5-8' });
   assert.equal((await sheetRows()).filter((row) => row.id === expired.sheet.id && row.state === 'rejected').length, 1);
-  assert.equal((await sheetRows()).length, 5);
+  assert.equal((await sheetRows()).length, 6);
+});
+
+test('game rules see jury verdicts of the team sheets, so a solved domino tile takes no second attempt', async (t) => {
+  const { iso, request, service, database, tick } = await fixture(t);
+  const domino = (blankCode: string, taskCode: string, teamId = 'team-a') =>
+    service.requestTicket({ ...request, activityId: 'a2', teamId, blankCode, taskCode });
+  const submit = async (blankCode: string, taskCode: string, teamId = 'team-a') => {
+    const { sheet } = await domino(blankCode, taskCode, teamId);
+    await service.photoReady({ sheetId: sheet.id, photoId: `p-${teamId}-${taskCode}`, uploadedAt: iso() });
+    tick();
+    return sheet.id;
+  };
+  const missed = await submit('attempt-1', '5-5');
+  const solved = await submit('attempt-1', '6-6');
+  const other = await submit('attempt-1', '4-4', 'team-b');
+  await assert.rejects(domino('attempt-2', '6-6'), rulesSay('consecutive_attempt'));
+  await checkSheet(database, solved, 'correct');
+  await checkSheet(database, missed, 'wrong');
+  await checkSheet(database, other, 'correct');
+  await assert.rejects(domino('attempt-2', '6-6'), rulesSay('task_already_solved'));
+  await domino('attempt-2', '5-5');
+  await assert.rejects(domino('attempt-1', '5-5'), isError('BLANK_TAKEN'));
+  await domino('attempt-1', '4-4');
 });
 
 test('a team cannot hold more than the bounded number of sheets in one activity', async (t) => {
@@ -476,7 +451,7 @@ test('a team cannot hold more than the bounded number of sheets in one activity'
     ),
   );
   await service.requestTicket(request);
-  await assert.rejects(service.requestTicket({ ...request, blankCode: 'B2' }), isError('SHEET_LIMIT_REACHED'));
+  await assert.rejects(service.requestTicket({ ...request, ...bonus(2) }), isError('SHEET_LIMIT_REACHED'));
   await service.requestTicket({ ...request, teamId: 'team-b' });
 });
 
@@ -499,13 +474,13 @@ test('photo ready submits the sheet and queues it for review in the same transac
   assert.deepEqual(await service.photoReady({ sheetId: sheet.id, photoId: 'p1', uploadedAt: iso() }), submitted);
   const rows = await queued();
   assert.equal(rows.length, 1);
-  assert.deepEqual(rows[0]!.payload, {
+  assert.deepEqual(rows[0], {
     sheetId: sheet.id,
     tournamentId: T,
     activityId: 'a1',
     teamId: 'team-a',
-    blankCode: 'B1',
-    taskCode: '7',
+    blankCode: '+2/1',
+    taskCode: '3-1',
     photoId: 'p1',
     submittedAt: '2026-12-03T10:00:01.000Z',
   });
@@ -541,7 +516,7 @@ test('concurrent repeated photo ready calls from intake copies queue the sheet o
 });
 
 test('a team blocked in the middle of a submission gets the sheet rejected instead of queued', async (t) => {
-  const { iso, T, request, service, world, queued } = await fixture(t);
+  const { iso, T, request, service, world, queued, database } = await fixture(t);
   const checked = deferred();
   const gate = deferred();
   world.canPlayHook = async () => {
@@ -551,7 +526,7 @@ test('a team blocked in the middle of a submission gets the sheet rejected inste
   };
   const reservation = Promise.allSettled([service.requestTicket(request)]);
   await checked.promise;
-  world.teams.set('team-a', false);
+  await blockTeam(database, 'team-a');
   gate.resolve();
   const [reserved] = await reservation;
   assert.ok(reserved?.status === 'fulfilled');
@@ -565,20 +540,20 @@ test('a team blocked in the middle of a submission gets the sheet rejected inste
   const mine = await service.listMine({ actorId: 'rep', tournamentId: T, limit: null });
   assert.equal(mine.items[0]!.state, 'rejected');
   assert.equal(mine.items[0]!.rejectReason, 'team-not-eligible');
-  await assert.rejects(service.requestTicket({ ...request, blankCode: 'B2' }), isError('TEAM_NOT_ELIGIBLE'));
+  await assert.rejects(service.requestTicket({ ...request, ...bonus(2) }), isError('TEAM_NOT_ELIGIBLE'));
 });
 
 test('a representative sees only own latest sheets without tasks, answers, verdicts or points', async (t) => {
   const { T, request, service, tick } = await fixture(t);
-  for (const blankCode of ['B1', 'B2', 'B3']) {
-    await service.requestTicket({ ...request, blankCode });
+  for (const n of [1, 2, 3]) {
+    await service.requestTicket({ ...request, ...bonus(n) });
     tick();
   }
-  await service.requestTicket({ ...request, actorId: 'rep2', blankCode: 'B4' });
+  await service.requestTicket({ ...request, actorId: 'rep2', ...bonus(4) });
   const mine = await service.listMine({ actorId: 'rep', tournamentId: T, limit: null });
   assert.deepEqual(
     mine.items.map((item) => item.blankCode),
-    ['B3', 'B2', 'B1'],
+    ['+2/3', '+2/2', '+2/1'],
   );
   for (const item of mine.items) {
     assert.deepEqual(Object.keys(item).sort(), [
@@ -596,11 +571,11 @@ test('a representative sees only own latest sheets without tasks, answers, verdi
   }
   assert.deepEqual(
     (await service.listMine({ actorId: 'rep', tournamentId: T, limit: '2' })).items.map((item) => item.blankCode),
-    ['B3', 'B2'],
+    ['+2/3', '+2/2'],
   );
   assert.deepEqual(
     (await service.listMine({ actorId: 'rep2', tournamentId: T, limit: '100' })).items.map((i) => i.blankCode),
-    ['B4'],
+    ['+2/4'],
   );
   await assert.rejects(service.listMine({ actorId: 'jury', tournamentId: T, limit: null }), forbidden);
   for (const limit of ['0', '101', '-1', '1.5', 'x', ''])
@@ -608,9 +583,9 @@ test('a representative sees only own latest sheets without tasks, answers, verdi
 });
 
 test('representative HTTP trusts only the session principal and maps refusals to statuses', async (t) => {
-  const { T, service, world, sheetRows } = await fixture(t);
+  const { T, service, sheetRows } = await fixture(t);
   const routes = createSubmissionRoutes(service);
-  const body = { teamId: 'team-a', blankCode: 'B1', taskCode: '7', actorId: 'admin', requestedBy: 'admin' };
+  const body = { teamId: 'team-a', ...bonus(1), actorId: 'admin', requestedBy: 'admin' };
   const base = { method: 'POST', url: `/tournaments/${T}/activities/a1/sheets`, principal: { userId: 'rep' }, body };
   assert.equal((await routes({ ...base, principal: null })).status, 401);
   const created = await routes(base);
@@ -629,7 +604,7 @@ test('representative HTTP trusts only the session principal and maps refusals to
     message: 'This blank is already reserved or submitted.',
   });
   assert.equal((await routes({ ...base, principal: { userId: 'jury' } })).status, 403);
-  assert.equal((await routes({ ...base, body: { ...body, blankCode: 'B2', teamId: 'pending' } })).status, 409);
+  assert.equal((await routes({ ...base, body: { ...body, ...bonus(2), teamId: 'pending' } })).status, 409);
   assert.equal((await routes({ ...base, url: `/tournaments/${T}/activities/a9/sheets` })).status, 409);
   for (const invalid of [undefined, null, [], 'text', {}, { ...body, blankCode: '' }])
     assert.equal((await routes({ ...base, body: invalid })).status, 400);
@@ -641,10 +616,9 @@ test('representative HTTP trusts only the session principal and maps refusals to
   assert.equal((await routes({ ...mine, method: 'POST' })).status, 405);
   assert.equal((await routes({ ...mine, url: '/tournaments/%XX/sheets/mine' })).status, 400);
   assert.equal((await routes({ ...mine, url: `/tournaments/${T}/sheets` })).status, 404);
-  world.verdict = () => ({ ok: false, reason: 'blank_already_used' });
-  assert.deepEqual((await routes({ ...base, body: { ...body, blankCode: 'B3' } })).body, {
+  assert.deepEqual((await routes({ ...base, body: { ...body, blankCode: '+2/3' } })).body, {
     code: 'RULES_REJECTED',
-    message: 'blank_already_used',
+    message: 'task_already_submitted',
   });
   const failing = (error: Error): SubmissionTransaction => ({
     run: async () => {
@@ -666,7 +640,7 @@ test('representative HTTP trusts only the session principal and maps refusals to
 });
 
 test('internal photo ready route requires the service key, is idempotent and refuses rejected sheets', async (t) => {
-  const { request, service, world, queued } = await fixture(t);
+  const { request, service, database, queued } = await fixture(t);
   assert.throws(() => createInternalSheetRoutes(service, 'short'), /at least 32/);
   const internal = createInternalSheetRoutes(service, serviceKey);
   const { sheet } = await service.requestTicket(request);
@@ -689,7 +663,7 @@ test('internal photo ready route requires the service key, is idempotent and ref
   assert.equal(missing.status, 409);
   assert.equal((missing.body as { code: string }).code, 'SHEET_NOT_FOUND');
   const other = await service.requestTicket({ ...request, teamId: 'team-b' });
-  world.teams.set('team-b', false);
+  await blockTeam(database, 'team-b');
   assert.deepEqual(await internal({ ...base, url: `/internal/sheets/${other.sheet.id}/photo` }), {
     status: 409,
     body: { code: 'SHEET_REJECTED', reason: 'team-not-eligible' },
@@ -776,5 +750,5 @@ test('reservation rejects invalid identifiers and codes before writing anything'
   ])
     await assert.rejects(service.photoReady(input), isError('INVALID_INPUT'));
   assert.deepEqual(await sheetRows(), []);
-  assert.equal(world.ruleCalls.length, 0);
+  assert.equal(world.historyCalls, 0);
 });

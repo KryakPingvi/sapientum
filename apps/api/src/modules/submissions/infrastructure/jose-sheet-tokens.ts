@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { SignJWT } from 'jose';
 import { PHOTO_LINK_TYPE, SHEET_TOKEN_AUDIENCE, UPLOAD_TICKET_TYPE } from '@sapientum/contracts/sheets';
+import type { ReviewPhotoLinks } from '../../reviews/index.js';
 import type { UploadTickets } from '../application/ports.js';
 import { requireSheetId } from '../domain/answer-sheet.js';
 import { SubmissionError } from '../domain/submission-error.js';
@@ -45,7 +46,7 @@ export class JoseUploadTickets implements UploadTickets {
   }
 }
 
-export class PhotoReadLinks {
+export class PhotoReadLinks implements ReviewPhotoLinks {
   private readonly signer: SheetTokenSigner;
   private readonly intakeUrl: string;
 

@@ -1,3 +1,4 @@
+import { acceptSheet } from '@sapientum/game-rules';
 import type { RepresentativeSheetList, UploadTicketResponse } from '@sapientum/contracts/sheets';
 import { AnswerSheet, requireInstant, requireSheetId, type AnswerSheetSnapshot } from '../domain/answer-sheet.js';
 import { SubmissionError } from '../domain/submission-error.js';
@@ -46,7 +47,7 @@ export class SubmissionService {
         throw new SubmissionError('SHEET_LIMIT_REACHED', `A team may hold at most ${MAX_TEAM_SHEETS} sheets.`);
       }
       const next = { blankCode: s.blankCode, taskCode: s.taskCode };
-      const acceptance = context.rules.accept(activity.game, activity.config, previous, next);
+      const acceptance = acceptSheet(activity.game, activity.config, previous, next);
       if (!acceptance.ok) throw new SubmissionError('RULES_REJECTED', acceptance.reason);
       await context.sheets.insert(sheet);
       const ticket = await this.tickets.issue(s.id, now, new Date(s.expiresAt));

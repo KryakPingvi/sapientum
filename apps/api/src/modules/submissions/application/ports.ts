@@ -1,15 +1,6 @@
+import type { GameConfig, GameType, Sheet } from '@sapientum/game-rules';
+import type { ReviewQueue } from '../../reviews/index.js';
 import type { AnswerSheet } from '../domain/answer-sheet.js';
-
-export type SheetVerdict = 'correct' | 'wrong';
-
-export interface SheetDraft {
-  readonly blankCode: string;
-  readonly taskCode: string;
-}
-
-export interface PreviousSheet extends SheetDraft {
-  readonly verdict: SheetVerdict | null;
-}
 
 export interface AnswerSheetRepository {
   lockTeam(tournamentId: string, activityId: string, teamId: string): Promise<void>;
@@ -27,7 +18,7 @@ export interface AnswerSheetRepository {
 }
 
 export interface SheetHistory {
-  list(tournamentId: string, activityId: string, teamId: string, limit: number): Promise<readonly PreviousSheet[]>;
+  list(tournamentId: string, activityId: string, teamId: string, limit: number): Promise<readonly Sheet[]>;
 }
 
 export interface PlayingTeams {
@@ -35,31 +26,12 @@ export interface PlayingTeams {
 }
 
 export interface RunningActivity {
-  readonly game: string;
-  readonly config: unknown;
+  readonly game: GameType;
+  readonly config: GameConfig;
 }
 
 export interface RunningActivities {
   running(tournamentId: string, activityId: string): Promise<RunningActivity | null>;
-}
-
-export type SheetAcceptance = { readonly ok: true } | { readonly ok: false; readonly reason: string };
-
-export interface SheetRules {
-  accept(game: string, config: unknown, previous: readonly PreviousSheet[], next: SheetDraft): SheetAcceptance;
-}
-
-export interface ReviewQueue {
-  enqueue(sheet: {
-    sheetId: string;
-    tournamentId: string;
-    activityId: string;
-    teamId: string;
-    blankCode: string;
-    taskCode: string;
-    photoId: string;
-    submittedAt: string;
-  }): Promise<void>;
 }
 
 export interface SubmissionContext {
@@ -67,7 +39,6 @@ export interface SubmissionContext {
   history: SheetHistory;
   teams: PlayingTeams;
   activities: RunningActivities;
-  rules: SheetRules;
   reviewQueue: ReviewQueue;
   requireRepresentative(tournamentId: string, actorId: string): Promise<void>;
 }

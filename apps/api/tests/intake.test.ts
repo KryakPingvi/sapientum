@@ -21,15 +21,14 @@ import {
   JoseUploadTickets,
   PHOTO_LINK_MS,
   PhotoReadLinks,
-  PostgresSheetHistory,
   PostgresSubmissionStore,
   SubmissionError,
   SubmissionService,
   createInternalSheetRoutes,
 } from '../src/modules/submissions/index.js';
-import type { SubmissionDependencyFactory } from '../src/modules/submissions/index.js';
 import { AppointFirstAdministrator, PostgresStaffStore, StaffService } from '../src/modules/staff/index.js';
 import { testSchema } from './database.js';
+import { blockTeam, reviewItems, seedPlay, sheetMigrations } from './playing-world.js';
 
 const read = (name: string) => readFileSync(new URL(`../../migrations/${name}`, import.meta.url), 'utf8');
 const key = randomBytes(32);
@@ -481,25 +480,12 @@ async function serve(handler: (request: IncomingMessage, response: ServerRespons
 }
 
 test('photo delivery reaches the tournament over HTTP, keeps the upload time through a long outage and a repeated request, and is not queued twice', async (t) => {
-  const tournamentDb = await testSchema(
-    t,
-    read('001-staff.sql'),
-    read('009-answer-sheets.sql'),
-    'CREATE TABLE review_queue_stub (sheet_id TEXT NOT NULL)',
-  );
+  const tournamentDb = await testSchema(t, ...sheetMigrations);
   const { upload, store, now, query, tick } = await intakeFixture(t);
   const tournamentId = `t-${randomUUID()}`;
-  const teams = new Map([['team-a', true]]);
-  const dependencies: SubmissionDependencyFactory = (sql) => ({
-    teams: { canPlay: async (_tournamentId, teamId) => teams.get(teamId) ?? false },
-    activities: { running: async () => ({ game: 'bonuses', config: {} }) },
-    rules: { accept: () => ({ ok: true }) },
-    history: new PostgresSheetHistory(sql),
-    reviewQueue: {
-      enqueue: async (sheet) => {
-        await sql.query('INSERT INTO review_queue_stub (sheet_id) VALUES ($1)', [sheet.sheetId]);
-      },
-    },
+  await seedPlay(tournamentDb.database, tournamentId, {
+    activities: { a1: ['bonuses', 'running'] },
+    teams: { 'team-a': 'confirmed', 'team-b': 'confirmed' },
   });
   const staffRuntime = { newId: randomUUID, now: () => new Date().toISOString() };
   const accounts = { exists: async () => true };
@@ -516,7 +502,7 @@ test('photo delivery reaches the tournament over HTTP, keeps the upload time thr
     roles: ['representative'],
   });
   const submissions = new SubmissionService(
-    new PostgresSubmissionStore(tournamentDb.database, dependencies),
+    new PostgresSubmissionStore(tournamentDb.database),
     new JoseUploadTickets(key, issuer),
     { newId: randomUUID, now },
   );
@@ -546,12 +532,11 @@ test('photo delivery reaches the tournament over HTTP, keeps the upload time thr
       activityId: 'a1',
       teamId,
       blankCode,
-      taskCode: '1',
+      taskCode: '3-1',
     });
-  const accepted = await reserve('team-a', 'B1');
-  teams.set('team-b', true);
-  const refused = await reserve('team-b', 'B2');
-  teams.set('team-b', false);
+  const accepted = await reserve('team-a', '+2/1');
+  const refused = await reserve('team-b', '+2/2');
+  await blockTeam(tournamentDb.database, 'team-b');
   assert.equal((await upload(accepted.sheet.id, jpeg(), accepted.ticket)).status, 201);
   assert.equal((await upload(refused.sheet.id, jpeg(), refused.ticket)).status, 201);
 
@@ -578,7 +563,7 @@ test('photo delivery reaches the tournament over HTTP, keeps the upload time thr
   assert.deepEqual(await query<{ state: string }>("SELECT state FROM intake_photos WHERE state <> 'pending'"), []);
 
   tick(30 * 60 * 1000);
-  const again = await reserve('team-a', 'B1');
+  const again = await reserve('team-a', '+2/1');
   assert.equal(again.sheet.id, accepted.sheet.id);
   assert.equal(again.sheet.expiresAt, '2026-12-03T10:40:00.000Z');
   const repeated = await upload(again.sheet.id, jpeg(64, 9), again.ticket);
@@ -608,7 +593,9 @@ test('photo delivery reaches the tournament over HTTP, keeps the upload time thr
   assert.equal(now().toISOString(), '2026-12-03T10:30:00.000Z');
   assert.equal(await client.photoReady(accepted.sheet.id, photo!.id, photo!.uploaded_at), 'accepted');
   assert.equal(await client.photoReady(refused.sheet.id, 'any', photo!.uploaded_at), 'rejected');
-  const queue = await tournamentDb.database.transaction((sql) => sql.query('SELECT sheet_id FROM review_queue_stub'));
-  assert.deepEqual(queue.rows, [{ sheet_id: accepted.sheet.id }]);
+  assert.deepEqual(
+    (await reviewItems(tournamentDb.database)).map((item) => [item.sheetId, item.photoId, item.submittedAt]),
+    [[accepted.sheet.id, photo!.id, '2026-12-03T10:00:00.000Z']],
+  );
   assert.throws(() => new HttpTournamentSheets(tournamentServer.url, 'short'), /at least 32/);
 });

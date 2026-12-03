@@ -1,14 +1,20 @@
 import type { SheetRejectReason, SheetState } from '@sapientum/contracts/sheets';
+import type { Sheet } from '@sapientum/game-rules';
 import type { PostgresDatabase, SqlClient } from '../../../infrastructure/postgres.js';
+import { PostgresActivityIntake } from '../../activities/index.js';
+import {
+  PostgresReviewQueue,
+  PostgresReviewVerdicts,
+  type ReviewQueue,
+  type ReviewVerdictReader,
+} from '../../reviews/index.js';
 import { requirePostgresStaffPermission } from '../../staff/index.js';
+import { postgresTeamCanPlay } from '../../teams/index.js';
 import type {
   AnswerSheetRepository,
   PlayingTeams,
-  PreviousSheet,
-  ReviewQueue,
   RunningActivities,
   SheetHistory,
-  SheetRules,
   SubmissionContext,
   SubmissionTransaction,
 } from '../application/ports.js';
@@ -136,36 +142,47 @@ class PostgresAnswerSheetRepository implements AnswerSheetRepository {
 }
 
 export class PostgresSheetHistory implements SheetHistory {
-  constructor(private readonly sql: SqlClient) {}
+  constructor(
+    private readonly sql: SqlClient,
+    private readonly verdicts: ReviewVerdictReader,
+  ) {}
 
-  async list(
-    tournamentId: string,
-    activityId: string,
-    teamId: string,
-    limit: number,
-  ): Promise<readonly PreviousSheet[]> {
-    const { rows } = await this.sql.query<{ blank_code: string; task_code: string }>(
-      `SELECT blank_code, task_code FROM answer_sheets
+  async list(tournamentId: string, activityId: string, teamId: string, limit: number): Promise<readonly Sheet[]> {
+    const { rows } = await this.sql.query<{ id: string; blank_code: string; task_code: string }>(
+      `SELECT id, blank_code, task_code FROM answer_sheets
        WHERE tournament_id = $1 AND activity_id = $2 AND team_id = $3 AND state <> 'rejected'
        ORDER BY reserved_at, id LIMIT $4`,
       [tournamentId, activityId, teamId, limit],
     );
-    return rows.map((row) => ({ blankCode: row.blank_code, taskCode: row.task_code, verdict: null }));
+    if (rows.length === 0) return [];
+    const checked = await this.verdicts.forTeam({ tournamentId, activityId, teamId, limit });
+    const verdicts = new Map(checked.map((item) => [item.sheetId, item.verdict]));
+    return rows.map((row) => ({
+      blankCode: row.blank_code,
+      taskCode: row.task_code,
+      verdict: verdicts.get(row.id) ?? null,
+    }));
   }
 }
 
 export type SubmissionDependencyFactory = (sql: SqlClient) => {
   teams: PlayingTeams;
   activities: RunningActivities;
-  rules: SheetRules;
   history: SheetHistory;
   reviewQueue: ReviewQueue;
 };
 
+export const postgresSubmissionDependencies: SubmissionDependencyFactory = (sql) => ({
+  teams: { canPlay: (tournamentId, teamId) => postgresTeamCanPlay(sql, tournamentId, teamId) },
+  activities: new PostgresActivityIntake(sql),
+  history: new PostgresSheetHistory(sql, new PostgresReviewVerdicts(sql)),
+  reviewQueue: new PostgresReviewQueue(sql),
+});
+
 export class PostgresSubmissionStore implements SubmissionTransaction {
   constructor(
     private readonly database: PostgresDatabase,
-    private readonly dependencies: SubmissionDependencyFactory,
+    private readonly dependencies: SubmissionDependencyFactory = postgresSubmissionDependencies,
   ) {}
 
   run<T>(operation: (context: SubmissionContext) => Promise<T>): Promise<T> {
