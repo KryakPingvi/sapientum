@@ -1,4 +1,4 @@
-import { sendJson, sendFailure } from './http.mjs';
+import { failureStatus, sendJson, sendFailure } from './http.mjs';
 
 export const MAX_UPLOADS_IN_FLIGHT = 8;
 export const LINGER_MS = 5000;
@@ -83,7 +83,7 @@ export function createIntakeHandler(routes, { pageOrigins, maxUploads = MAX_UPLO
       }
       return sendJson(response, result.status, result.body);
     } catch (error) {
-      closeUnreadUpload(request, response, 500, received.bytes);
+      closeUnreadUpload(request, response, failureStatus(error), received.bytes);
       sendFailure(response, error);
     }
   };

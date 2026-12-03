@@ -84,7 +84,7 @@ const port = Number(process.env.DEMO_PORT ?? service.ports[0]);
 if (!service.ports.includes(port)) throw new Error(`${role} listens on ${service.ports.join(' or ')}`);
 const database = new PostgresDatabase({
   max: poolMax,
-  connectionTimeoutMillis: 1000,
+  connectionTimeoutMillis: 5000,
   options: '-c statement_timeout=4000 -c lock_timeout=3000',
   connectionString: service.database,
 });
