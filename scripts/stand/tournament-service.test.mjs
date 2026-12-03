@@ -161,16 +161,16 @@ test('a stand starts over a game the organizer has finished and leaves an existi
     });
   await database.transaction(async (sql) => {
     await sql.query("UPDATE tournaments SET status = 'finished', version = version + 1 WHERE id = 'game'");
-    await sql.query("DELETE FROM activity_journal WHERE activity_id = 'check-game-bonuses'");
-    await sql.query("DELETE FROM activity_tasks WHERE activity_id = 'check-game-bonuses'");
-    await sql.query("DELETE FROM activities WHERE id = 'check-game-bonuses'");
+    await sql.query("DELETE FROM activity_journal WHERE activity_id LIKE 'check-game-%'");
+    await sql.query("DELETE FROM activity_tasks WHERE activity_id LIKE 'check-game-%'");
+    await sql.query("DELETE FROM activities WHERE tournament_id = 'check-game'");
   });
   const before = await games();
   assert.deepEqual(
     before.map(({ id, status, activities, teams }) => [id, status, activities, teams]),
     [
       ['check-game', 'started', 0, 3],
-      ['game', 'finished', 1, 3],
+      ['game', 'finished', 3, 3],
     ],
   );
   await createTournamentService(database, identity, sheets);
