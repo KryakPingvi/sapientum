@@ -197,14 +197,26 @@ async function blockOnOneReplicaIsVisibleOnTheOther() {
   assert.equal((await listed(1)).blocked, false);
 }
 
-async function signIn(login) {
-  const result = await call(0, '/auth/login', 'POST', { login, password: 'demo12345', deviceLabel: 'Process check' });
-  assert.equal(result.status, 200);
-  return result.body.accessToken;
+async function withSignedIn(logins, operation) {
+  const sessions = [];
+  try {
+    for (const login of logins) {
+      const result = await call(0, '/auth/login', 'POST', {
+        login,
+        password: 'demo12345',
+        deviceLabel: 'Process check',
+      });
+      assert.equal(result.status, 200);
+      sessions.push(result.body);
+    }
+    return await operation(...sessions.map((session) => session.accessToken));
+  } finally {
+    for (const { sessionId, accessToken } of sessions)
+      assert.equal((await call(0, `/auth/sessions/${sessionId}`, 'DELETE', undefined, accessToken)).status, 204);
+  }
 }
 
-async function activityFromOneReplicaIsVisibleOnTheOther() {
-  const [author, leader] = [await signIn('author'), await signIn('leader')];
+async function activityFromOneReplicaIsVisibleOnTheOther(author, leader) {
   const name = `Process ${randomUUID()}`;
   const created = await call(0, '/tournaments/demo/activities', 'POST', { name, type: 'domino' }, stand.adminToken);
   assert.equal(created.status, 201);
@@ -421,7 +433,10 @@ const scenarios = [
   ['organizer signs in through a replica', organizerSignsIn],
   ['closed registration rejects applications on every replica', closedRegistrationRejectsApplicationsOnEveryReplica],
   ['a block on one replica is visible on the other without its reason', blockOnOneReplicaIsVisibleOnTheOther],
-  ['an activity created on one replica is visible on the other', activityFromOneReplicaIsVisibleOnTheOther],
+  [
+    'an activity created on one replica is visible on the other',
+    () => withSignedIn(['author', 'leader'], activityFromOneReplicaIsVisibleOnTheOther),
+  ],
   ['one-connection pools do not deadlock on the account directory', onePoolConnectionDoesNotDeadlock],
   ['UTF-8 body sent byte by byte is stored exactly', utf8SurvivesSingleByteChunks],
   ['login attempts are limited per account and in parallel', loginAttemptsAreLimited],
