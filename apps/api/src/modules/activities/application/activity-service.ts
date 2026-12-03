@@ -111,6 +111,17 @@ export class ActivityService {
     });
   }
 
+  setBonuses(input: ActivityTarget & { bonuses: unknown }): Promise<ActivityDto> {
+    return this.transactions.run(async (context) => {
+      this.requireTarget(input);
+      await context.requireAuthor(input.tournamentId, input.actorId);
+      const activity = await this.find(context, input.tournamentId, input.activityId, 'update');
+      const changed = activity.withBonuses(input.bonuses);
+      await context.activities.updateBonuses(changed);
+      return this.view(context, changed);
+    });
+  }
+
   changeStatus(input: ActivityTarget & { status: unknown }): Promise<PublicActivityDto> {
     return this.transactions.run(async (context) => {
       this.requireTarget(input);

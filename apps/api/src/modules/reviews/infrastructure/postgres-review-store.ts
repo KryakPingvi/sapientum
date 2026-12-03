@@ -10,6 +10,7 @@ import { requirePostgresStaffPermission } from '../../staff/index.js';
 import type {
   ReviewContext,
   ReviewPhotoLinks,
+  ReviewScoring,
   ReviewQueue,
   ReviewRepository,
   ReviewSummaryReader,
@@ -226,11 +227,30 @@ export class PostgresReviewVerdicts implements ReviewVerdictReader {
       verdict: row.verdict,
     }));
   }
+
+  async lease(
+    tournamentId: string,
+    sheetId: string,
+  ): Promise<{ activityId: string; teamId: string; reviewerId: string | null; leaseExpiresAt: string | null } | null> {
+    const { rows } = await this.sql.query<ReviewRow>(
+      'SELECT activity_id, team_id, reviewer_id, lease_expires_at FROM review_items WHERE tournament_id = $1 AND sheet_id = $2',
+      [tournamentId, sheetId],
+    );
+    const row = rows[0];
+    if (!row) return null;
+    return {
+      activityId: row.activity_id,
+      teamId: row.team_id,
+      reviewerId: row.reviewer_id,
+      leaseExpiresAt: row.lease_expires_at?.toISOString() ?? null,
+    };
+  }
 }
 
 export type ReviewDependencyFactory = (sql: SqlClient) => {
   tasks: ReviewTaskReader;
   photos: ReviewPhotoLinks;
+  scoring: ReviewScoring;
 };
 
 export class PostgresReviewStore implements ReviewTransaction {

@@ -55,11 +55,16 @@ export interface ReviewPhotoLinks {
   issuePhotoReadLink(photoId: string): Promise<string>;
 }
 
+export interface ReviewScoring {
+  sheetChecked(sheet: { tournamentId: string; activityId: string; teamId: string }): Promise<void>;
+}
+
 export interface ReviewContext {
   reviews: ReviewRepository;
   summary: ReviewSummaryReader;
   tasks: ReviewTaskReader;
   photos: ReviewPhotoLinks;
+  scoring: ReviewScoring;
   requirePermission(
     tournamentId: string,
     actorId: string,

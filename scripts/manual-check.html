@@ -129,7 +129,9 @@
     <p class="hint">
       Создаёт активность organizer. Ячейки задач с кодами видят и заполняют только составитель (author) и организатор.
       Запланировать и вернуть в черновик может author, запустить может organizer и только когда турнир идёт. Вне
-      черновика ячейки заморожены. Руководитель команды видит название, тип и статус, а запрос задач получает 403.
+      черновика ячейки заморожены. Руководитель команды видит название, тип и статус, а запрос задач получает 403. Набор
+      бонусов (например +2*6, x3*4) меняет составитель, пока активность в черновике. Завершает идущую активность
+      organizer, после этого бланки не принимаются. Ссылка «Таблица» открывает публичную таблицу активности.
     </p>
   </section>
   <section>
@@ -354,14 +356,15 @@
     }
     $('load-staff').onclick = run(staffList);
     const ACTIVITY_TYPES = { bonuses: 'Бонусы', domino: 'Домино', crosses: 'Крестики' };
-    const ACTIVITY_STATUSES = { draft: 'Черновик', planned: 'Запланирована', running: 'Идёт' };
+    const ACTIVITY_STATUSES = { draft: 'Черновик', planned: 'Запланирована', running: 'Идёт', finished: 'Завершена' };
     const ACTIVITY_TRANSITIONS = {
       draft: [['planned', 'Запланировать']],
       planned: [
         ['draft', 'Вернуть в черновик'],
         ['running', 'Запустить'],
       ],
-      running: [],
+      running: [['finished', 'Завершить']],
+      finished: [],
     };
     const activityPath = (id) => '/tournaments/demo/activities/' + encodeURIComponent(id);
     async function activityList(after = null) {
@@ -373,6 +376,10 @@
           `${activity.name} · ${ACTIVITY_TYPES[activity.type]} · ${ACTIVITY_STATUSES[activity.status]}`,
         );
         button(element, 'Открыть задачи', () => activityTasks(activity.id));
+        const table = document.createElement('a');
+        table.href = '/results?activity=' + encodeURIComponent(activity.id);
+        table.textContent = 'Таблица';
+        element.append(table);
       }
       if (!page.items.length) $('activities').textContent = 'Активностей пока нет.';
       if (page.nextCursor) button($('activities'), 'Следующая страница', () => activityList(page.nextCursor));
@@ -385,6 +392,19 @@
       if (wide) input.style.width = '28em';
       parent.append(input);
       return input;
+    }
+    function bonusText({ operation, value, count }) {
+      return (operation === 'add' ? '+' : 'x') + value + '*' + count;
+    }
+    function parseBonuses(text) {
+      return text
+        .split(',')
+        .filter((part) => part.trim())
+        .map((part) => {
+          const match = /^\s*([+x])(\d+)\s*\*\s*(\d+)\s*$/.exec(part);
+          if (!match) throw new Error('Бонус пишется как +2*6 или x3*4: ' + part.trim());
+          return { operation: match[1] === '+' ? 'add' : 'multiply', value: Number(match[2]), count: Number(match[3]) };
+        });
     }
     function sampleTask(task) {
       return { statement: `Пример задачи ${task.code}`, answer: `Ответ ${task.code}`, expectedVersion: task.version };
@@ -419,6 +439,16 @@
       historyTitle.textContent = journal.items.length ? 'Журнал переходов:' : 'Журнал переходов пуст.';
       $('activity').append(historyTitle, history);
       const draft = activity.status === 'draft';
+      if (activity.bonuses) {
+        const bonuses = row($('activity'), 'Набор бонусов');
+        const set = field(bonuses, activity.bonuses.map(bonusText).join(', '), 'Набор бонусов', true);
+        set.readOnly = !draft;
+        if (draft)
+          button(bonuses, 'Сохранить набор', async () => {
+            await call(activityPath(id) + '/bonuses', 'PUT', { bonuses: parseBonuses(set.value) });
+            await activityTasks(id);
+          });
+      }
       if (draft)
         button(actions, 'Заполнить пустые ячейки примером', async () => {
           for (const task of activity.tasks)

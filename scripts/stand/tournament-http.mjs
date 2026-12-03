@@ -31,6 +31,7 @@ export async function createTournamentHandler(tournament, identity, port, { inta
         ['/', 'manual-check.html'],
         ['/phone', 'phone.html'],
         ['/jury', 'jury.html'],
+        ['/results', 'results.html'],
       ].map(async ([path, file]) => [path, await readFile(new URL('../' + file, import.meta.url))]),
     ),
   );

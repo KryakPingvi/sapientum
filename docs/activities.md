@@ -17,16 +17,18 @@
 
 ## Статусы
 
-| Переход               | Кто         | Условие                                |
-| --------------------- | ----------- | -------------------------------------- |
-| `draft` → `planned`   | составитель | у всех задач есть формулировка и ответ |
-| `planned` → `draft`   | составитель | нет                                    |
-| `planned` → `running` | организатор | турнир в статусе `started`             |
+| Переход                | Кто         | Условие                                |
+| ---------------------- | ----------- | -------------------------------------- |
+| `draft` → `planned`    | составитель | у всех задач есть формулировка и ответ |
+| `planned` → `draft`    | составитель | нет                                    |
+| `planned` → `running`  | организатор | турнир в статусе `started`             |
+| `running` → `finished` | организатор | нет                                    |
 
-- Других переходов нет. Из `running` назад не вернуть, из `draft` сразу в `running` нельзя. Запрещённый переход даёт `INVALID_TRANSITION`.
+- Других переходов нет. Из `running` назад не вернуть, из `finished` переходов нет, из `draft` сразу в `running` нельзя. Запрещённый переход даёт `INVALID_TRANSITION`.
 - Задачи меняются только в `draft`. Запись и перестановка в другом статусе дают `NOT_DRAFT`.
 - Каждый переход записывается в журнал активности: кто, когда, из какого статуса, в какой. Неудачная попытка в журнал не попадает. Журнал читают составитель и организатор турнира.
-- Статус `finished` («Завершена») относится к разделу 10 доски и будет добавлен в #15.
+- После `finished` бланки не принимаются, а таблица активности показывает рейтинг ([results.md](results.md)).
+- У активности Бонусов есть набор бонусов: новая получает `DEFAULT_BONUSES`, составитель меняет его только в `draft` (иначе `NOT_DRAFT`), набор проверяет `isBonusSet`. По набору приём принимает коды бланков, а итоги считают очки.
 
 ## Подключение
 
@@ -73,6 +75,7 @@ const handleActivityRequest = createActivityRoutes(service);
 | GET   | `/tournaments/:id/activities/:a/tasks`       | составитель, организатор                     |                                                                              | 200, `ActivityDto` с задачами |
 | PUT   | `/tournaments/:id/activities/:a/tasks/:code` | составитель                                  | `{ "statement": "…", "answer": "…", "expectedVersion": 1 }`                  | 200, `ActivityTaskDto`        |
 | POST  | `/tournaments/:id/activities/:a/swap`        | составитель                                  | `{ "first": "3-1", "second": "5-8", "firstVersion": 1, "secondVersion": 1 }` | 200, две `ActivityTaskDto`    |
+| PUT   | `/tournaments/:id/activities/:a/bonuses`     | составитель                                  | `{ "bonuses": [{ "operation": "add", "value": 2, "count": 6 }] }`            | 200, `ActivityDto`            |
 | POST  | `/tournaments/:id/activities/:a/status`      | по таблице статусов                          | `{ "status": "planned" }`                                                    | 200, `PublicActivityDto`      |
 | GET   | `/tournaments/:id/activities/:a/journal`     | составитель, организатор                     | `?limit=1..100`, по умолчанию 50; `?after=<nextCursor>`                      | 200, `ActivityJournalPage`    |
 

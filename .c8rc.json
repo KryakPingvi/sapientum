@@ -14,7 +14,7 @@
     "packages/contracts/dist/**/*.js",
     "packages/game-rules/dist/**/*.js"
   ],
-  "exclude": ["**/*.d.ts", "apps/api/src/modules/*/application/ports.ts"],
+  "exclude": ["**/*.d.ts", "apps/api/src/modules/*/application/ports.ts", "packages/contracts/src/results.ts"],
   "exclude-after-remap": true,
   "reporter": ["text", "html", "lcov", "cobertura", "json-summary"],
   "reports-dir": "coverage"

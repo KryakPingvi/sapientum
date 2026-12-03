@@ -31,6 +31,10 @@
     "./sheets": {
       "types": "./dist/sheets.d.ts",
       "import": "./dist/sheets.js"
+    },
+    "./results": {
+      "types": "./dist/results.d.ts",
+      "import": "./dist/results.js"
     }
   },
   "scripts": {
