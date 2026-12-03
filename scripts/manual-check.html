@@ -57,7 +57,8 @@
   <section>
     <h2>1. Вход</h2>
     <p class="hint">
-      organizer — администратор и организатор; leader — руководитель команды; jury — жюри. Пароль для всех: demo12345.
+      organizer — администратор и организатор; leader — руководитель команды; jury — жюри; author — составитель задач.
+      Пароль для всех: demo12345.
     </p>
     <form id="login">
       <label
@@ -66,6 +67,7 @@
           <option>organizer</option>
           <option>leader</option>
           <option>jury</option>
+          <option>author</option>
         </select></label
       ><input id="password" type="password" value="demo12345" autocomplete="current-password" /><input
         id="device"
@@ -110,7 +112,27 @@
     </p>
   </section>
   <section>
-    <h2>5. Оргкомитет и права</h2>
+    <h2>5. Активности</h2>
+    <form id="create-activity">
+      <input id="activity-name" placeholder="Название активности" required /><label
+        >Тип
+        <select id="activity-type">
+          <option value="bonuses">Бонусы</option>
+          <option value="domino">Домино</option>
+          <option value="crosses">Крестики</option>
+        </select></label
+      ><button>Создать активность</button>
+    </form>
+    <button id="load-activities">Обновить список</button>
+    <div id="activities"></div>
+    <div id="activity"></div>
+    <p class="hint">
+      Создаёт активность organizer. Ячейки задач с кодами видят и заполняют только составитель (author) и организатор.
+      Руководитель команды видит название, тип и статус, а запрос задач получает 403.
+    </p>
+  </section>
+  <section>
+    <h2>6. Оргкомитет и права</h2>
     <button id="load-staff">Загрузить оргкомитет</button>
     <div id="staff"></div>
     <p class="hint">
@@ -119,7 +141,7 @@
     </p>
   </section>
   <section>
-    <h2>6. Мои сессии</h2>
+    <h2>7. Мои сессии</h2>
     <button id="load-sessions">Показать устройства</button>
     <div id="sessions"></div>
     <p class="hint">
@@ -324,6 +346,99 @@
       }
     }
     $('load-staff').onclick = run(staffList);
+    const ACTIVITY_TYPES = { bonuses: 'Бонусы', domino: 'Домино', crosses: 'Крестики' };
+    const ACTIVITY_STATUSES = { draft: 'Черновик', planned: 'Запланирована', running: 'Идёт' };
+    let openActivity = null;
+    const activityPath = (id) => '/tournaments/demo/activities/' + encodeURIComponent(id);
+    async function activityList(after = null) {
+      const page = await call('/tournaments/demo/activities' + (after ? '?after=' + encodeURIComponent(after) : ''));
+      $('activities').replaceChildren();
+      for (const activity of page.items) {
+        const element = row(
+          $('activities'),
+          `${activity.name} · ${ACTIVITY_TYPES[activity.type]} · ${ACTIVITY_STATUSES[activity.status]}`,
+        );
+        button(element, 'Открыть задачи', () => activityTasks(activity.id));
+      }
+      if (!page.items.length) $('activities').textContent = 'Активностей пока нет.';
+      if (page.nextCursor) button($('activities'), 'Следующая страница', () => activityList(page.nextCursor));
+    }
+    function field(parent, value, label, wide) {
+      const input = document.createElement('input');
+      input.value = value ?? '';
+      input.setAttribute('aria-label', label);
+      input.placeholder = label;
+      if (wide) input.style.width = '28em';
+      parent.append(input);
+      return input;
+    }
+    function sampleTask(task) {
+      return { statement: `Пример задачи ${task.code}`, answer: `Ответ ${task.code}`, expectedVersion: task.version };
+    }
+    async function activityTasks(id) {
+      openActivity = null;
+      $('activity').replaceChildren();
+      const activity = await call(activityPath(id) + '/tasks');
+      openActivity = activity;
+      const header = document.createElement('h3');
+      header.textContent = `${activity.name} · ${ACTIVITY_TYPES[activity.type]} · ${ACTIVITY_STATUSES[activity.status]}`;
+      $('activity').append(header);
+      const empty = activity.tasks.filter((task) => task.statement === null).length;
+      const summary = document.createElement('p');
+      summary.textContent = `Ячеек: ${activity.tasks.length}, пустых: ${empty}.`;
+      $('activity').append(summary);
+      const actions = document.createElement('div');
+      $('activity').append(actions);
+      button(actions, 'Заполнить пустые ячейки примером', async () => {
+        for (const task of activity.tasks)
+          if (task.statement === null)
+            await call(`${activityPath(id)}/tasks/${encodeURIComponent(task.code)}`, 'PUT', sampleTask(task));
+        await activityTasks(id);
+      });
+      const swap = document.createElement('div');
+      const choices = [0, 1].map((index) => {
+        const select = document.createElement('select');
+        select.setAttribute('aria-label', index ? 'Вторая ячейка' : 'Первая ячейка');
+        for (const task of activity.tasks) select.append(new Option(task.code, task.code));
+        select.selectedIndex = index;
+        swap.append(select);
+        return select;
+      });
+      button(swap, 'Поменять местами', async () => {
+        const version = (code) => activity.tasks.find((task) => task.code === code).version;
+        const [first, second] = choices.map((select) => select.value);
+        await call(activityPath(id) + '/swap', 'POST', {
+          first,
+          second,
+          firstVersion: version(first),
+          secondVersion: version(second),
+        });
+        await activityTasks(id);
+      });
+      $('activity').append(swap);
+      for (const task of activity.tasks) {
+        const element = row($('activity'), `${task.code} · версия ${task.version}`);
+        const statement = field(element, task.statement, 'Формулировка', true);
+        const answer = field(element, task.answer, 'Ответ', false);
+        button(element, 'Сохранить', async () => {
+          await call(`${activityPath(id)}/tasks/${encodeURIComponent(task.code)}`, 'PUT', {
+            statement: statement.value,
+            answer: answer.value,
+            expectedVersion: task.version,
+          });
+          await activityTasks(id);
+        });
+      }
+    }
+    $('create-activity').onsubmit = run(async () => {
+      const activity = await call('/tournaments/demo/activities', 'POST', {
+        name: $('activity-name').value,
+        type: $('activity-type').value,
+      });
+      await activityList();
+      await activityTasks(activity.id);
+    });
+    $('load-activities').onclick = run(activityList);
     async function sessionList(after = null) {
       const page = await call('/auth/sessions' + (after ? '?after=' + encodeURIComponent(after) : ''));
       const sessions = page.items;
@@ -349,6 +464,7 @@
       await context();
       await tournamentStatus();
       await teamList();
+      await activityList();
     })();
   </script>
 </html>

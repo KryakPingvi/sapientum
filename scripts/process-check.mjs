@@ -197,6 +197,44 @@ async function blockOnOneReplicaIsVisibleOnTheOther() {
   assert.equal((await listed(1)).blocked, false);
 }
 
+async function signIn(login) {
+  const result = await call(0, '/auth/login', 'POST', { login, password: 'demo12345', deviceLabel: 'Process check' });
+  assert.equal(result.status, 200);
+  return result.body.accessToken;
+}
+
+async function activityFromOneReplicaIsVisibleOnTheOther() {
+  const [author, leader] = [await signIn('author'), await signIn('leader')];
+  const name = `Process ${randomUUID()}`;
+  const created = await call(0, '/tournaments/demo/activities', 'POST', { name, type: 'domino' }, stand.adminToken);
+  assert.equal(created.status, 201);
+  const path = `/tournaments/demo/activities/${created.body.id}`;
+  const publicView = await call(1, path);
+  assert.deepEqual(publicView.body, { id: created.body.id, name, type: 'domino', status: 'draft' });
+  const cells = await call(1, path + '/tasks', 'GET', undefined, author);
+  assert.equal(cells.status, 200);
+  assert.equal(cells.body.tasks.length, 28);
+  for (const [index, task] of cells.body.tasks.entries()) {
+    const written = await call(
+      index % 2,
+      `${path}/tasks/${task.code}`,
+      'PUT',
+      {
+        statement: `Задача ${task.code}`,
+        answer: task.code,
+        expectedVersion: task.version,
+      },
+      author,
+    );
+    assert.equal(written.status, 200);
+  }
+  const stale = await call(0, path + '/tasks/0-0', 'PUT', { statement: 'x', answer: 'x', expectedVersion: 1 }, author);
+  assert.equal(stale.body.code, 'VERSION_CONFLICT');
+  const filled = await call(0, path + '/tasks', 'GET', undefined, author);
+  assert.ok(filled.body.tasks.every((task) => task.statement === `Задача ${task.code}`));
+  assert.equal((await call(1, path + '/tasks', 'GET', undefined, leader)).status, 403);
+}
+
 async function onePoolConnectionDoesNotDeadlock() {
   const results = await Promise.all(
     Array.from({ length: 8 }, (_, index) =>
@@ -383,6 +421,7 @@ const scenarios = [
   ['organizer signs in through a replica', organizerSignsIn],
   ['closed registration rejects applications on every replica', closedRegistrationRejectsApplicationsOnEveryReplica],
   ['a block on one replica is visible on the other without its reason', blockOnOneReplicaIsVisibleOnTheOther],
+  ['an activity created on one replica is visible on the other', activityFromOneReplicaIsVisibleOnTheOther],
   ['one-connection pools do not deadlock on the account directory', onePoolConnectionDoesNotDeadlock],
   ['UTF-8 body sent byte by byte is stored exactly', utf8SurvivesSingleByteChunks],
   ['login attempts are limited per account and in parallel', loginAttemptsAreLimited],
