@@ -2,12 +2,12 @@ import { accepted, rejected, type GameRules, type Sheet, type Verdict } from '..
 
 const DOUBLE_BLANK = '0-0';
 const DOUBLE_BLANK_POINTS = 10;
-const ATTEMPT_BLANKS = ['attempt-1', 'attempt-2'];
+const ATTEMPT_BLANKS = Object.freeze(['attempt-1', 'attempt-2']);
 
-export const DOMINO_ORDER: readonly string[] = [
+export const DOMINO_ORDER: readonly string[] = Object.freeze([
   DOUBLE_BLANK,
   ...[6, 5, 4, 3, 2, 1].flatMap((high) => Array.from({ length: high + 1 }, (_, index) => `${high}-${high - index}`)),
-];
+]);
 
 export const domino: GameRules = {
   taskCodes: () => DOMINO_ORDER,
@@ -26,7 +26,7 @@ export const domino: GameRules = {
   score: (_config, sheets) =>
     [...new Set(sheets.map((sheet) => sheet.taskCode))].map((taskCode) => ({
       taskCode,
-      points: dominoPoints(taskCode, verdictsOf(taskCode, sheets)),
+      points: tilePoints(taskCode, verdictsOf(taskCode, sheets)),
     })),
 };
 
@@ -34,7 +34,7 @@ function verdictsOf(taskCode: string, sheets: readonly Sheet[]): (Verdict | null
   return sheets.filter((sheet) => sheet.taskCode === taskCode).map((sheet) => sheet.verdict);
 }
 
-function dominoPoints(taskCode: string, [first, second]: (Verdict | null)[]): number {
+function tilePoints(taskCode: string, [first, second]: (Verdict | null)[]): number {
   const high = Number(taskCode.slice(0, 1));
   const low = Number(taskCode.slice(2));
   if (first === 'correct') return taskCode === DOUBLE_BLANK ? DOUBLE_BLANK_POINTS : high + low;

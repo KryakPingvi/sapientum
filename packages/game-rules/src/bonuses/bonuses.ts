@@ -1,17 +1,23 @@
 import { accepted, rejected, type BonusSet, type GameConfig, type GameRules, type Sheet } from '../types.js';
 
-export const DEFAULT_BONUSES: readonly BonusSet[] = [
-  { operation: 'add', value: 2, count: 6 },
-  { operation: 'add', value: 3, count: 4 },
-  { operation: 'add', value: 4, count: 2 },
-  { operation: 'multiply', value: 2, count: 6 },
-  { operation: 'multiply', value: 3, count: 4 },
-  { operation: 'multiply', value: 4, count: 2 },
-];
+export const DEFAULT_BONUSES: readonly BonusSet[] = Object.freeze(
+  (
+    [
+      { operation: 'add', value: 2, count: 6 },
+      { operation: 'add', value: 3, count: 4 },
+      { operation: 'add', value: 4, count: 2 },
+      { operation: 'multiply', value: 2, count: 6 },
+      { operation: 'multiply', value: 3, count: 4 },
+      { operation: 'multiply', value: 4, count: 2 },
+    ] satisfies BonusSet[]
+  ).map((bonus) => Object.freeze(bonus)),
+);
 
 const MAX_BONUS_KINDS = 20;
 const MAX_BONUS_NUMBER = 100;
-const TASKS = [3, 4, 5].flatMap((cost) => Array.from({ length: 8 }, (_, index) => `${cost}-${index + 1}`));
+const TASKS = Object.freeze(
+  [3, 4, 5].flatMap((cost) => Array.from({ length: 8 }, (_, index) => `${cost}-${index + 1}`)),
+);
 
 export interface BonusBalance {
   readonly bonus: string;

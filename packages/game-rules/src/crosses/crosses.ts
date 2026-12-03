@@ -1,6 +1,8 @@
 import { accepted, rejected, type GameRules } from '../types.js';
 
-const CELLS = [...'ABCDE'].flatMap((row) => Array.from({ length: 5 }, (_, index) => `${row}${index + 1}`));
+const CELLS = Object.freeze(
+  [...'ABCDE'].flatMap((row) => Array.from({ length: 5 }, (_, index) => `${row}${index + 1}`)),
+);
 
 export const crosses: GameRules = {
   taskCodes: () => CELLS,

@@ -38,7 +38,7 @@ export function tournamentRating(entries: readonly TournamentEntry[]): Tournamen
   const totals = entries.map((entry) => ({
     teamId: entry.teamId,
     rating: sum(entry.ratings),
-    domino: dominoPoints(entry.domino ?? []),
+    domino: pointsInDominoOrder(entry.domino ?? []),
   }));
   return ranked(totals, (a, b) => b.rating - a.rating || dominoTieBreak(a.domino, b.domino)).map(({ item, place }) => ({
     teamId: item.teamId,
@@ -47,7 +47,7 @@ export function tournamentRating(entries: readonly TournamentEntry[]): Tournamen
   }));
 }
 
-function dominoPoints(tasks: readonly TaskScore[]): number[] {
+function pointsInDominoOrder(tasks: readonly TaskScore[]): number[] {
   const points = new Map(tasks.map((task) => [task.taskCode, task.points]));
   return DOMINO_ORDER.map((taskCode) => points.get(taskCode) ?? 0);
 }
