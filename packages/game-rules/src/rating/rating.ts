@@ -1,3 +1,6 @@
+import { DOMINO_ORDER } from '../domino/domino.js';
+import type { TaskScore } from '../types.js';
+
 export interface ActivityResult {
   readonly teamId: string;
   readonly points: number;
@@ -11,6 +14,7 @@ export interface ActivityPlace extends ActivityResult {
 export interface TournamentEntry {
   readonly teamId: string;
   readonly ratings: readonly number[];
+  readonly domino?: readonly TaskScore[];
 }
 
 export interface TournamentPlace {
@@ -31,8 +35,26 @@ export function activityRating(results: readonly ActivityResult[]): ActivityPlac
 }
 
 export function tournamentRating(entries: readonly TournamentEntry[]): TournamentPlace[] {
-  const totals = entries.map((entry) => ({ teamId: entry.teamId, rating: sum(entry.ratings) }));
-  return ranked(totals, (a, b) => b.rating - a.rating).map(({ item, place }) => ({ ...item, place }));
+  const totals = entries.map((entry) => ({
+    teamId: entry.teamId,
+    rating: sum(entry.ratings),
+    domino: dominoPoints(entry.domino ?? []),
+  }));
+  return ranked(totals, (a, b) => b.rating - a.rating || dominoTieBreak(a.domino, b.domino)).map(({ item, place }) => ({
+    teamId: item.teamId,
+    rating: item.rating,
+    place,
+  }));
+}
+
+function dominoPoints(tasks: readonly TaskScore[]): number[] {
+  const points = new Map(tasks.map((task) => [task.taskCode, task.points]));
+  return DOMINO_ORDER.map((taskCode) => points.get(taskCode) ?? 0);
+}
+
+function dominoTieBreak(a: readonly number[], b: readonly number[]): number {
+  const index = a.findIndex((points, position) => points !== b[position]);
+  return index < 0 ? 0 : (b[index] as number) - (a[index] as number);
 }
 
 function ranked<T>(items: readonly T[], compare: (a: T, b: T) => number): { item: T; place: number }[] {

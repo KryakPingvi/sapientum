@@ -9,7 +9,15 @@ export interface Sheet extends SheetDraft {
   readonly verdict: Verdict | null;
 }
 
-export type RejectReason = 'unknown_task' | 'unknown_blank' | 'task_already_submitted' | 'blank_already_used';
+export type RejectReason =
+  | 'unknown_task'
+  | 'unknown_blank'
+  | 'task_already_submitted'
+  | 'blank_already_used'
+  | 'task_already_solved'
+  | 'no_attempts_left'
+  | 'consecutive_attempt'
+  | 'wrong_attempt_blank';
 
 export type Acceptance = { readonly ok: true } | { readonly ok: false; readonly reason: RejectReason };
 

@@ -14,6 +14,7 @@
 | [07-activities.md](07-activities.md)               | #4 Активность и её задачи                      |     | `apps/api/src/modules/activities`  |
 | [08-activity-status.md](08-activity-status.md)     | #5 Статусы активности                          |     | `apps/api/src/modules/activities`  |
 | [11-bonuses-results.md](11-bonuses-results.md)     | #15 Начисление и итоги: Бонусы                 |     | `packages/game-rules`              |
+| [12-domino.md](12-domino.md)                       | #16 Начисление: Домино                         |     | `packages/game-rules/src/domino`   |
 
 ## Формат записи
 
