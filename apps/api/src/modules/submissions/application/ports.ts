@@ -37,6 +37,7 @@ export interface RunningActivity {
 
 export interface RunningActivities {
   running(tournamentId: string, activityId: string): Promise<RunningActivity | null>;
+  finishedAt(tournamentId: string, activityId: string): Promise<Date | null>;
 }
 
 export interface SubmissionContext {

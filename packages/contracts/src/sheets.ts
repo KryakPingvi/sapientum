@@ -1,6 +1,11 @@
 export const SHEET_STATES = ['awaiting-photo', 'submitted', 'rejected'] as const;
 export type SheetState = (typeof SHEET_STATES)[number];
-export const SHEET_REJECT_REASONS = ['reservation-expired', 'team-not-eligible', 'upload-outside-reservation'] as const;
+export const SHEET_REJECT_REASONS = [
+  'reservation-expired',
+  'team-not-eligible',
+  'upload-outside-reservation',
+  'activity-finished',
+] as const;
 export type SheetRejectReason = (typeof SHEET_REJECT_REASONS)[number];
 export const PHOTO_STATES = ['pending', 'accepted', 'rejected'] as const;
 export type PhotoState = (typeof PHOTO_STATES)[number];

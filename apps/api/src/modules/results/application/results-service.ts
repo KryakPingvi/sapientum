@@ -66,18 +66,15 @@ export class ResultsService {
     });
   }
 
-  async bonusBalance(input: {
-    actorId: string;
-    tournamentId: string;
-    activityId: string;
-    teamId: string;
-  }): Promise<BonusBalanceDto[]> {
-    for (const id of [input.actorId, input.tournamentId, input.activityId, input.teamId]) requireResultsId(id);
+  async bonusBalance(input: { actorId: string; tournamentId: string; sheetId: string }): Promise<BonusBalanceDto[]> {
+    for (const id of [input.actorId, input.tournamentId, input.sheetId]) requireResultsId(id);
     return this.transactions.run(async (context) => {
       await context.requireJury(input.tournamentId, input.actorId);
-      const activity = await this.activity(context, input.tournamentId, input.activityId);
+      const owner = await context.sheets.owner(input.tournamentId, input.sheetId);
+      if (!owner) throw new ResultsError('NOT_FOUND', 'Sheet does not exist in this tournament.');
+      const activity = await this.activity(context, input.tournamentId, owner.activityId);
       if (activity.type !== 'bonuses') throw new ResultsError('INVALID_INPUT', 'Only bonuses activities have bonuses.');
-      const sheets = await context.sheets.forTeam(input);
+      const sheets = await context.sheets.forTeam({ tournamentId: input.tournamentId, ...owner });
       return bonusBalance(activity.config, sheets).map((balance) => ({
         ...balance,
         text: `${balance.left} из ${balance.total}`,

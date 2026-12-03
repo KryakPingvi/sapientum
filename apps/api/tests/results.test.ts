@@ -216,11 +216,11 @@ test('bonuses end to end: sheets, verdicts, public table, bonus balance for the 
   const { tournamentId, teams, pending, runningActivity, submit, judge, table, standings, finish, results } =
     await fixture(t);
   const activity = await runningActivity('bonuses');
-  await submit(activity, teams.a, '+2/1', '3-1');
+  const sheetA = await submit(activity, teams.a, '+2/1', '3-1');
   await submit(activity, teams.a, 'x2/1', '4-1');
   await submit(activity, teams.a, '+2/2', '5-1');
   await submit(activity, teams.b, 'x4/1', '5-2');
-  await submit(activity, teams.c, '+3/1', '3-3');
+  const sheetC = await submit(activity, teams.c, '+3/1', '3-3');
   await judge(teams.a, '3-1', 'correct');
   await judge(teams.a, '4-1', 'correct');
   await judge(teams.a, '5-1', 'wrong');
@@ -246,22 +246,14 @@ test('bonuses end to end: sheets, verdicts, public table, bonus balance for the 
   ]);
   assert.equal(JSON.stringify(running).includes('Задача'), false);
   assert.equal(JSON.stringify(running).includes('Ответ'), false);
-  const balance = await results.bonusBalance({ actorId: 'jury', tournamentId, activityId: activity, teamId: teams.a });
+  const balance = await results.bonusBalance({ actorId: 'jury', tournamentId, sheetId: sheetA });
   assert.deepEqual(
     balance.map(({ bonus, text }) => `${bonus} ${text}`),
     ['+2 4 из 6', '+3 4 из 4', '+4 2 из 2', 'x2 5 из 6', 'x3 4 из 4', 'x4 2 из 2'],
   );
-  const unchecked = await results.bonusBalance({
-    actorId: 'jury',
-    tournamentId,
-    activityId: activity,
-    teamId: teams.c,
-  });
+  const unchecked = await results.bonusBalance({ actorId: 'jury', tournamentId, sheetId: sheetC });
   assert.equal(unchecked.find((item) => item.bonus === '+3')?.text, '3 из 4');
-  await assert.rejects(
-    results.bonusBalance({ actorId: 'author', tournamentId, activityId: activity, teamId: teams.a }),
-    forbidden,
-  );
+  await assert.rejects(results.bonusBalance({ actorId: 'author', tournamentId, sheetId: sheetA }), forbidden);
   await finish(activity);
   const finished = await table(activity);
   assert.equal(finished.status, 'finished');
@@ -292,12 +284,12 @@ test('the bonus set chosen by the author defines the blanks, the points and the 
     { operation: 'multiply', value: 5, count: 1 },
     { operation: 'add', value: 1, count: 2 },
   ]);
-  await submit(activity, teams.a, 'x5/1', '5-8');
+  const sheet = await submit(activity, teams.a, 'x5/1', '5-8');
   await submit(activity, teams.a, '+1/1', '3-8');
   await judge(teams.a, '5-8', 'correct');
   await judge(teams.a, '3-8', 'correct');
   assert.equal((await standings(activity))[0]!.points, 29);
-  const balance = await results.bonusBalance({ actorId: 'jury', tournamentId, activityId: activity, teamId: teams.a });
+  const balance = await results.bonusBalance({ actorId: 'jury', tournamentId, sheetId: sheet });
   assert.deepEqual(
     balance.map(({ bonus, left, total, text }) => ({ bonus, left, total, text })),
     [
@@ -537,7 +529,7 @@ test('scoring runs inside the verdict transaction and needs an existing activity
 });
 
 test('tables and tournament results are bounded pages over every playing team', async (t) => {
-  const { database, results, tournamentId, runningActivity, teams } = await fixture(t);
+  const { database, results, tournamentId, runningActivity, teams, submit } = await fixture(t);
   const big = `results-big-${randomUUID()}`;
   await database.transaction(async (sql) => {
     await sql.query(
@@ -619,16 +611,17 @@ test('tables and tournament results are bounded pages over every playing team', 
       isError('INVALID_INPUT'),
     );
     await assert.rejects(
-      results.bonusBalance({ actorId: 'jury', tournamentId, activityId: activity, teamId: id }),
+      results.bonusBalance({ actorId: 'jury', tournamentId, sheetId: id }),
       isError('INVALID_INPUT'),
     );
   }
+  const dominoSheet = await submit(activity, teams.a, 'attempt-1', '0-0');
   await assert.rejects(
-    results.bonusBalance({ actorId: 'jury', tournamentId, activityId: activity, teamId: teams.a }),
+    results.bonusBalance({ actorId: 'jury', tournamentId, sheetId: dominoSheet }),
     isError('INVALID_INPUT'),
   );
   await assert.rejects(
-    results.bonusBalance({ actorId: 'jury', tournamentId, activityId: 'missing', teamId: teams.a }),
+    results.bonusBalance({ actorId: 'jury', tournamentId, sheetId: 'missing' }),
     isError('NOT_FOUND'),
   );
   const noFinished = await results.tournamentResults({ tournamentId, viewerId: null, limit: null, after: null });
@@ -642,7 +635,7 @@ test('HTTP adapter publishes tables and results and keeps bonus balance for the 
   const { results, tournamentId, teams, runningActivity, submit, judge } = await fixture(t);
   const routes = createResultsRoutes(results);
   const activity = await runningActivity('bonuses');
-  await submit(activity, teams.a, '+2/1', '3-1');
+  const sheet = await submit(activity, teams.a, '+2/1', '3-1');
   await judge(teams.a, '3-1', 'correct');
   const base = `/tournaments/${tournamentId}`;
   const get = (url: string, principal: { userId: string } | null = null) => routes({ method: 'GET', url, principal });
@@ -656,7 +649,7 @@ test('HTTP adapter publishes tables and results and keeps bonus balance for the 
   assert.equal(body.nextCursor, '1');
   assert.equal(JSON.stringify(tablePage.body).includes('Ответ'), false);
   assert.equal((await get(`${base}/results`)).status, 200);
-  const bonuses = `${base}/activities/${activity}/results/teams/${teams.a}/bonuses`;
+  const bonuses = `${base}/results/sheets/${sheet}/bonuses`;
   assert.equal((await get(bonuses)).status, 401);
   assert.equal((await get(bonuses, { userId: 'author' })).status, 403);
   const balance = await get(bonuses, { userId: 'jury' });
@@ -685,4 +678,29 @@ test('HTTP adapter publishes tables and results and keeps bonus balance for the 
     createResultsRoutes(new ResultsService(badStaff))({ method: 'GET', url: bonuses, principal: { userId: 'jury' } }),
     /broken integration/,
   );
+});
+
+test('a draft tournament hides its table and results from guests and shows them to its organizer', async (t) => {
+  const { database, results, tournamentId, runningActivity } = await fixture(t);
+  const activity = await runningActivity('crosses');
+  await database.transaction((sql) =>
+    sql.query("UPDATE tournaments SET status = 'draft' WHERE id = $1", [tournamentId]),
+  );
+  const page = { limit: null, after: null };
+  for (const viewerId of [null, 'jury']) {
+    await assert.rejects(
+      results.activityTable({ tournamentId, activityId: activity, viewerId, ...page }),
+      isError('NOT_FOUND'),
+    );
+    await assert.rejects(results.tournamentResults({ tournamentId, viewerId, ...page }), isError('NOT_FOUND'));
+  }
+  assert.equal(
+    (await results.activityTable({ tournamentId, activityId: activity, viewerId: 'admin', ...page })).items.length,
+    3,
+  );
+  assert.equal((await results.tournamentResults({ tournamentId, viewerId: 'admin', ...page })).items.length, 3);
+  const routes = createResultsRoutes(results);
+  const url = `/tournaments/${tournamentId}/results`;
+  assert.equal((await routes({ method: 'GET', url, principal: null })).status, 404);
+  assert.equal((await routes({ method: 'GET', url, principal: { userId: 'admin' } })).status, 200);
 });

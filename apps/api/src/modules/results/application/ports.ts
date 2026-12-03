@@ -21,6 +21,7 @@ export interface ResultsTeamDirectory {
 
 export interface ResultsSheetReader {
   forTeam(input: { tournamentId: string; activityId: string; teamId: string }): Promise<readonly Sheet[]>;
+  owner(tournamentId: string, sheetId: string): Promise<{ activityId: string; teamId: string } | null>;
 }
 
 export interface ScoreRepository {

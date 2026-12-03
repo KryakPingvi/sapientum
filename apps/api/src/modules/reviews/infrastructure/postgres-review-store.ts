@@ -227,6 +227,14 @@ export class PostgresReviewVerdicts implements ReviewVerdictReader {
       verdict: row.verdict,
     }));
   }
+
+  async owner(tournamentId: string, sheetId: string): Promise<{ activityId: string; teamId: string } | null> {
+    const { rows } = await this.sql.query<{ activityId: string; teamId: string }>(
+      'SELECT activity_id AS "activityId", team_id AS "teamId" FROM review_items WHERE tournament_id = $1 AND sheet_id = $2',
+      [tournamentId, sheetId],
+    );
+    return rows[0] ?? null;
+  }
 }
 
 export type ReviewDependencyFactory = (sql: SqlClient) => {

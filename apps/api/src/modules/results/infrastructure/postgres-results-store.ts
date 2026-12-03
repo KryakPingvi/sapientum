@@ -60,7 +60,10 @@ function postgresResultsContext(sql: SqlClient): ResultsContext {
     scores: new PostgresScoreRepository(sql),
     activities: new PostgresActivityResults(sql),
     teams: { playing: (tournamentId, limit, after) => listPostgresPlayingTeams(sql, tournamentId, limit, after) },
-    sheets: { forTeam: (input) => verdicts.forTeam(input) },
+    sheets: {
+      forTeam: (input) => verdicts.forTeam(input),
+      owner: (tournamentId, sheetId) => verdicts.owner(tournamentId, sheetId),
+    },
     visible: (tournamentId, viewerId) => readPostgresTournamentVisible(sql, tournamentId, viewerId),
     requireJury: (tournamentId, actorId) => requirePostgresStaffPermission(sql, tournamentId, actorId, 'reviews.check'),
   };

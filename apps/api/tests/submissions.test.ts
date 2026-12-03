@@ -798,3 +798,74 @@ test('reservation rejects invalid identifiers and codes before writing anything'
   assert.deepEqual(await sheetRows(), []);
   assert.equal(world.historyCalls, 0);
 });
+
+async function finishActivity(database: PostgresDatabase, activityId: string, at: Date): Promise<void> {
+  await database.transaction(async (sql) => {
+    await sql.query("UPDATE activities SET status = 'finished' WHERE id = $1", [activityId]);
+    await sql.query(
+      `INSERT INTO activity_journal (activity_id, actor_id, at, from_status, to_status)
+       VALUES ($1, 'admin', $2, 'running', 'finished')`,
+      [activityId, at],
+    );
+  });
+}
+
+test('game rules see the bonus set the author chose for the activity', async (t) => {
+  const { database, request, service } = await fixture(t);
+  await database.transaction((sql) =>
+    sql.query(`UPDATE activities SET bonuses = '[{"operation":"multiply","value":5,"count":1}]' WHERE id = 'a1'`),
+  );
+  const taken = await service.requestTicket({ ...request, blankCode: 'x5/1', taskCode: '5-8' });
+  assert.equal(taken.sheet.blankCode, 'x5/1');
+  await assert.rejects(service.requestTicket(request), rulesSay('unknown_blank'));
+});
+
+test('after the finish no blank is reserved, a photo taken before it still counts and a later one is refused', async (t) => {
+  const { database, iso, request, service, tick, queued } = await fixture(t);
+  const before = await service.requestTicket(request);
+  const after = await service.requestTicket({ ...request, ...bonus(2) });
+  tick();
+  const takenBefore = iso();
+  tick();
+  await finishActivity(database, 'a1', new Date(iso()));
+  await assert.rejects(service.requestTicket({ ...request, ...bonus(3) }), isError('ACTIVITY_NOT_RUNNING'));
+  tick();
+  const counted = await service.photoReady({ sheetId: before.sheet.id, photoId: 'p1', uploadedAt: takenBefore });
+  assert.equal(counted.state, 'submitted');
+  const refused = await service.photoReady({ sheetId: after.sheet.id, photoId: 'p2', uploadedAt: iso() });
+  assert.equal(refused.state, 'rejected');
+  assert.equal(refused.rejectReason, 'activity-finished');
+  assert.deepEqual(
+    (await queued()).map((sheet) => sheet.sheetId),
+    [before.sheet.id],
+  );
+  assert.deepEqual(await service.photoReady({ sheetId: after.sheet.id, photoId: 'p2', uploadedAt: iso() }), refused);
+});
+
+test('finishing the activity waits for a reservation that holds it, and the next reservation is refused', async (t) => {
+  const { open, request, service, world } = await fixture(t);
+  const reading = deferred();
+  const release = deferred();
+  world.historyHook = async () => {
+    reading.resolve();
+    await release.promise;
+  };
+  const reserving = service.requestTicket(request);
+  const reserved = Promise.allSettled([reserving]);
+  await reading.promise;
+  world.historyHook = async () => {};
+  const finisher = open({ application_name: 'activity-finisher' });
+  const finishing = finisher.transaction((sql) =>
+    sql.query("UPDATE activities SET status = 'finished' WHERE id = 'a1' RETURNING id"),
+  );
+  const finished = Promise.allSettled([finishing]);
+  try {
+    assert.equal(await waitsForLock(finisher, 'activity-finisher'), true, 'finish must wait for the reservation');
+  } finally {
+    release.resolve();
+    await Promise.all([reserved, finished]);
+  }
+  assert.equal((await reserving).sheet.state, 'awaiting-photo');
+  assert.equal((await finishing).rows.length, 1);
+  await assert.rejects(service.requestTicket({ ...request, ...bonus(2) }), isError('ACTIVITY_NOT_RUNNING'));
+});
