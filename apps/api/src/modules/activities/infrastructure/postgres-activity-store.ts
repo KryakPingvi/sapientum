@@ -1,8 +1,14 @@
-import type { ActivityStatus, ActivityTaskDto, ActivityType } from '@sapientum/contracts/activities';
+import type {
+  ActivityStatus,
+  ActivityTaskDto,
+  ActivityTransitionDto,
+  ActivityType,
+} from '@sapientum/contracts/activities';
 import type { PostgresDatabase, SqlClient } from '../../../infrastructure/postgres.js';
 import { StaffError, requirePostgresStaffPermission } from '../../staff/index.js';
 import type {
   ActivityContext,
+  ActivityJournal,
   ActivityLock,
   ActivityRepository,
   ActivityTournamentDirectory,
@@ -96,6 +102,58 @@ class PostgresActivityRepository implements ActivityRepository {
       if (result.rowCount !== 1) throw new ActivityError('VERSION_CONFLICT', `Task ${task.code} has changed.`);
     }
   }
+
+  async countIncompleteTasks(activityId: string): Promise<number> {
+    const { rows } = await this.sql.query<{ count: string }>(
+      'SELECT COUNT(*) FROM activity_tasks WHERE activity_id = $1 AND (statement IS NULL OR answer IS NULL)',
+      [activityId],
+    );
+    return Number(rows[0]!.count);
+  }
+
+  async updateStatus(activity: Activity, from: ActivityStatus): Promise<void> {
+    const s = activity.snapshot();
+    const result = await this.sql.query('UPDATE activities SET status = $1 WHERE id = $2 AND status = $3', [
+      s.status,
+      s.id,
+      from,
+    ]);
+    if (result.rowCount !== 1) throw new ActivityError('INVALID_TRANSITION', 'Activity status has changed.');
+  }
+}
+
+interface JournalRow {
+  seq: string;
+  from_status: ActivityStatus;
+  to_status: ActivityStatus;
+  actor_id: string;
+  at: Date;
+}
+
+class PostgresActivityJournal implements ActivityJournal {
+  constructor(private readonly sql: SqlClient) {}
+
+  async append(activityId: string, entry: ActivityTransitionDto): Promise<void> {
+    await this.sql.query(
+      'INSERT INTO activity_journal (activity_id, actor_id, at, from_status, to_status) VALUES ($1, $2, $3, $4, $5)',
+      [activityId, entry.actorId, entry.at, entry.from, entry.to],
+    );
+  }
+
+  async list(activityId: string, limit: number, after: string | null) {
+    const { rows } = await this.sql.query<JournalRow>(
+      `SELECT seq::text, from_status, to_status, actor_id, at FROM activity_journal
+       WHERE activity_id = $1 AND ($2::bigint IS NULL OR seq > $2) ORDER BY seq LIMIT $3`,
+      [activityId, after, limit],
+    );
+    return rows.map((row) => ({
+      seq: row.seq,
+      from: row.from_status,
+      to: row.to_status,
+      actorId: row.actor_id,
+      at: row.at.toISOString(),
+    }));
+  }
 }
 
 async function requireTaskReader(sql: SqlClient, tournamentId: string, userId: string): Promise<void> {
@@ -119,6 +177,7 @@ export class PostgresActivityStore implements ActivityTransaction {
     return this.database.transaction((sql) =>
       operation({
         activities: new PostgresActivityRepository(sql),
+        journal: new PostgresActivityJournal(sql),
         ...this.dependencies(sql),
         requireOrganizer: (tournamentId, actorId) =>
           requirePostgresStaffPermission(sql, tournamentId, actorId, 'tournament.manage'),

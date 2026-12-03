@@ -12,6 +12,7 @@
 | [05-tournament-status.md](05-tournament-status.md) | #12 Статусы турнира                            |     | `apps/api/src/modules/tournaments` |
 | [06-team-blocking.md](06-team-blocking.md)         | #3 Блокировка и дисквалификация команды        |     | `apps/api/src/modules/teams`       |
 | [07-activities.md](07-activities.md)               | #4 Активность и её задачи                      |     | `apps/api/src/modules/activities`  |
+| [08-activity-status.md](08-activity-status.md)     | #5 Статусы активности                          |     | `apps/api/src/modules/activities`  |
 
 ## Формат записи
 

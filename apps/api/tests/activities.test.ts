@@ -14,12 +14,18 @@ import {
   type ActivityTransaction,
 } from '../src/modules/activities/index.js';
 import type { TournamentStatus } from '@sapientum/contracts/tournaments';
-import { readPostgresTournamentStatus, readPostgresTournamentVisible } from '../src/modules/tournaments/index.js';
+import {
+  PostgresTournamentStore,
+  TournamentService,
+  readPostgresTournamentStatus,
+  readPostgresTournamentVisible,
+} from '../src/modules/tournaments/index.js';
+import { Activity } from '../src/modules/activities/domain/activity.js';
 import type { PostgresDatabase } from '../src/infrastructure/postgres.js';
-import { testSchema } from './database.js';
+import { gate, testSchema, waitsForLock } from './database.js';
 
-const migrations = ['001-staff.sql', '005-tournaments.sql', '007-activities.sql'].map((name) =>
-  readFileSync(new URL(`../../migrations/${name}`, import.meta.url), 'utf8'),
+const migrations = ['001-staff.sql', '005-tournaments.sql', '007-activities.sql', '008-activity-status.sql'].map(
+  (name) => readFileSync(new URL(`../../migrations/${name}`, import.meta.url), 'utf8'),
 );
 const runtime = { newId: randomUUID, now: () => new Date().toISOString() };
 const people = ['admin', 'organizer', 'author', 'second-author', 'jury', 'representative', 'outsider'];
@@ -43,6 +49,7 @@ async function fixture(t: TestContext) {
           [id, status],
         ),
       ),
+    delete: (id: string) => database.transaction((sql) => sql.query('DELETE FROM tournaments WHERE id = $1', [id])),
   };
   await tournaments.set(T1, 'registration-opened');
   await tournaments.set(T2, 'registration-opened');
@@ -77,7 +84,7 @@ async function fixture(t: TestContext) {
   return { database, open, tournaments, dependencies, store, service, staff, prepare, create, other };
 }
 
-function paused(transaction: ActivityTransaction) {
+function paused(transaction: ActivityTransaction, method: 'lockTasks' | 'countIncompleteTasks') {
   let signalLocked!: () => void;
   const locked = new Promise<void>((resolve) => {
     signalLocked = resolve;
@@ -92,11 +99,12 @@ function paused(transaction: ActivityTransaction) {
         operation({
           ...context,
           activities: Object.assign(Object.create(context.activities), {
-            lockTasks: async (activityId: string, codes: readonly string[]) => {
-              const tasks = await context.activities.lockTasks(activityId, codes);
+            [method]: async (...values: unknown[]) => {
+              const original = context.activities[method] as (...args: unknown[]) => Promise<unknown>;
+              const result = await original.apply(context.activities, values);
               signalLocked();
               await released;
-              return tasks;
+              return result;
             },
           }),
         }),
@@ -105,12 +113,13 @@ function paused(transaction: ActivityTransaction) {
   return { service: new ActivityService(wrapped, runtime), locked, release };
 }
 
-async function waitForLock(database: PostgresDatabase) {
+async function waitForLock(database: PostgresDatabase, query: string) {
   for (let attempt = 0; attempt < 200; attempt++) {
     const waiting = await database.transaction(async (sql) => {
       const { rows } = await sql.query<{ waiting: boolean }>(
         `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
-         AND wait_event_type = 'Lock' AND query LIKE '%FROM activity_tasks%FOR NO KEY UPDATE%') AS waiting`,
+         AND wait_event_type = 'Lock' AND query LIKE $1) AS waiting`,
+        [query],
       );
       return rows[0]!.waiting;
     });
@@ -351,7 +360,7 @@ test('two authors editing different tasks of one activity at once both keep thei
   const { store, service, create, other } = await fixture(t);
   const activity = await create('bonuses');
   const input = { actorId: 'author', tournamentId: T1, activityId: activity.id, expectedVersion: 1, ...content };
-  const first = paused(store);
+  const first = paused(store, 'lockTasks');
   const holding = first.service.writeTask({ ...input, code: '3-1' });
   const holdingResult = Promise.allSettled([holding]);
   await first.locked;
@@ -377,7 +386,7 @@ test('a swap waits for an edit holding the task and then reports a conflict inst
   await prepare(tournamentId);
   const activity = await create('bonuses', tournamentId);
   const target = { tournamentId, activityId: activity.id };
-  const edit = paused(store);
+  const edit = paused(store, 'lockTasks');
   const editing = edit.service.writeTask({ ...target, actorId: 'author', code: '3-1', ...content, expectedVersion: 1 });
   const editResult = Promise.allSettled([editing]);
   await edit.locked;
@@ -391,7 +400,11 @@ test('a swap waits for an edit holding the task and then reports a conflict inst
   });
   const swapResult = Promise.allSettled([swapping]);
   try {
-    assert.equal(await waitForLock(database), true, 'swap must wait on the task row locked by the edit');
+    assert.equal(
+      await waitForLock(database, '%FROM activity_tasks%FOR NO KEY UPDATE'),
+      true,
+      'swap must wait on the task row locked by the edit',
+    );
   } finally {
     edit.release();
     await Promise.all([editResult, swapResult]);
@@ -682,4 +695,376 @@ test('identifiers with a null byte get 400 and a task code with one is an unknow
     service.create({ actorId: 'organizer', tournamentId: 'a\0b', name: 'X', type: 'crosses' }),
     isError('INVALID_INPUT'),
   );
+});
+
+async function fillTasks(service: ActivityService, activityId: string, skip: readonly string[] = []) {
+  const target = { actorId: 'author', tournamentId: T1, activityId };
+  const view = await service.getWithTasks(target);
+  for (const task of view.tasks) {
+    if (skip.includes(task.code)) continue;
+    await service.writeTask({ ...target, code: task.code, ...content, expectedVersion: task.version });
+  }
+}
+
+test('author plans a draft activity only when every task has a statement and answer', async (t) => {
+  const { service, create } = await fixture(t);
+  const activity = await create('crosses');
+  const target = { actorId: 'author', tournamentId: T1, activityId: activity.id };
+  await fillTasks(service, activity.id, ['E5']);
+  await assert.rejects(service.changeStatus({ ...target, status: 'planned' }), isError('TASKS_INCOMPLETE'));
+  await service.writeTask({ ...target, code: 'E5', ...content, expectedVersion: 1 });
+  for (const actorId of ['organizer', 'jury', 'representative', 'outsider']) {
+    await assert.rejects(service.changeStatus({ ...target, actorId, status: 'planned' }), forbidden);
+  }
+  const planned = await service.changeStatus({ ...target, status: 'planned' });
+  assert.deepEqual(planned, { id: activity.id, name: 'Бонусы', type: 'crosses', status: 'planned' });
+  assert.equal((await service.getPublic({ ...target, viewerId: null })).status, 'planned');
+  await assert.rejects(service.changeStatus({ ...target, status: 'planned' }), isError('INVALID_TRANSITION'));
+});
+
+test('tasks are frozen outside draft and editable again after the author returns the activity to draft', async (t) => {
+  const { service, create } = await fixture(t);
+  const activity = await create('bonuses');
+  const target = { actorId: 'author', tournamentId: T1, activityId: activity.id };
+  await fillTasks(service, activity.id);
+  await service.changeStatus({ ...target, status: 'planned' });
+  await assert.rejects(
+    service.writeTask({ ...target, code: '3-1', ...content, expectedVersion: 2 }),
+    isError('NOT_DRAFT'),
+  );
+  await assert.rejects(
+    service.swapTasks({ ...target, first: '3-1', second: '3-2', firstVersion: 2, secondVersion: 2 }),
+    isError('NOT_DRAFT'),
+  );
+  await assert.rejects(service.changeStatus({ ...target, actorId: 'organizer', status: 'draft' }), forbidden);
+  assert.equal((await service.changeStatus({ ...target, status: 'draft' })).status, 'draft');
+  const fixed = await service.writeTask({
+    ...target,
+    code: '3-1',
+    statement: 'Исправлено',
+    answer: '5',
+    expectedVersion: 2,
+  });
+  assert.equal(fixed.version, 3);
+});
+
+test('organizer starts only a planned activity and only while the tournament is started', async (t) => {
+  const { service, create, tournaments } = await fixture(t);
+  const activity = await create('domino');
+  const organizer = { actorId: 'organizer', tournamentId: T1, activityId: activity.id };
+  const author = { ...organizer, actorId: 'author' };
+  await tournaments.set(T1, 'started');
+  await assert.rejects(service.changeStatus({ ...organizer, status: 'running' }), isError('INVALID_TRANSITION'));
+  await fillTasks(service, activity.id);
+  await service.changeStatus({ ...author, status: 'planned' });
+  for (const status of ['draft', 'registration-opened', 'registration-closed', 'finished'] as const) {
+    await tournaments.set(T1, status);
+    await assert.rejects(service.changeStatus({ ...organizer, status: 'running' }), isError('TOURNAMENT_NOT_STARTED'));
+  }
+  await tournaments.delete(T1);
+  await assert.rejects(service.changeStatus({ ...organizer, status: 'running' }), isError('TOURNAMENT_NOT_FOUND'));
+  await tournaments.set(T1, 'started');
+  for (const actorId of ['author', 'jury', 'outsider']) {
+    await assert.rejects(service.changeStatus({ ...organizer, actorId, status: 'running' }), forbidden);
+  }
+  assert.equal((await service.changeStatus({ ...organizer, status: 'running' })).status, 'running');
+});
+
+test('a running activity cannot go back and its tasks stay frozen', async (t) => {
+  const { service, create, tournaments } = await fixture(t);
+  const activity = await create('bonuses');
+  const organizer = { actorId: 'organizer', tournamentId: T1, activityId: activity.id };
+  const author = { ...organizer, actorId: 'author' };
+  await fillTasks(service, activity.id);
+  await service.changeStatus({ ...author, status: 'planned' });
+  await tournaments.set(T1, 'started');
+  await service.changeStatus({ ...organizer, status: 'running' });
+  for (const status of ['draft', 'planned']) {
+    await assert.rejects(service.changeStatus({ ...author, status }), isError('INVALID_TRANSITION'));
+  }
+  await assert.rejects(service.changeStatus({ ...organizer, status: 'running' }), isError('INVALID_TRANSITION'));
+  await assert.rejects(
+    service.writeTask({ ...author, code: '5-8', ...content, expectedVersion: 2 }),
+    isError('NOT_DRAFT'),
+  );
+  for (const status of ['finished', 'Draft', '', null, 1]) {
+    await assert.rejects(service.changeStatus({ ...organizer, status }), isError('INVALID_INPUT'));
+  }
+  await assert.rejects(
+    service.changeStatus({ ...organizer, activityId: ' ', status: 'draft' }),
+    isError('INVALID_INPUT'),
+  );
+  await assert.rejects(
+    service.changeStatus({ ...author, activityId: 'missing', status: 'draft' }),
+    isError('NOT_FOUND'),
+  );
+  assert.equal((await service.getPublic({ ...organizer, viewerId: null })).status, 'running');
+});
+
+test('a failed journal append rolls back the status change', async (t) => {
+  const { store, service, create } = await fixture(t);
+  const activity = await create('bonuses');
+  await fillTasks(service, activity.id);
+  const author = { actorId: 'author', tournamentId: T1, activityId: activity.id };
+  const failing = new ActivityService(
+    {
+      run: (operation) =>
+        store.run((context) =>
+          operation({
+            ...context,
+            journal: Object.assign(Object.create(context.journal), {
+              append: async () => {
+                throw new Error('journal is down');
+              },
+            }),
+          }),
+        ),
+    },
+    runtime,
+  );
+  await assert.rejects(failing.changeStatus({ ...author, status: 'planned' }), /journal is down/);
+  assert.equal(
+    (await service.getPublic({ tournamentId: T1, activityId: activity.id, viewerId: null })).status,
+    'draft',
+  );
+  assert.deepEqual(await service.journal({ ...author, limit: null, after: null }), { items: [], nextCursor: null });
+  await service.writeTask({ ...author, code: '3-1', statement: 'Правка', answer: '1', expectedVersion: 2 });
+});
+
+test('every status transition is journaled with actor, time and both statuses', async (t) => {
+  const { service, create, tournaments } = await fixture(t);
+  const activity = await create('bonuses');
+  const organizer = { actorId: 'organizer', tournamentId: T1, activityId: activity.id };
+  const author = { ...organizer, actorId: 'author' };
+  const page = (actor: typeof organizer, limit: string | null = null, after: string | null = null) =>
+    service.journal({ ...actor, limit, after });
+  assert.deepEqual(await page(author), { items: [], nextCursor: null });
+  await fillTasks(service, activity.id);
+  const started = Date.now();
+  await service.changeStatus({ ...author, status: 'planned' });
+  await service.changeStatus({ ...author, status: 'draft' });
+  await assert.rejects(service.changeStatus({ ...organizer, status: 'running' }), isError('INVALID_TRANSITION'));
+  await service.changeStatus({ ...author, actorId: 'second-author', status: 'planned' });
+  await tournaments.set(T1, 'started');
+  await service.changeStatus({ ...organizer, status: 'running' });
+  const all = await page(organizer);
+  assert.deepEqual(
+    all.items.map(({ from, to, actorId }) => ({ from, to, actorId })),
+    [
+      { from: 'draft', to: 'planned', actorId: 'author' },
+      { from: 'planned', to: 'draft', actorId: 'author' },
+      { from: 'draft', to: 'planned', actorId: 'second-author' },
+      { from: 'planned', to: 'running', actorId: 'organizer' },
+    ],
+  );
+  assert.ok(all.items.every((item) => Date.parse(item.at) >= started - 1000 && Date.parse(item.at) <= Date.now()));
+  assert.equal(all.nextCursor, null);
+  const first = await page(author, '3');
+  assert.deepEqual(first.items, all.items.slice(0, 3));
+  assert.ok(first.nextCursor);
+  assert.deepEqual(await page(author, '3', first.nextCursor), { items: all.items.slice(3), nextCursor: null });
+  for (const actorId of ['jury', 'representative', 'outsider']) {
+    await assert.rejects(page({ ...organizer, actorId }), forbidden);
+  }
+  for (const after of ['', 'x', '-1', '1'.repeat(19)]) {
+    await assert.rejects(page(author, null, after), isError('INVALID_INPUT'));
+  }
+  await assert.rejects(page(author, '0'), isError('INVALID_INPUT'));
+  await assert.rejects(page({ ...author, activityId: 'missing' }), isError('NOT_FOUND'));
+});
+
+test('an edit waits for planning that holds the activity and then finds the tasks frozen', async (t) => {
+  const { database, store, service, create, other } = await fixture(t);
+  const activity = await create('bonuses');
+  const target = { actorId: 'author', tournamentId: T1, activityId: activity.id };
+  await fillTasks(service, activity.id);
+  const planning = paused(store, 'countIncompleteTasks');
+  const planned = planning.service.changeStatus({ ...target, status: 'planned' });
+  const plannedResult = Promise.allSettled([planned]);
+  await planning.locked;
+  const editing = other().writeTask({
+    ...target,
+    actorId: 'second-author',
+    code: '3-1',
+    ...content,
+    expectedVersion: 2,
+  });
+  const editResult = Promise.allSettled([editing]);
+  try {
+    assert.equal(
+      await waitForLock(database, '%FROM activities WHERE%FOR SHARE'),
+      true,
+      'edit must wait on the activity row locked by planning',
+    );
+  } finally {
+    planning.release();
+    await Promise.all([plannedResult, editResult]);
+  }
+  assert.equal((await planned).status, 'planned');
+  await assert.rejects(editing, isError('NOT_DRAFT'));
+  const view = await service.getWithTasks(target);
+  assert.equal(view.tasks[0]!.version, 2);
+});
+
+test('storage rejects a status change from a stale status', async (t) => {
+  const { store, service, create } = await fixture(t);
+  const activity = await create('bonuses');
+  const planned = Activity.restore({ ...activity, status: 'planned' });
+  await assert.rejects(
+    store.run(({ activities }) => activities.updateStatus(planned, 'planned')),
+    isError('INVALID_TRANSITION'),
+  );
+  assert.equal(
+    (await service.getPublic({ tournamentId: T1, activityId: activity.id, viewerId: null })).status,
+    'draft',
+  );
+});
+
+test('HTTP adapter changes status and reads the journal for the session principal', async (t) => {
+  const { service, create, tournaments } = await fixture(t);
+  const routes = createActivityRoutes(service);
+  const activity = await create('crosses');
+  const item = `/tournaments/${T1}/activities/${activity.id}`;
+  const author = { userId: 'author' };
+  const organizer = { userId: 'organizer' };
+  const status = (principal: { userId: string } | null, body: unknown) =>
+    routes({ method: 'POST', url: `${item}/status`, principal, body });
+  assert.equal((await status(null, { status: 'planned' })).status, 401);
+  assert.equal((await status(author, { status: 'planned' })).status, 409);
+  assert.equal((await status(author, { status: 'archived' })).status, 400);
+  assert.equal((await status(author, null)).status, 400);
+  await fillTasks(service, activity.id);
+  assert.deepEqual(await status(author, { status: 'planned', actorId: 'organizer' }), {
+    status: 200,
+    body: { id: activity.id, name: 'Бонусы', type: 'crosses', status: 'planned' },
+  });
+  const write = { method: 'PUT', url: `${item}/tasks/A1`, principal: author, body: { ...content, expectedVersion: 2 } };
+  assert.equal((await routes(write)).status, 409);
+  assert.equal((await status(organizer, { status: 'running' })).status, 409);
+  await tournaments.set(T1, 'started');
+  assert.equal((await status(author, { status: 'running' })).status, 403);
+  assert.equal((await status(organizer, { status: 'running' })).status, 200);
+  assert.equal((await status(author, { status: 'draft' })).status, 409);
+  const journal = await routes({ method: 'GET', url: `${item}/journal?limit=1`, principal: organizer });
+  const body = journal.body as { items: { from: string; to: string; actorId: string }[]; nextCursor: string };
+  assert.deepEqual(
+    body.items.map(({ from, to, actorId }) => ({ from, to, actorId })),
+    [{ from: 'draft', to: 'planned', actorId: 'author' }],
+  );
+  const rest = await routes({ method: 'GET', url: `${item}/journal?after=${body.nextCursor}`, principal: author });
+  assert.equal((rest.body as { items: unknown[] }).items.length, 1);
+  assert.equal((await routes({ method: 'GET', url: `${item}/journal`, principal: null })).status, 401);
+  assert.equal((await routes({ method: 'GET', url: `${item}/journal`, principal: { userId: 'jury' } })).status, 403);
+  assert.equal((await routes({ method: 'POST', url: `${item}/journal`, principal: author })).status, 405);
+  assert.equal((await routes({ method: 'GET', url: `${item}/status`, principal: author })).status, 405);
+});
+
+test('activity launch and tournament status change wait for each other on the tournament row', async (t) => {
+  const { database, open, service, store, create, tournaments } = await fixture(t);
+  const version = async () =>
+    (
+      await database.transaction((sql) =>
+        sql.query<{ version: number }>('SELECT version FROM tournaments WHERE id = $1', [T1]),
+      )
+    ).rows[0]!.version;
+  const planned = async () => {
+    const activity = await create('domino');
+    await fillTasks(service, activity.id);
+    await service.changeStatus({ actorId: 'author', tournamentId: T1, activityId: activity.id, status: 'planned' });
+    return { actorId: 'organizer', tournamentId: T1, activityId: activity.id, status: 'running' };
+  };
+  const first = await planned();
+  const second = await planned();
+  await tournaments.set(T1, 'started');
+  const read = gate();
+  const release = gate();
+  const pausedLaunch = new ActivityService(
+    {
+      run: (operation) =>
+        store.run((context) =>
+          operation({
+            ...context,
+            tournaments: {
+              status: async (id) => {
+                const status = await context.tournaments.status(id);
+                read.open();
+                await release.opened;
+                return status;
+              },
+              visible: context.tournaments.visible,
+            },
+          }),
+        ),
+    },
+    runtime,
+  );
+  const launch = pausedLaunch.changeStatus(first);
+  const launchResult = Promise.allSettled([launch]);
+  await read.opened;
+  const finishing = `finishing-${randomUUID()}`;
+  const organizer = new TournamentService(new PostgresTournamentStore(open({ application_name: finishing })), runtime);
+  const finish = organizer.changeStatus({
+    actorId: 'organizer',
+    tournamentId: T1,
+    status: 'finished',
+    expectedVersion: await version(),
+  });
+  const finishResult = Promise.allSettled([finish]);
+  try {
+    assert.equal(await waitsForLock(database, finishing), true, 'finishing must wait for the admitted launch');
+  } finally {
+    release.open();
+    await Promise.all([launchResult, finishResult]);
+  }
+  assert.equal((await launch).status, 'running');
+  assert.equal((await finish).status, 'finished');
+  await assert.rejects(service.changeStatus(second), isError('TOURNAMENT_NOT_STARTED'));
+  await tournaments.set(T1, 'started');
+  const appended = gate();
+  const hold = gate();
+  const pausedFinish = new TournamentService(
+    {
+      run: (operation) =>
+        new PostgresTournamentStore(database).run((context) =>
+          operation({
+            ...context,
+            journal: {
+              append: async (transition) => {
+                await context.journal.append(transition);
+                appended.open();
+                await hold.opened;
+              },
+            },
+          }),
+        ),
+    },
+    runtime,
+  );
+  const secondFinish = pausedFinish.changeStatus({
+    actorId: 'organizer',
+    tournamentId: T1,
+    status: 'finished',
+    expectedVersion: await version(),
+  });
+  const secondFinishResult = Promise.allSettled([secondFinish]);
+  await appended.opened;
+  const launching = `launching-${randomUUID()}`;
+  const late = new ActivityService(
+    new PostgresActivityStore(open({ application_name: launching }), (sql) => ({
+      tournaments: {
+        status: (id) => readPostgresTournamentStatus(sql, id),
+        visible: (id, viewerId) => readPostgresTournamentVisible(sql, id, viewerId),
+      },
+    })),
+    runtime,
+  ).changeStatus(second);
+  const lateResult = Promise.allSettled([late]);
+  try {
+    assert.equal(await waitsForLock(database, launching), true, 'a launch must wait for the finishing tournament');
+  } finally {
+    hold.open();
+    await Promise.all([secondFinishResult, lateResult]);
+  }
+  assert.equal((await secondFinish).status, 'finished');
+  await assert.rejects(late, isError('TOURNAMENT_NOT_STARTED'));
 });

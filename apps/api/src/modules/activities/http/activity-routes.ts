@@ -21,9 +21,13 @@ const ERROR_STATUS = {
   TASK_NOT_FOUND: 404,
   VERSION_CONFLICT: 409,
   TOURNAMENT_FINISHED: 409,
+  NOT_DRAFT: 409,
+  INVALID_TRANSITION: 409,
+  TASKS_INCOMPLETE: 409,
+  TOURNAMENT_NOT_STARTED: 409,
 } as const;
 
-const PATH = /^\/tournaments\/([^/]+)\/activities(?:\/([^/]+)(?:\/(tasks|swap)(?:\/([^/]+))?)?)?$/;
+const PATH = /^\/tournaments\/([^/]+)\/activities(?:\/([^/]+)(?:\/(tasks|swap|status|journal)(?:\/([^/]+))?)?)?$/;
 
 interface Route {
   tournamentId: string;
@@ -90,6 +94,13 @@ async function staffAction(
   if (section === 'swap' && request.method === 'POST') {
     const { first, second, firstVersion, secondVersion } = fields(request.body);
     return { status: 200, body: await service.swapTasks({ ...target, first, second, firstVersion, secondVersion }) };
+  }
+  if (section === 'status' && request.method === 'POST') {
+    return { status: 200, body: await service.changeStatus({ ...target, status: fields(request.body).status }) };
+  }
+  if (section === 'journal' && request.method === 'GET') {
+    const page = { limit: route.query.get('limit'), after: route.query.get('after') };
+    return { status: 200, body: await service.journal({ ...target, ...page }) };
   }
   return null;
 }
