@@ -3,9 +3,10 @@ import {
   ACTIVITY_TYPES,
   type ActivityStatus,
   type ActivityBonusDto,
+  type PublicActivityCardDto,
   type PublicActivityDto,
 } from '@sapientum/contracts/activities';
-import { DEFAULT_BONUSES, isBonusSet, taskCodes, type GameConfig } from '@sapientum/game-rules';
+import { DEFAULT_BONUSES, blankCodes, isBonusSet, taskCodes, type GameConfig } from '@sapientum/game-rules';
 import { ActivityError } from './activity-error.js';
 
 export interface ActivityState extends PublicActivityDto {
@@ -89,6 +90,14 @@ export class Activity {
   publicView(): PublicActivityDto {
     const { id, name, type, status } = this.state;
     return { id, name, type, status };
+  }
+
+  publicCard(): PublicActivityCardDto {
+    return {
+      ...this.publicView(),
+      blankCodes: blankCodes(this.state.type, this.gameConfig()),
+      taskCodes: this.taskCodes(),
+    };
   }
 
   requireDraft(): void {

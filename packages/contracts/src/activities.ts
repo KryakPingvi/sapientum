@@ -10,8 +10,13 @@ export interface PublicActivityDto {
   readonly status: ActivityStatus;
 }
 
+export interface PublicActivityCardDto extends PublicActivityDto {
+  readonly blankCodes: readonly string[];
+  readonly taskCodes: readonly string[];
+}
+
 export interface PublicActivityPage {
-  readonly items: readonly PublicActivityDto[];
+  readonly items: readonly PublicActivityCardDto[];
   readonly nextCursor: string | null;
 }
 
