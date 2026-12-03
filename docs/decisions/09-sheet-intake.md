@@ -20,9 +20,11 @@
 
 **Последствия.** Появился третий сервис со своей базой и сетевым протоколом. На стенде он работает двумя копиями (3003 и 3004) с общей базой, у связки «приём → турнир» свой служебный ключ. Межпроцессная проверка проводит бланк от резерва на одной реплике турнира через другую копию приёма до вердикта жюри, проверяет работу турнира без приёма и доставку после остановки турнира; замер «одна копия против двух» лежит в [performance.md](../performance.md).
 
-**Реализация.** `intake/application/intake-service.ts`, `intake/infrastructure/postgres-intake-store.ts`, `010-intake.sql`.
+**Решили сами.** На стенде у связки «приём → турнир» свой служебный ключ (`DEMO_INTAKE_SERVICE_KEY`): утечка ключа идентификации не даёт права сдавать бланки, и наоборот. Копии приёма доставляют в одну реплику турнира (3000), ссылки на фото для жюри подписываются на первую копию приёма: сетевого балансировщика на стенде нет. Страница телефона сама переходит на другую копию приёма, если первая не отвечает или отвечает 5xx. Межпроцессная проверка играет в отдельном начатом турнире `check-game`, чтобы её бланки не попадали в очередь жюри Демоигры.
 
-**Проверка.** `upload stores one JPEG per ticket together with its outbox row, answers a repeat without reading it, also from two copies at once`, `two dispatcher copies deliver every outbox row at least once and the tournament takes each once`.
+**Реализация.** `intake/application/intake-service.ts`, `intake/infrastructure/postgres-intake-store.ts`, `010-intake.sql`. Стенд: `scripts/dev-service.mjs` (сервис `intake`), `scripts/stand/tournament-service.mjs`, `scripts/stand/tournament-http.mjs`.
+
+**Проверка.** `upload stores one JPEG per ticket together with its outbox row, answers a repeat without reading it, also from two copies at once`, `two dispatcher copies deliver every outbox row at least once and the tournament takes each once`; сценарии бланков в `npm run dev:process-check` и тест `scripts/stand/tournament-service.test.mjs`.
 
 ## 2. Турнир владеет бланками, приём владеет только фото
 
