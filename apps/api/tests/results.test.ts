@@ -227,6 +227,7 @@ test('bonuses end to end: sheets, verdicts, public table, bonus balance for the 
   await judge(teams.b, '5-2', 'correct');
   const running = await table(activity);
   assert.equal(running.status, 'running');
+  assert.equal(running.taskCodes.length, 24);
   assert.deepEqual(await standings(activity), [
     { teamId: teams.b, points: 20, place: 1, rating: null },
     { teamId: teams.a, points: 13, place: 2, rating: null },
@@ -320,6 +321,7 @@ test('domino end to end: equal activity ratings are ordered by the domino tie-br
   await judge(teams.c, '5-1', 'wrong');
   await judge(teams.c, '6-6', 'wrong');
   assert.deepEqual(tasksOf((await table(activity)).items[2]), { '6-6': -6, '5-1': 0 });
+  assert.deepEqual((await table(activity)).taskCodes.slice(0, 3), ['0-0', '6-6', '6-5']);
   await finish(activity);
   assert.deepEqual(await standings(activity), [
     { teamId: [teams.a, teams.b].sort()[0], points: 10, place: 1, rating: 100 },

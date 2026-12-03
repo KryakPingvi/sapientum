@@ -21,6 +21,7 @@ export interface ActivityTablePage {
   readonly activityId: string;
   readonly type: ActivityType;
   readonly status: ActivityStatus;
+  readonly taskCodes: readonly string[];
   readonly items: readonly ActivityStandingDto[];
   readonly nextCursor: string | null;
 }

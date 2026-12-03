@@ -1,0 +1,477 @@
+<!doctype html>
+<html lang="ru">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Sapientum: таблица и итоги</title>
+  <style>
+    body {
+      max-width: 1200px;
+      margin: 32px auto;
+      padding: 0 20px;
+      font: 16px/1.5 system-ui;
+      color: #18202b;
+      background: #f4f6f8;
+    }
+    section {
+      background: white;
+      padding: 20px;
+      border: 1px solid #dae0e8;
+      border-radius: 12px;
+      margin: 16px 0;
+    }
+    h1 {
+      margin: 0 0 4px;
+    }
+    h2 {
+      margin: 0 0 12px;
+    }
+    select,
+    button {
+      font: inherit;
+      padding: 8px 12px;
+      max-width: 100%;
+    }
+    button {
+      cursor: pointer;
+    }
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      margin-bottom: 12px;
+    }
+    .hint {
+      color: #526070;
+      margin: 0;
+    }
+    .error {
+      color: #b3261e;
+    }
+    .scroll {
+      overflow: auto;
+      max-height: 75vh;
+      border: 1px solid #dae0e8;
+      border-radius: 8px;
+    }
+    table {
+      --place: 3.75rem;
+      --team: clamp(7rem, 30vw, 18rem);
+      --total: 4rem;
+      border-collapse: separate;
+      border-spacing: 0;
+      font-variant-numeric: tabular-nums;
+      width: max-content;
+    }
+    .scroll:has(table) {
+      width: fit-content;
+      max-width: 100%;
+    }
+    #crosses-team {
+      display: block;
+      width: 100%;
+      max-width: 28rem;
+      margin-top: 4px;
+    }
+    th,
+    td {
+      box-sizing: border-box;
+      padding: 6px 10px;
+      border-bottom: 1px solid #e6eaef;
+      background: white;
+      white-space: nowrap;
+    }
+    thead th {
+      position: sticky;
+      top: 0;
+      background: #eef1f5;
+      font-weight: 600;
+      z-index: 1;
+    }
+    .num {
+      text-align: right;
+      min-width: 2.75em;
+    }
+    .place,
+    .team,
+    .total {
+      position: sticky;
+      z-index: 2;
+    }
+    .place {
+      left: 0;
+      width: var(--place);
+      min-width: var(--place);
+    }
+    .team {
+      left: var(--place);
+      width: var(--team);
+      min-width: var(--team);
+      max-width: var(--team);
+      white-space: normal;
+      text-align: left;
+    }
+    .toolbar label {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex: 0 1 28rem;
+      min-width: 0;
+    }
+    .toolbar select {
+      flex: 1;
+      min-width: 0;
+    }
+    .team .name {
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      overflow-wrap: anywhere;
+    }
+    .team .org {
+      display: block;
+      color: #526070;
+      font-size: 13px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .total {
+      left: calc(var(--place) + var(--team));
+      width: var(--total);
+      min-width: var(--total);
+      font-weight: 700;
+      background: #f3f6fa;
+      box-shadow: 1px 0 0 #c9d2dd;
+    }
+    thead .place,
+    thead .team,
+    thead .total {
+      z-index: 3;
+      background: #e3e8ef;
+    }
+    td.empty {
+      color: #a0aab5;
+    }
+    tbody tr {
+      cursor: default;
+    }
+    tbody tr.selected td {
+      background: #fff6d8;
+    }
+    tbody tr.selected td.total {
+      background: #fbecbd;
+    }
+    .crosses {
+      margin-top: 16px;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: 2em repeat(5, minmax(0, 3.5em));
+      gap: 4px;
+      font-variant-numeric: tabular-nums;
+      max-width: 100%;
+    }
+    .grid div {
+      text-align: center;
+      padding: 8px 0;
+      border-radius: 6px;
+    }
+    .grid .cell {
+      background: #eef1f5;
+      font-weight: 600;
+    }
+    .grid .cell.scored {
+      background: #d9efe0;
+    }
+    .grid .cell.zero {
+      background: #f8e1df;
+    }
+    .grid .label {
+      color: #526070;
+    }
+    tbody tr.selectable {
+      cursor: pointer;
+    }
+    @media (max-width: 480px) {
+      body {
+        margin: 16px auto;
+        padding: 0 8px;
+      }
+      section {
+        padding: 12px;
+      }
+      table {
+        --place: 3.25rem;
+        --total: 3.5rem;
+        font-size: 14px;
+      }
+      th,
+      td {
+        padding: 6px;
+      }
+      .toolbar label {
+        flex-basis: 100%;
+      }
+    }
+  </style>
+  <h1>Таблица и итоги</h1>
+  <p class="hint" id="tournament"></p>
+  <section>
+    <h2>Таблица активности</h2>
+    <div class="toolbar">
+      <label
+        >Активность
+        <select id="activity"></select></label
+      ><button id="refresh">Обновить</button><span class="hint" id="updated"></span>
+    </div>
+    <p class="hint" id="activity-status"></p>
+    <p class="error" id="activity-error" hidden></p>
+    <div class="scroll"><table id="table"></table></div>
+    <div class="crosses" id="crosses" hidden>
+      <h3>Поле команды</h3>
+      <label
+        >Команда
+        <select id="crosses-team"></select
+      ></label>
+      <p class="hint">Очки в клетках с учётом соседей. Пустая клетка: бланк не сдан.</p>
+      <div class="grid" id="grid"></div>
+    </div>
+  </section>
+  <section>
+    <h2>Итоги турнира</h2>
+    <p class="hint">Сумма рейтингов за завершённые активности. Равные суммы разводит Домино.</p>
+    <p class="error" id="results-error" hidden></p>
+    <div class="scroll"><table id="results"></table></div>
+  </section>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const tournamentId = new URLSearchParams(location.search).get('tournament') || 'demo';
+    const base = '/tournaments/' + encodeURIComponent(tournamentId);
+    const STATUS = { draft: 'черновик', planned: 'запланирована', running: 'идёт', finished: 'завершена' };
+    const TYPE = { bonuses: 'Бонусы', domino: 'Домино', crosses: 'Крестики-нолики' };
+    let activities = [];
+    let current = null;
+
+    async function get(path) {
+      const response = await fetch(path, { headers: { Accept: 'application/json' } });
+      const data = await response.json().catch(() => null);
+      if (!response.ok) throw new Error((data && (data.message || data.code)) || 'Ошибка ' + response.status);
+      return data;
+    }
+
+    async function all(path, keep) {
+      let after = null;
+      let first = null;
+      const items = [];
+      do {
+        const separator = path.includes('?') ? '&' : '?';
+        const page = await get(path + separator + 'limit=100' + (after ? '&after=' + encodeURIComponent(after) : ''));
+        first = first || page;
+        items.push(...page.items);
+        after = page.nextCursor;
+      } while (after);
+      return keep ? { ...first, items } : items;
+    }
+
+    const points = (value) => (value < 0 ? '−' + Math.abs(value) : String(value));
+
+    function cell(row, text, className, tag = 'td') {
+      const element = document.createElement(tag);
+      element.textContent = text;
+      if (className) element.className = className;
+      row.append(element);
+      return element;
+    }
+
+    function teamCell(row, team, tag = 'td') {
+      const element = cell(row, '', 'team', tag);
+      const name = document.createElement('span');
+      name.className = 'name';
+      name.textContent = team.name;
+      name.title = team.name;
+      const org = document.createElement('span');
+      org.className = 'org';
+      org.textContent = team.organization;
+      org.title = team.organization;
+      element.append(name, org);
+    }
+
+    function renderTable(page) {
+      const table = $('table');
+      table.replaceChildren();
+      const finished = page.status === 'finished';
+      const head = table.createTHead().insertRow();
+      cell(head, 'Место', 'num place', 'th');
+      cell(head, 'Команда', 'team', 'th');
+      cell(head, 'Итог', 'num total', 'th');
+      if (finished) cell(head, 'Рейтинг', 'num', 'th');
+      for (const code of page.taskCodes) cell(head, code, 'num', 'th');
+      const body = table.createTBody();
+      for (const standing of page.items) {
+        const row = body.insertRow();
+        row.dataset.team = standing.teamId;
+        const scores = new Map(standing.tasks.map((task) => [task.taskCode, task.points]));
+        cell(row, String(standing.place), 'num place');
+        teamCell(row, standing);
+        cell(row, points(standing.points), 'num total');
+        if (finished) cell(row, String(standing.rating), 'num');
+        for (const code of page.taskCodes) {
+          const value = scores.get(code);
+          cell(row, value === undefined ? '' : points(value), value === undefined ? 'num empty' : 'num');
+        }
+        if (page.type === 'crosses') {
+          row.classList.add('selectable');
+          row.addEventListener('click', () => selectTeam(standing.teamId));
+        }
+      }
+      if (page.items.length === 0) {
+        const row = body.insertRow();
+        const empty = cell(row, 'Подтверждённых команд пока нет.', 'hint');
+        empty.colSpan = page.taskCodes.length + 3;
+      }
+    }
+
+    function renderCrosses(page) {
+      $('crosses').hidden = page.type !== 'crosses' || page.items.length === 0;
+      if ($('crosses').hidden) return;
+      const select = $('crosses-team');
+      const chosen = select.value;
+      select.replaceChildren(
+        ...page.items.map((standing) => new Option(standing.place + '. ' + standing.name, standing.teamId)),
+      );
+      if (page.items.some((standing) => standing.teamId === chosen)) select.value = chosen;
+      drawGrid();
+    }
+
+    function drawGrid() {
+      const standing = current.items.find((item) => item.teamId === $('crosses-team').value) || current.items[0];
+      const scores = new Map(standing.tasks.map((task) => [task.taskCode, task.points]));
+      const rows = [...new Set(current.taskCodes.map((code) => code[0]))];
+      const columns = [...new Set(current.taskCodes.map((code) => code.slice(1)))];
+      const grid = $('grid');
+      grid.replaceChildren();
+      const label = (text) => {
+        const element = document.createElement('div');
+        element.className = 'label';
+        element.textContent = text;
+        grid.append(element);
+      };
+      label('');
+      columns.forEach(label);
+      for (const row of rows) {
+        label(row);
+        for (const column of columns) {
+          const value = scores.get(row + column);
+          const element = document.createElement('div');
+          element.className = 'cell' + (value === undefined ? '' : value > 0 ? ' scored' : ' zero');
+          element.textContent = value === undefined ? '' : points(value);
+          element.title = row + column;
+          grid.append(element);
+        }
+      }
+      for (const tr of $('table').tBodies[0].rows) tr.classList.toggle('selected', tr.dataset.team === standing.teamId);
+    }
+
+    function selectTeam(teamId) {
+      if (current.type !== 'crosses') return;
+      $('crosses-team').value = teamId;
+      drawGrid();
+    }
+
+    async function loadActivities() {
+      activities = await all(base + '/activities');
+      const select = $('activity');
+      const chosen = select.value;
+      select.replaceChildren(
+        ...activities.map(
+          (activity) =>
+            new Option(activity.name + ' · ' + TYPE[activity.type] + ' · ' + STATUS[activity.status], activity.id),
+        ),
+      );
+      if (activities.some((activity) => activity.id === chosen)) select.value = chosen;
+      else {
+        const running = activities.find((activity) => activity.status === 'running');
+        if (running) select.value = running.id;
+      }
+    }
+
+    async function loadTable() {
+      $('activity-error').hidden = true;
+      if (!$('activity').value) {
+        $('table').replaceChildren();
+        $('activity-status').textContent = 'В турнире пока нет активностей.';
+        $('crosses').hidden = true;
+        return;
+      }
+      try {
+        current = await all(base + '/activities/' + encodeURIComponent($('activity').value) + '/results', true);
+        $('activity-status').textContent =
+          TYPE[current.type] +
+          ', ' +
+          STATUS[current.status] +
+          '. Команд: ' +
+          current.items.length +
+          '.' +
+          (current.status === 'finished' ? '' : ' Рейтинг появится после завершения.');
+        renderTable(current);
+        renderCrosses(current);
+      } catch (error) {
+        $('activity-error').textContent = 'Таблица не загрузилась: ' + error.message;
+        $('activity-error').hidden = false;
+      }
+    }
+
+    async function loadResults() {
+      $('results-error').hidden = true;
+      try {
+        const items = await all(base + '/results');
+        const names = new Map(activities.map((activity) => [activity.id, activity.name]));
+        const table = $('results');
+        table.replaceChildren();
+        const columns = items[0] ? items[0].activities.map((activity) => activity.activityId) : [];
+        const head = table.createTHead().insertRow();
+        cell(head, 'Место', 'num place', 'th');
+        cell(head, 'Команда', 'team', 'th');
+        cell(head, 'Сумма', 'num total', 'th');
+        for (const id of columns) cell(head, names.get(id) || id, 'num', 'th');
+        const body = table.createTBody();
+        if (columns.length === 0) {
+          cell(body.insertRow(), 'Завершённых активностей пока нет.', 'hint').colSpan = 3;
+          return;
+        }
+        for (const standing of items) {
+          const row = body.insertRow();
+          cell(row, String(standing.place), 'num place');
+          teamCell(row, standing);
+          cell(row, String(standing.rating), 'num total');
+          for (const activity of standing.activities) cell(row, String(activity.rating), 'num');
+        }
+      } catch (error) {
+        $('results-error').textContent = 'Итоги не загрузились: ' + error.message;
+        $('results-error').hidden = false;
+      }
+    }
+
+    async function refresh() {
+      $('refresh').disabled = true;
+      try {
+        await loadActivities();
+        await Promise.all([loadTable(), loadResults()]);
+        $('updated').textContent = 'Обновлено в ' + new Date().toLocaleTimeString('ru-RU');
+      } catch (error) {
+        $('activity-error').textContent = 'Активности не загрузились: ' + error.message;
+        $('activity-error').hidden = false;
+      } finally {
+        $('refresh').disabled = false;
+      }
+    }
+
+    $('tournament').textContent = 'Турнир ' + tournamentId + '. Страница открыта всем, вход не нужен.';
+    $('refresh').addEventListener('click', refresh);
+    $('activity').addEventListener('change', loadTable);
+    $('crosses-team').addEventListener('change', drawGrid);
+    refresh();
+  </script>
+</html>

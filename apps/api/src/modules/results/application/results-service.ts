@@ -1,5 +1,5 @@
 import type { ActivityTablePage, BonusBalanceDto, TournamentResultsPage } from '@sapientum/contracts/results';
-import { bonusBalance } from '@sapientum/game-rules';
+import { bonusBalance, taskCodes } from '@sapientum/game-rules';
 import { ResultsError, parseResultsPage, requireResultsId, resultsPage } from '../domain/results-error.js';
 import { activityStandings, tournamentStandings, type PlayingTeam } from '../domain/standings.js';
 import type { ActivityGame, ResultsContext, ResultsTransaction } from './ports.js';
@@ -29,7 +29,13 @@ export class ResultsService {
         teams.map((team) => team.id),
       );
       const standings = activityStandings(teams, { ...activity, finished: activity.status === 'finished', scores });
-      return { activityId: activity.id, type: activity.type, status: activity.status, ...resultsPage(standings, page) };
+      return {
+        activityId: activity.id,
+        type: activity.type,
+        status: activity.status,
+        taskCodes: taskCodes(activity.type),
+        ...resultsPage(standings, page),
+      };
     });
   }
 
