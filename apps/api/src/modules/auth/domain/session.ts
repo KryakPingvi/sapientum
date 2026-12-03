@@ -1,6 +1,6 @@
 export class SessionError extends Error {
   constructor(
-    readonly code: 'INVALID_INPUT' | 'UNAUTHENTICATED' | 'NOT_FOUND' | 'SESSION_LIMIT',
+    readonly code: 'INVALID_INPUT' | 'UNAUTHENTICATED' | 'NOT_FOUND' | 'SESSION_LIMIT' | 'SERVICE_UNAVAILABLE',
     message: string,
   ) {
     super(message);

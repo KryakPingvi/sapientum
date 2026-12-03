@@ -14,8 +14,15 @@ import {
   createSessionRoutes,
   withSessionAuthentication,
   DEFAULT_SESSION_LIMITS,
+  RemoteSessionAuthenticator,
 } from '../src/modules/auth/index.js';
-import type { SessionPolicy, SessionTransaction, SessionHttpRequest, SessionGrant } from '../src/modules/auth/index.js';
+import type {
+  SessionPolicy,
+  SessionTransaction,
+  SessionHttpRequest,
+  SessionGrant,
+  SessionAuthenticator,
+} from '../src/modules/auth/index.js';
 import {
   AppointFirstAdministrator,
   PostgresStaffStore,
@@ -354,6 +361,39 @@ test('removing tournament rights affects every device without expiring their JWT
   assert.equal((await request('malformed')).status, 401);
   await service.revoke(desktop.accessToken, phone.sessionId);
   assert.equal((await request(phone.accessToken)).status, 401);
+});
+
+test('authentication wrapper accepts the local service and the remote identity adapter through one narrow contract', async (t) => {
+  const { service } = await fixture(t);
+  const grant = await service.login(input);
+  const remote = new RemoteSessionAuthenticator(async (operation, body) => {
+    assert.equal(operation, 'authenticate');
+    return { ...(await service.authenticate(body.accessToken)), roles: ['administrator'] };
+  });
+  const authenticators: SessionAuthenticator[] = [service, remote];
+  for (const authenticator of authenticators) {
+    const route = withSessionAuthentication(authenticator, async (request) => ({
+      status: 200,
+      body: request.principal,
+    }));
+    const ask = (accessToken: string) => route({ method: 'GET', url: '/tournaments/t1/teams', accessToken });
+    assert.deepEqual((await ask(grant.accessToken)).body, { userId: 'alice', sessionId: grant.sessionId });
+    assert.equal((await ask('malformed')).status, 401);
+    assert.deepEqual(await ask(''), { status: 200, body: null });
+  }
+  for (const response of [
+    null,
+    'text',
+    {},
+    { userId: 'alice' },
+    { userId: '', sessionId: grant.sessionId },
+    { userId: 'alice', sessionId: 1 },
+    { userId: 'alice', sessionId: '' },
+  ])
+    await assert.rejects(
+      new RemoteSessionAuthenticator(async () => response).authenticate(grant.accessToken),
+      (error: unknown) => error instanceof SessionError && error.code === 'SERVICE_UNAVAILABLE',
+    );
 });
 
 const request: SessionHttpRequest = {

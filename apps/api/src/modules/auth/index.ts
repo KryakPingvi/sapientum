@@ -14,4 +14,7 @@ export { JoseAccessTokens, secureSessionRuntime } from './infrastructure/jose-ac
 export { PostgresSessionStore } from './infrastructure/postgres-session-store.js';
 export { createSessionRoutes } from './http/session-routes.js';
 export { withSessionAuthentication } from './http/with-session-authentication.js';
+export type { SessionAuthenticator } from './http/with-session-authentication.js';
+export { RemoteSessionAuthenticator } from './infrastructure/remote-session-authenticator.js';
+export type { IdentityCall } from './infrastructure/remote-session-authenticator.js';
 export type { SessionHttpRequest, SessionHttpResponse } from './http/session-routes.js';

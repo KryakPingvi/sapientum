@@ -80,7 +80,15 @@ export function createSessionRoutes(service: SessionService) {
     } catch (error) {
       if (error instanceof SessionError)
         return response(
-          ({ INVALID_INPUT: 400, UNAUTHENTICATED: 401, NOT_FOUND: 404, SESSION_LIMIT: 429 } as const)[error.code],
+          (
+            {
+              INVALID_INPUT: 400,
+              UNAUTHENTICATED: 401,
+              NOT_FOUND: 404,
+              SESSION_LIMIT: 429,
+              SERVICE_UNAVAILABLE: 503,
+            } as const
+          )[error.code],
           {
             code: error.code,
           },

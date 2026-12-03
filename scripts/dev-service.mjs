@@ -12,6 +12,7 @@ import {
   createSessionRoutes,
   withSessionAuthentication,
   SessionError,
+  RemoteSessionAuthenticator,
 } from '../apps/api/dist/src/modules/auth/index.js';
 import {
   StaffService,
@@ -45,7 +46,7 @@ async function remote(path, data) {
     return await response.json();
   } catch (error) {
     if (error instanceof SessionError) throw error;
-    throw Object.assign(new Error('Identity service unavailable'), { code: 'SERVICE_UNAVAILABLE' });
+    throw new SessionError('SERVICE_UNAVAILABLE', 'Identity service unavailable');
   }
 }
 const database = new PostgresDatabase({
@@ -150,14 +151,7 @@ const sessions = isAuth
       ),
       secureSessionRuntime,
     )
-  : {
-      authenticate: async (accessToken) => {
-        const result = await remote('authenticate', { accessToken });
-        if (typeof result.userId !== 'string' || typeof result.sessionId !== 'string')
-          throw Object.assign(new Error('Invalid identity response'), { code: 'SERVICE_UNAVAILABLE' });
-        return result;
-      },
-    };
+  : new RemoteSessionAuthenticator(remote);
 const teams = isAuth
   ? null
   : new TeamService(

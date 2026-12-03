@@ -1,5 +1,9 @@
-import type { SessionService } from '../application/session-service.js';
+import type { SessionPrincipal } from '@sapientum/contracts/sessions';
 import { SessionError } from '../domain/session.js';
+
+export interface SessionAuthenticator {
+  authenticate(accessToken: string): Promise<SessionPrincipal>;
+}
 
 interface Request {
   method: string;
@@ -14,11 +18,14 @@ interface Response {
 }
 
 /** Wraps domain HTTP adapters. Anonymous requests still reach public routes. */
-export function withSessionAuthentication(service: SessionService, handler: (request: Request) => Promise<Response>) {
+export function withSessionAuthentication(
+  authenticator: SessionAuthenticator,
+  handler: (request: Request) => Promise<Response>,
+) {
   return async (request: Omit<Request, 'principal'> & { accessToken: string }): Promise<Response> => {
     let principal = null;
     try {
-      principal = request.accessToken ? await service.authenticate(request.accessToken) : null;
+      principal = request.accessToken ? await authenticator.authenticate(request.accessToken) : null;
     } catch (error) {
       if (error instanceof SessionError && error.code === 'UNAUTHENTICATED')
         return { status: 401, body: { code: error.code } };
