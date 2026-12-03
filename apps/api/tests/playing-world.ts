@@ -1,11 +1,18 @@
 import { readFileSync } from 'node:fs';
 import type { ActivityStatus, ActivityType } from '@sapientum/contracts/activities';
+import type { TournamentStatus } from '@sapientum/contracts/tournaments';
 import type { Verdict } from '@sapientum/game-rules';
 import type { PostgresDatabase } from '../src/infrastructure/postgres.js';
+import { PostgresActivityIntake } from '../src/modules/activities/index.js';
+import { PostgresReviewQueue, PostgresReviewVerdicts } from '../src/modules/reviews/index.js';
+import { PostgresSheetHistory, type SubmissionDependencyFactory } from '../src/modules/submissions/index.js';
+import { postgresTeamCanPlay } from '../src/modules/teams/index.js';
+import { readPostgresTournamentStatus } from '../src/modules/tournaments/index.js';
 
 export const sheetMigrations = [
   '001-staff.sql',
   '002-teams.sql',
+  '005-tournaments.sql',
   '006-team-blocks.sql',
   '007-activities.sql',
   '008-activity-status.sql',
@@ -13,15 +20,29 @@ export const sheetMigrations = [
   '011-review-queue.sql',
 ].map((name) => readFileSync(new URL(`../../migrations/${name}`, import.meta.url), 'utf8'));
 
+export const playingDependencies: SubmissionDependencyFactory = (sql) => ({
+  tournaments: { status: (tournamentId) => readPostgresTournamentStatus(sql, tournamentId) },
+  teams: { canPlay: (tournamentId, teamId) => postgresTeamCanPlay(sql, tournamentId, teamId) },
+  activities: new PostgresActivityIntake(sql),
+  history: new PostgresSheetHistory(sql, new PostgresReviewVerdicts(sql)),
+  reviewQueue: new PostgresReviewQueue(sql),
+});
+
 export async function seedPlay(
   database: PostgresDatabase,
   tournamentId: string,
   input: {
     activities: Record<string, [ActivityType, ActivityStatus]>;
     teams: Record<string, 'pending' | 'confirmed'>;
+    status?: TournamentStatus;
   },
 ): Promise<void> {
   await database.transaction(async (sql) => {
+    await sql.query(
+      `INSERT INTO tournaments (id, name, status, version, created_at, status_changed_at)
+       VALUES ($1, $1, $2, 1, now(), now())`,
+      [tournamentId, input.status ?? 'started'],
+    );
     for (const [id, [type, status]] of Object.entries(input.activities)) {
       await sql.query(
         `INSERT INTO activities (id, tournament_id, name, type, status, created_at, created_by)

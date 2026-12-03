@@ -7,7 +7,12 @@ import {
   AppointFirstAdministrator,
   createStaffRoutes,
 } from '../../apps/api/dist/src/modules/staff/index.js';
-import { TeamService, PostgresTeamStore, createTeamRoutes } from '../../apps/api/dist/src/modules/teams/index.js';
+import {
+  TeamService,
+  PostgresTeamStore,
+  createTeamRoutes,
+  postgresTeamCanPlay,
+} from '../../apps/api/dist/src/modules/teams/index.js';
 import {
   PostgresTournamentRegistration,
   PostgresTournamentStore,
@@ -18,6 +23,7 @@ import {
 } from '../../apps/api/dist/src/modules/tournaments/index.js';
 import {
   ActivityService,
+  PostgresActivityIntake,
   PostgresActivityReviewTasks,
   PostgresActivityStore,
   createActivityRoutes,
@@ -25,13 +31,16 @@ import {
 import {
   JoseUploadTickets,
   PhotoReadLinks,
+  PostgresSheetHistory,
   PostgresSubmissionStore,
   SubmissionService,
   createInternalSheetRoutes,
   createSubmissionRoutes,
 } from '../../apps/api/dist/src/modules/submissions/index.js';
 import {
+  PostgresReviewQueue,
   PostgresReviewStore,
+  PostgresReviewVerdicts,
   ReviewService,
   createReviewRoutes,
 } from '../../apps/api/dist/src/modules/reviews/index.js';
@@ -117,7 +126,13 @@ function activitiesModule(database, runtime) {
 
 function sheetsModule(database, sheets) {
   const submissions = new SubmissionService(
-    new PostgresSubmissionStore(database),
+    new PostgresSubmissionStore(database, (sql) => ({
+      tournaments: { status: (tournamentId) => readPostgresTournamentStatus(sql, tournamentId) },
+      teams: { canPlay: (tournamentId, teamId) => postgresTeamCanPlay(sql, tournamentId, teamId) },
+      activities: new PostgresActivityIntake(sql),
+      history: new PostgresSheetHistory(sql, new PostgresReviewVerdicts(sql)),
+      reviewQueue: new PostgresReviewQueue(sql),
+    })),
     new JoseUploadTickets(sheets.sheetKey, SHEET_ISSUER),
     { newId: randomUUID, now: () => new Date() },
   );

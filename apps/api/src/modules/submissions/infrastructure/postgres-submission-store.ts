@@ -1,21 +1,15 @@
 import type { SheetRejectReason, SheetState } from '@sapientum/contracts/sheets';
 import type { Sheet } from '@sapientum/game-rules';
 import type { PostgresDatabase, SqlClient } from '../../../infrastructure/postgres.js';
-import { PostgresActivityIntake } from '../../activities/index.js';
-import {
-  PostgresReviewQueue,
-  PostgresReviewVerdicts,
-  type ReviewQueue,
-  type ReviewVerdictReader,
-} from '../../reviews/index.js';
+import type { ReviewQueue, ReviewVerdictReader } from '../../reviews/index.js';
 import { requirePostgresStaffPermission } from '../../staff/index.js';
-import { postgresTeamCanPlay } from '../../teams/index.js';
 import type {
   AnswerSheetRepository,
   PlayingTeams,
   RunningActivities,
   SheetHistory,
   SubmissionContext,
+  SubmissionTournaments,
   SubmissionTransaction,
 } from '../application/ports.js';
 import { AnswerSheet } from '../domain/answer-sheet.js';
@@ -166,23 +160,17 @@ export class PostgresSheetHistory implements SheetHistory {
 }
 
 export type SubmissionDependencyFactory = (sql: SqlClient) => {
+  tournaments: SubmissionTournaments;
   teams: PlayingTeams;
   activities: RunningActivities;
   history: SheetHistory;
   reviewQueue: ReviewQueue;
 };
 
-export const postgresSubmissionDependencies: SubmissionDependencyFactory = (sql) => ({
-  teams: { canPlay: (tournamentId, teamId) => postgresTeamCanPlay(sql, tournamentId, teamId) },
-  activities: new PostgresActivityIntake(sql),
-  history: new PostgresSheetHistory(sql, new PostgresReviewVerdicts(sql)),
-  reviewQueue: new PostgresReviewQueue(sql),
-});
-
 export class PostgresSubmissionStore implements SubmissionTransaction {
   constructor(
     private readonly database: PostgresDatabase,
-    private readonly dependencies: SubmissionDependencyFactory = postgresSubmissionDependencies,
+    private readonly dependencies: SubmissionDependencyFactory,
   ) {}
 
   run<T>(operation: (context: SubmissionContext) => Promise<T>): Promise<T> {

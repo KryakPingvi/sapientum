@@ -28,7 +28,7 @@ import {
 } from '../src/modules/submissions/index.js';
 import { AppointFirstAdministrator, PostgresStaffStore, StaffService } from '../src/modules/staff/index.js';
 import { testSchema } from './database.js';
-import { blockTeam, reviewItems, seedPlay, sheetMigrations } from './playing-world.js';
+import { blockTeam, playingDependencies, reviewItems, seedPlay, sheetMigrations } from './playing-world.js';
 
 const read = (name: string) => readFileSync(new URL(`../../migrations/${name}`, import.meta.url), 'utf8');
 const key = randomBytes(32);
@@ -502,7 +502,7 @@ test('photo delivery reaches the tournament over HTTP, moves to the next replica
     roles: ['representative'],
   });
   const submissions = new SubmissionService(
-    new PostgresSubmissionStore(tournamentDb.database),
+    new PostgresSubmissionStore(tournamentDb.database, playingDependencies),
     new JoseUploadTickets(key, issuer),
     { newId: randomUUID, now },
   );

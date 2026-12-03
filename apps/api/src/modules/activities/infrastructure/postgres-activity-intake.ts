@@ -8,7 +8,7 @@ export class PostgresActivityIntake implements RunningActivities {
 
   async running(tournamentId: string, activityId: string): Promise<RunningActivity | null> {
     const { rows } = await this.sql.query<{ type: ActivityType; status: ActivityStatus }>(
-      'SELECT type, status FROM activities WHERE tournament_id = $1 AND id = $2 FOR SHARE',
+      'SELECT type, status FROM activities WHERE tournament_id = $1 AND id = $2',
       [tournamentId, activityId],
     );
     const activity = rows[0];

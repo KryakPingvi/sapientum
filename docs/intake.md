@@ -44,8 +44,9 @@ Issue #13, раздел 06 доски «Приём бланка». Код раз
 | Порт                             | Обещание                                                                                 |
 | -------------------------------- | ---------------------------------------------------------------------------------------- |
 | `AnswerSheetRepository.lockTeam` | исключающая advisory-блокировка пары (турнир, активность, команда) до коммита или отката |
+| `SubmissionTournaments.status`   | строка турнира читается `FOR SHARE` до коммита, резерв идёт только в `started`           |
 | `PlayingTeams.canPlay`           | строка команды читается `FOR SHARE` и остаётся заблокированной до коммита                |
-| `RunningActivities.running`      | строка активности читается `FOR SHARE` до коммита, не запущенная даёт `null`             |
+| `RunningActivities.running`      | активность ищется по паре (турнир, активность) без блокировки, иначе `null`              |
 | `SheetHistory.list`              | живые бланки тройки в порядке резерва и вердикты модуля проверки, вердикт без блокировки |
 | `ReviewQueue.enqueue`            | пишет тем же SQL-клиентом в той же транзакции, откат «фото готово» убирает и постановку  |
 | `AnswerSheetRepository.update`   | меняет бланк, только пока он `awaiting-photo`, иначе `SHEET_CHANGED`                     |
@@ -77,14 +78,14 @@ Issue #13, раздел 06 доски «Приём бланка». Код раз
 
 `UploadTicketResponse` содержит `sheet` (`RepresentativeSheetDto`) и `ticket`. Список отсортирован от новых к старым, `limit` от 1 до 100, по умолчанию 20. Коды бланка и задачи: от 1 до 40 символов после удаления краевых пробелов, без управляющих символов.
 
-| HTTP | Код                                                                                                 |
-| ---- | --------------------------------------------------------------------------------------------------- |
-| 400  | `INVALID_INPUT`                                                                                     |
-| 401  | `UNAUTHENTICATED`                                                                                   |
-| 403  | `FORBIDDEN`: нет права `answers.submit` в этом турнире                                              |
-| 404  | `NOT_FOUND`: нет маршрута                                                                           |
-| 405  | `METHOD_NOT_ALLOWED`                                                                                |
-| 409  | `TEAM_NOT_ELIGIBLE`, `ACTIVITY_NOT_RUNNING`, `BLANK_TAKEN`, `RULES_REJECTED`, `SHEET_LIMIT_REACHED` |
+| HTTP | Код                                                                                                                           |
+| ---- | ----------------------------------------------------------------------------------------------------------------------------- |
+| 400  | `INVALID_INPUT`                                                                                                               |
+| 401  | `UNAUTHENTICATED`                                                                                                             |
+| 403  | `FORBIDDEN`: нет права `answers.submit` в этом турнире                                                                        |
+| 404  | `NOT_FOUND`: нет маршрута                                                                                                     |
+| 405  | `METHOD_NOT_ALLOWED`                                                                                                          |
+| 409  | `TOURNAMENT_NOT_STARTED`, `TEAM_NOT_ELIGIBLE`, `ACTIVITY_NOT_RUNNING`, `BLANK_TAKEN`, `RULES_REJECTED`, `SHEET_LIMIT_REACHED` |
 
 У `RULES_REJECTED` в `message` лежит причина из правил игры, например `consecutive_attempt`.
 
@@ -160,11 +161,17 @@ HTTP-хост процесса (`scripts/stand/intake-http.mjs`) добавля�
 
 Миграции применяются раздельно: `009-answer-sheets.sql` только к базе турнира (после `001-staff.sql`), `010-intake.sql` только к базе приёма. Таблицы приёма в базе турнира не создаются, и наоборот.
 
-Зависимости модуля `submissions` подключаются фабрикой `postgresSubmissionDependencies`, привязанной к SQL-клиенту транзакции: `postgresTeamCanPlay` модуля команд, `PostgresActivityIntake` модуля активностей, `PostgresSheetHistory` с `PostgresReviewVerdicts` и `PostgresReviewQueue` модуля проверки. `PostgresSubmissionStore` берёт её по умолчанию:
+Зависимости модуля `submissions` собирает тот, кто собирает сервис, фабрикой от SQL-клиента транзакции: `readPostgresTournamentStatus` модуля турниров, `postgresTeamCanPlay` модуля команд, `PostgresActivityIntake` модуля активностей, `PostgresSheetHistory` с `PostgresReviewVerdicts` и `PostgresReviewQueue` модуля проверки. Сам модуль приёма бланков эти модули не импортирует. На стенде фабрика живёт в `sheetsModule` файла `scripts/stand/tournament-service.mjs`, в тестах это `playingDependencies` из `apps/api/tests/playing-world.ts`:
 
 ```ts
 const submissions = new SubmissionService(
-  new PostgresSubmissionStore(tournamentDatabase),
+  new PostgresSubmissionStore(tournamentDatabase, (sql) => ({
+    tournaments: { status: (tournamentId) => readPostgresTournamentStatus(sql, tournamentId) },
+    teams: { canPlay: (tournamentId, teamId) => postgresTeamCanPlay(sql, tournamentId, teamId) },
+    activities: new PostgresActivityIntake(sql),
+    history: new PostgresSheetHistory(sql, new PostgresReviewVerdicts(sql)),
+    reviewQueue: new PostgresReviewQueue(sql),
+  })),
   new JoseUploadTickets(sheetKey, 'sapientum-tournament'),
   { newId: randomUUID, now: () => new Date() },
 );

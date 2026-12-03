@@ -1,5 +1,6 @@
 export type SubmissionErrorCode =
   | 'INVALID_INPUT'
+  | 'TOURNAMENT_NOT_STARTED'
   | 'TEAM_NOT_ELIGIBLE'
   | 'ACTIVITY_NOT_RUNNING'
   | 'BLANK_TAKEN'

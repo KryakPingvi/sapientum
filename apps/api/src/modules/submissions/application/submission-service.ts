@@ -1,10 +1,11 @@
 import { acceptSheet } from '@sapientum/game-rules';
+import { REVIEW_TEAM_SHEETS_LIMIT } from '@sapientum/contracts/reviews';
 import type { RepresentativeSheetList, UploadTicketResponse } from '@sapientum/contracts/sheets';
 import { AnswerSheet, requireInstant, requireSheetId, type AnswerSheetSnapshot } from '../domain/answer-sheet.js';
 import { SubmissionError } from '../domain/submission-error.js';
 import type { SubmissionRuntime, SubmissionTransaction, UploadTickets } from './ports.js';
 
-export const MAX_TEAM_SHEETS = 200;
+export const MAX_TEAM_SHEETS = REVIEW_TEAM_SHEETS_LIMIT;
 
 export class SubmissionService {
   constructor(
@@ -28,6 +29,9 @@ export class SubmissionService {
       const now = this.runtime.now();
       const sheet = AnswerSheet.reserve({ ...input, id: this.runtime.newId(), requestedBy: input.actorId, at: now });
       const s = sheet.snapshot();
+      if ((await context.tournaments.status(s.tournamentId)) !== 'started') {
+        throw new SubmissionError('TOURNAMENT_NOT_STARTED', 'The tournament is not in progress.');
+      }
       if (!(await context.teams.canPlay(s.tournamentId, s.teamId))) {
         throw new SubmissionError('TEAM_NOT_ELIGIBLE', 'Team is not confirmed or is blocked.');
       }

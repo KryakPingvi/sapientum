@@ -1,3 +1,4 @@
+import type { TournamentStatus } from '@sapientum/contracts/tournaments';
 import type { GameConfig, GameType, Sheet } from '@sapientum/game-rules';
 import type { ReviewQueue } from '../../reviews/index.js';
 import type { AnswerSheet } from '../domain/answer-sheet.js';
@@ -21,6 +22,10 @@ export interface SheetHistory {
   list(tournamentId: string, activityId: string, teamId: string, limit: number): Promise<readonly Sheet[]>;
 }
 
+export interface SubmissionTournaments {
+  status(tournamentId: string): Promise<TournamentStatus | null>;
+}
+
 export interface PlayingTeams {
   canPlay(tournamentId: string, teamId: string): Promise<boolean>;
 }
@@ -37,6 +42,7 @@ export interface RunningActivities {
 export interface SubmissionContext {
   sheets: AnswerSheetRepository;
   history: SheetHistory;
+  tournaments: SubmissionTournaments;
   teams: PlayingTeams;
   activities: RunningActivities;
   reviewQueue: ReviewQueue;

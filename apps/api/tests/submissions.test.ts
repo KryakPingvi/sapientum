@@ -14,12 +14,11 @@ import {
   SubmissionService,
   createInternalSheetRoutes,
   createSubmissionRoutes,
-  postgresSubmissionDependencies,
 } from '../src/modules/submissions/index.js';
 import type { SubmissionDependencyFactory, SubmissionTransaction } from '../src/modules/submissions/index.js';
 import { JoseIntakeTokens } from '../src/modules/intake/index.js';
-import { testSchema } from './database.js';
-import { blockTeam, checkSheet, reviewItems, seedPlay, sheetMigrations } from './playing-world.js';
+import { testSchema, waitsForLock } from './database.js';
+import { blockTeam, checkSheet, playingDependencies, reviewItems, seedPlay, sheetMigrations } from './playing-world.js';
 
 const key = randomBytes(32);
 const issuer = 'sapientum-tournament';
@@ -68,7 +67,7 @@ async function fixture(t: TestContext) {
     queueFailure: null,
   };
   const dependencies: SubmissionDependencyFactory = (sql) => {
-    const real = postgresSubmissionDependencies(sql);
+    const real = playingDependencies(sql);
     return {
       ...real,
       teams: {
@@ -134,6 +133,7 @@ async function fixture(t: TestContext) {
   const iso = () => runtime.now().toISOString();
   return {
     iso,
+    open,
     T,
     T2,
     request,
@@ -225,6 +225,52 @@ test('only a representative of this tournament reserves a blank for an eligible 
 
   await staff.exclude({ actorId: 'admin', tournamentId: request.tournamentId, memberId: rep.id, expectedVersion: 1 });
   await assert.rejects(service.requestTicket({ ...request, ...bonus(2) }), forbidden);
+  assert.equal((await sheetRows()).length, 1);
+});
+
+test('a reservation needs a started tournament and an activity of this tournament', async (t) => {
+  const { T2, request, service, staff, database, sheetRows } = await fixture(t);
+  await staff.add({ actorId: 'admin', tournamentId: T2, userId: 'rep', roles: ['representative'] });
+  await seedPlay(database, T2, { activities: {}, teams: { 'team-c': 'confirmed' } });
+  await assert.rejects(
+    service.requestTicket({ ...request, tournamentId: T2, teamId: 'team-c' }),
+    isError('ACTIVITY_NOT_RUNNING'),
+  );
+  for (const status of ['registration-closed', 'finished']) {
+    await database.transaction((sql) =>
+      sql.query('UPDATE tournaments SET status = $2 WHERE id = $1', [request.tournamentId, status]),
+    );
+    await assert.rejects(service.requestTicket(request), isError('TOURNAMENT_NOT_STARTED'));
+  }
+  assert.deepEqual(await sheetRows(), []);
+});
+
+test('finishing the tournament waits for an admitted reservation and then refuses the next one', async (t) => {
+  const { request, service, database, open, world, sheetRows } = await fixture(t);
+  const entered = deferred();
+  const release = deferred();
+  world.historyHook = async () => {
+    world.historyHook = async () => {};
+    entered.resolve();
+    await release.promise;
+  };
+  const reservation = Promise.allSettled([service.requestTicket(request)]);
+  await entered.promise;
+  const finishing = `finishing-${randomUUID()}`;
+  const finish = Promise.allSettled([
+    open({ application_name: finishing }).transaction((sql) =>
+      sql.query("UPDATE tournaments SET status = 'finished' WHERE id = $1", [request.tournamentId]),
+    ),
+  ]);
+  try {
+    assert.equal(await waitsForLock(database, finishing), true, 'finishing must wait for the admitted reservation');
+  } finally {
+    release.resolve();
+    await Promise.all([reservation, finish]);
+  }
+  assert.equal((await reservation)[0]!.status, 'fulfilled');
+  assert.equal((await finish)[0]!.status, 'fulfilled');
+  await assert.rejects(service.requestTicket({ ...request, ...bonus(2) }), isError('TOURNAMENT_NOT_STARTED'));
   assert.equal((await sheetRows()).length, 1);
 });
 
