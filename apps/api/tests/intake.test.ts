@@ -87,13 +87,15 @@ async function intakeFixture(t: TestContext) {
 
 function recordingTournament(outcome: (sheetId: string) => Promise<'accepted' | 'rejected'>) {
   const calls: string[] = [];
+  const sent: Date[] = [];
   const tournament: TournamentSheets = {
-    photoReady: async (sheetId) => {
+    photoReady: async (sheetId, _photoId, _uploadedAt, sentAt) => {
       calls.push(sheetId);
+      sent.push(sentAt);
       return outcome(sheetId);
     },
   };
-  return { calls, tournament };
+  return { calls, sent, tournament };
 }
 
 test('upload stores one JPEG per ticket together with its outbox row, answers a repeat without reading it, also from two copies at once', async (t) => {
@@ -317,7 +319,7 @@ test('a dispatcher skips an outbox row locked by another copy instead of waiting
   const { upload, open, now, query } = await intakeFixture(t);
   await upload('locked');
   await upload('free');
-  const { calls, tournament } = recordingTournament(async () => 'accepted');
+  const { calls, sent, tournament } = recordingTournament(async () => 'accepted');
   const dispatcher = new OutboxDispatcher(new PostgresIntakeStore(open()), tournament, now);
   const holder = open({ max: 1 });
   const locked = deferred();
@@ -337,6 +339,7 @@ test('a dispatcher skips an outbox row locked by another copy instead of waiting
     ]);
     assert.deepEqual(report, { accepted: 1, rejected: 0, failed: 0, errors: [] });
     assert.deepEqual(calls, ['free']);
+    assert.deepEqual(sent, [now()]);
   } finally {
     release.resolve();
     await holding;
@@ -600,8 +603,8 @@ test('photo delivery reaches the tournament over HTTP, moves to the next replica
   assert.equal(photo!.uploaded_at.toISOString(), '2026-12-03T10:00:00.000Z');
   assert.equal(submitted.rows[0]!.submitted_at.toISOString(), photo!.uploaded_at.toISOString());
   assert.equal(now().toISOString(), '2026-12-03T10:30:00.000Z');
-  assert.equal(await client.photoReady(accepted.sheet.id, photo!.id, photo!.uploaded_at), 'accepted');
-  assert.equal(await client.photoReady(refused.sheet.id, 'any', photo!.uploaded_at), 'rejected');
+  assert.equal(await client.photoReady(accepted.sheet.id, photo!.id, photo!.uploaded_at, now()), 'accepted');
+  assert.equal(await client.photoReady(refused.sheet.id, 'any', photo!.uploaded_at, now()), 'rejected');
   assert.equal(busyHits, 2);
   assert.deepEqual(
     (await reviewItems(tournamentDb.database)).map((item) => [item.sheetId, item.photoId, item.submittedAt]),

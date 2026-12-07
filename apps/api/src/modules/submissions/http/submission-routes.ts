@@ -25,6 +25,7 @@ export const SUBMISSION_ERROR_STATUS = {
   SHEET_LIMIT_REACHED: 409,
   SHEET_CHANGED: 409,
   PHOTO_CONFLICT: 409,
+  CLOCK_SKEW: 503,
 } as const;
 
 export function createSubmissionRoutes(service: SubmissionService) {

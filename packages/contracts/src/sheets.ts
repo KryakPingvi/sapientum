@@ -5,6 +5,7 @@ export const SHEET_REJECT_REASONS = [
   'team-not-eligible',
   'upload-outside-reservation',
   'activity-finished',
+  'photo-conflict',
 ] as const;
 export type SheetRejectReason = (typeof SHEET_REJECT_REASONS)[number];
 export const PHOTO_STATES = ['pending', 'accepted', 'rejected'] as const;

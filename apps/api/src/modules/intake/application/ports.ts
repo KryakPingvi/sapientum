@@ -31,7 +31,7 @@ export interface PhotoOutbox {
 }
 
 export interface TournamentSheets {
-  photoReady(sheetId: string, photoId: string, uploadedAt: Date): Promise<'accepted' | 'rejected'>;
+  photoReady(sheetId: string, photoId: string, uploadedAt: Date, sentAt: Date): Promise<'accepted' | 'rejected'>;
 }
 
 export interface IntakeTokens {

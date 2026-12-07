@@ -376,8 +376,12 @@ function jpeg(size) {
   return bytes;
 }
 
-async function startIntake(index, maxUploads = 8) {
-  intakes[index] = start('intake', 3003 + index, { DEMO_POOL_MAX: '10', DEMO_INTAKE_MAX_UPLOADS: String(maxUploads) });
+async function startIntake(index, maxUploads = 8, overrides = {}) {
+  intakes[index] = start('intake', 3003 + index, {
+    DEMO_POOL_MAX: '10',
+    DEMO_INTAKE_MAX_UPLOADS: String(maxUploads),
+    ...overrides,
+  });
   intakes[index].maxUploads = maxUploads;
   await ready(intakes[index], intakeOrigins[index] + '/photos/probe', undefined, () => true);
 }
@@ -388,16 +392,16 @@ async function restartTournament(index) {
   contexts[index] = (await call(index, '/dev/context')).body;
 }
 
-async function runningGameActivity(author, bonuses = null) {
+async function runningGameActivity(author, bonuses = null, game = GAME) {
   const created = await call(
     0,
-    `${GAME}/activities`,
+    `${game}/activities`,
     'POST',
     { name: `Process ${randomUUID()}`, type: 'bonuses' },
     stand.adminToken,
   );
   assert.equal(created.status, 201);
-  const path = `${GAME}/activities/${created.body.id}`;
+  const path = `${game}/activities/${created.body.id}`;
   const cells = await call(1, path + '/tasks', 'GET', undefined, author);
   for (const task of cells.body.tasks) {
     const written = await call(
@@ -415,10 +419,10 @@ async function runningGameActivity(author, bonuses = null) {
   return created.body.id;
 }
 
-async function reserve(replica, token, activityId, teamId, n) {
+async function reserve(replica, token, activityId, teamId, n, game = GAME) {
   const granted = await call(
     replica,
-    `${GAME}/activities/${activityId}/sheets`,
+    `${game}/activities/${activityId}/sheets`,
     'POST',
     { teamId, taskCode: BONUS_TASKS[n], blankCode: BONUS_BLANKS[n] },
     token,
@@ -935,6 +939,132 @@ async function tournamentWorksAndReviewWaitsWhileIntakeIsStopped(rep, jury) {
   await read.arrayBuffer();
 }
 
+async function restartIntakes(overrides = {}) {
+  await Promise.all(intakes.map((instance) => stop(instance.child)));
+  await Promise.all([0, 1].map((index) => startIntake(index, 8, overrides)));
+}
+
+async function appointRunRepresentatives() {
+  const added = await call(
+    0,
+    `${RUN}/staff`,
+    'POST',
+    { userId: 'leader', roles: ['representative'] },
+    stand.adminToken,
+  );
+  assert.equal(added.status, 201, JSON.stringify(added.body));
+  const members = await call(1, `${RUN}/staff?status=active`, 'GET', undefined, stand.adminToken);
+  const organizer = members.body.find((member) => member.userId === 'organizer');
+  const roles = await call(
+    0,
+    `${RUN}/staff/${organizer.id}/roles`,
+    'PUT',
+    { roles: [...organizer.roles, 'representative'], expectedVersion: organizer.version },
+    stand.adminToken,
+  );
+  assert.equal(roles.status, 200, JSON.stringify(roles.body));
+}
+
+async function photoSavedInTimeReachesJuryAfterAnotherRepresentativeTakesTheBlank(rep, second, jury, author) {
+  const activityId = await runningGameActivity(author, null, RUN);
+  const blank = { teamId: RUN_TEAMS[0], taskCode: BONUS_TASKS[0], blankCode: BONUS_BLANKS[0] };
+  const sheets = `${RUN}/activities/${activityId}/sheets`;
+  const photo = jpeg(4096);
+  let old;
+  let fresh;
+  let uploadedAt;
+  await restartIntakes({ DEMO_INTAKE_DELIVERY: 'off' });
+  try {
+    const granted = await call(0, sheets, 'POST', blank, rep);
+    assert.equal(granted.status, 201, JSON.stringify(granted.body));
+    old = granted.body.sheet;
+    assert.equal((await upload(0, granted.body, photo)).status, 201);
+    [{ uploaded_at: uploadedAt }] = await intakeRows('SELECT uploaded_at FROM intake_photos WHERE sheet_id = $1', [
+      old.id,
+    ]);
+    await withTournamentClient((client) =>
+      client.query('UPDATE answer_sheets SET expires_at = $2 WHERE id = $1', [
+        old.id,
+        new Date(uploadedAt.getTime() + 1),
+      ]),
+    );
+    const taken = await call(1, sheets, 'POST', blank, second);
+    assert.equal(taken.status, 201, JSON.stringify(taken.body));
+    fresh = taken.body.sheet;
+    const { rows } = await withTournamentClient((client) =>
+      client.query('SELECT id, state, reject_reason FROM answer_sheets WHERE id = ANY($1) ORDER BY reserved_at', [
+        [old.id, fresh.id],
+      ]),
+    );
+    assert.deepEqual(rows, [
+      { id: old.id, state: 'rejected', reject_reason: 'reservation-expired' },
+      { id: fresh.id, state: 'awaiting-photo', reject_reason: null },
+    ]);
+  } finally {
+    await restartIntakes();
+  }
+  const submitted = await sheetState(0, rep, old.id, (sheet) => sheet?.state === 'submitted', 30000, RUN);
+  assert.deepEqual([submitted?.state, submitted?.submittedAt], ['submitted', uploadedAt.toISOString()]);
+  const replaced = await sheetState(1, second, fresh.id, () => true, 0, RUN);
+  assert.deepEqual([replaced.state, replaced.rejectReason], ['rejected', 'photo-conflict']);
+  const filter = { activityId, teamIds: [blank.teamId], taskCodes: [blank.taskCode] };
+  const card = await cardFor(1, jury, filter, old.id, RUN);
+  const read = await fetch(intakeOrigins[0] + card.photoUrl);
+  assert.deepEqual(Buffer.from(await read.arrayBuffer()), photo);
+  await judge(1, jury, filter, card, 'correct', RUN);
+}
+
+async function finishCutoffUsesUploadTimeAndSkewedIntakeClockIsRefused(rep, author) {
+  const activityId = await runningGameActivity(author, null, RUN);
+  const before = await reserve(0, rep, activityId, RUN_TEAMS[0], 0, RUN);
+  const after = await reserve(1, rep, activityId, RUN_TEAMS[1], 1, RUN);
+  await restartIntakes({ DEMO_INTAKE_DELIVERY: 'off' });
+  try {
+    assert.equal((await upload(0, before, jpeg(2048))).status, 201);
+    const finished = await call(
+      1,
+      `${RUN}/activities/${activityId}/status`,
+      'POST',
+      { status: 'finished' },
+      stand.adminToken,
+    );
+    assert.equal(finished.status, 200, JSON.stringify(finished.body));
+    assert.equal((await upload(1, after, jpeg(2048))).status, 201);
+  } finally {
+    await restartIntakes();
+  }
+  const settled = (sheet) => sheet?.state !== 'awaiting-photo';
+  const counted = await sheetState(0, rep, before.sheet.id, settled, 30000, RUN);
+  assert.equal(counted.state, 'submitted');
+  const refused = await sheetState(1, rep, after.sheet.id, settled, 30000, RUN);
+  assert.deepEqual([refused.state, refused.rejectReason], ['rejected', 'activity-finished']);
+  const running = await runningGameActivity(author, null, RUN);
+  const skewed = await reserve(0, rep, running, RUN_TEAMS[2], 2, RUN);
+  await stop(intakes[1].child);
+  await stop(intakes[0].child);
+  await startIntake(0, 8, { DEMO_INTAKE_CLOCK_SHIFT_MS: '3000' });
+  try {
+    assert.equal((await upload(0, skewed, jpeg(2048))).status, 201);
+    let outbox;
+    for (let i = 0; i < 50; i++) {
+      [outbox] = await intakeRows('SELECT attempts, last_error FROM intake_outbox WHERE sheet_id = $1', [
+        skewed.sheet.id,
+      ]);
+      if (outbox.attempts >= 2) break;
+      await delay(200);
+    }
+    assert.ok(outbox.attempts >= 2 && /answered 503/.test(outbox.last_error), JSON.stringify(outbox));
+    const { rows } = await withTournamentClient((client) =>
+      client.query('SELECT state FROM answer_sheets WHERE id = $1', [skewed.sheet.id]),
+    );
+    assert.deepEqual(rows, [{ state: 'awaiting-photo' }]);
+  } finally {
+    await stop(intakes[0].child);
+    await intakeRows('DELETE FROM intake_outbox WHERE sheet_id = $1', [skewed.sheet.id]);
+    await Promise.all([startIntake(0), startIntake(1)]);
+  }
+}
+
 async function photoReachesTheOtherReplicaWhileOneIsStopped(rep) {
   const granted = await reserve(1, rep, stand.gameActivity, GAME_TEAMS[1], 1);
   await stop(tournamentReplicas[0].child);
@@ -989,8 +1119,10 @@ async function uploadSeries(copies, rep, activityId) {
     for (let n = 0; n < BONUS_TASKS.length; n++) granted.push(await reserve(n % 2, rep, activityId, teamId, n));
   const photos = granted.map(() => jpeg(500 * 1024));
   const durations = [];
+  const acceptedAt = new Map();
   let busy = 0;
   let next = 0;
+  const delivery = watchDelivery(granted.map((item) => item.sheet.id));
   const startedAt = performance.now();
   await Promise.all(
     Array.from({ length: 12 }, async () => {
@@ -1004,6 +1136,7 @@ async function uploadSeries(copies, rep, activityId) {
             if (result.status < 500) {
               assert.equal(result.status, 201, JSON.stringify(result.body));
               if (position > 0) order = [...order.slice(position), ...order.slice(0, position)];
+              acceptedAt.set(granted[index].sheet.id, performance.now());
               sent = true;
               break;
             }
@@ -1018,6 +1151,8 @@ async function uploadSeries(copies, rep, activityId) {
   );
   const elapsed = performance.now() - startedAt;
   durations.sort((a, b) => a - b);
+  const { submittedAt, outboxMaxAgeMs } = await delivery;
+  const delays = [...acceptedAt].map(([sheetId, at]) => submittedAt.get(sheetId) - at).sort((a, b) => a - b);
   return {
     uploads: granted.length,
     busy,
@@ -1025,7 +1160,40 @@ async function uploadSeries(copies, rep, activityId) {
     uploadsPerSecond: Number(((granted.length * 1000) / elapsed).toFixed(1)),
     p50Ms: Math.round(percentile(durations, 0.5)),
     p95Ms: Math.round(percentile(durations, 0.95)),
+    toSubmittedP50Ms: Math.round(percentile(delays, 0.5)),
+    toSubmittedP95Ms: Math.round(percentile(delays, 0.95)),
+    toSubmittedMaxMs: Math.round(delays.at(-1)),
+    outboxMaxAgeMs,
   };
+}
+
+async function watchDelivery(sheetIds) {
+  const tournament = new pg.Client({ connectionString: tournamentDatabase });
+  const intake = new pg.Client({ connectionString: intakeDatabase });
+  await Promise.all([tournament.connect(), intake.connect()]);
+  const submittedAt = new Map();
+  let outboxMaxAgeMs = 0;
+  try {
+    for (const deadline = Date.now() + 60000; submittedAt.size < sheetIds.length; await delay(25)) {
+      assert.ok(Date.now() < deadline, `${sheetIds.length - submittedAt.size} sheets were not submitted`);
+      const { rows } = await tournament.query(
+        "SELECT id FROM answer_sheets WHERE id = ANY($1) AND state = 'submitted'",
+        [sheetIds],
+      );
+      const seen = performance.now();
+      for (const { id } of rows) if (!submittedAt.has(id)) submittedAt.set(id, seen);
+      const [{ age }] = (
+        await intake.query(
+          'SELECT COALESCE(EXTRACT(EPOCH FROM clock_timestamp() - min(uploaded_at)) * 1000, 0)::float8 AS age FROM intake_outbox WHERE sheet_id = ANY($1)',
+          [sheetIds],
+        )
+      ).rows;
+      outboxMaxAgeMs = Math.max(outboxMaxAgeMs, Math.round(age));
+    }
+  } finally {
+    await Promise.all([tournament.end(), intake.end()]);
+  }
+  return { submittedAt, outboxMaxAgeMs };
 }
 
 async function intakeSeriesInMirroredOrder(rep, author) {
@@ -1325,6 +1493,22 @@ const scenarios = [
   [
     'with intake copy 0 stopped an upload to copy 1 is accepted and the photo link is read from copy 1',
     () => withSignedIn(['rep', 'jury'], juryReadsPhotoFromSecondCopyWhileFirstIsStopped),
+  ],
+  [
+    'with delivery stopped a photo saved in time reaches the jury after another representative takes the expired blank, and that reservation shows the conflict',
+    async () => {
+      await appointRunRepresentatives();
+      await withSignedIn(['leader', 'jury', 'author'], (second, jury, author) =>
+        photoSavedInTimeReachesJuryAfterAnotherRepresentativeTakesTheBlank(stand.adminToken, second, jury, author),
+      );
+    },
+  ],
+  [
+    'with delayed delivery a photo uploaded before the finish counts and one after it is refused, and an intake clock 3 s ahead gets deliveries refused while the photo waits',
+    () =>
+      withSignedIn(['author'], (author) =>
+        finishCutoffUsesUploadTimeAndSkewedIntakeClockIsRefused(stand.adminToken, author),
+      ),
   ],
   [
     'with tournament replica 0 stopped intake delivers the photo to replica 1 on the first attempt',

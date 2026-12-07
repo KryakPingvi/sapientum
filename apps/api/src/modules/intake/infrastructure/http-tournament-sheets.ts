@@ -13,13 +13,13 @@ export class HttpTournamentSheets implements TournamentSheets {
     this.baseUrls = baseUrls.map((url) => new URL(url).href.replace(/\/+$/, ''));
   }
 
-  async photoReady(sheetId: string, photoId: string, uploadedAt: Date): Promise<'accepted' | 'rejected'> {
+  async photoReady(sheetId: string, photoId: string, uploadedAt: Date, sentAt: Date): Promise<'accepted' | 'rejected'> {
     const order = this.baseUrls;
     let failure: unknown;
     for (const baseUrl of order) {
       let status: number;
       try {
-        status = await this.post(baseUrl, sheetId, photoId, uploadedAt);
+        status = await this.post(baseUrl, sheetId, photoId, uploadedAt, sentAt);
       } catch (error) {
         failure = error;
         continue;
@@ -35,11 +35,17 @@ export class HttpTournamentSheets implements TournamentSheets {
     throw failure;
   }
 
-  private async post(baseUrl: string, sheetId: string, photoId: string, uploadedAt: Date): Promise<number> {
+  private async post(
+    baseUrl: string,
+    sheetId: string,
+    photoId: string,
+    uploadedAt: Date,
+    sentAt: Date,
+  ): Promise<number> {
     const response = await fetch(`${baseUrl}/internal/sheets/${encodeURIComponent(sheetId)}/photo`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Service-Key': this.serviceKey },
-      body: JSON.stringify({ photoId, uploadedAt: uploadedAt.toISOString() }),
+      body: JSON.stringify({ photoId, uploadedAt: uploadedAt.toISOString(), sentAt: sentAt.toISOString() }),
       signal: AbortSignal.timeout(this.timeoutMs),
     });
     await response.arrayBuffer();

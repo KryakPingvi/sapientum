@@ -34,6 +34,7 @@ export function createInternalSheetRoutes(service: SubmissionService, serviceKey
         sheetId: decodeURIComponent(match[1]!),
         photoId: fields.photoId,
         uploadedAt: fields.uploadedAt,
+        sentAt: fields.sentAt,
       });
       if (sheet.state === 'submitted') return { status: 200, body: { sheetId: sheet.id, state: sheet.state } };
       return { status: 409, body: { code: 'SHEET_REJECTED', reason: sheet.rejectReason } };

@@ -2,6 +2,7 @@ import type { RepresentativeSheetDto, SheetRejectReason, SheetState } from '@sap
 import { SubmissionError } from './submission-error.js';
 
 export const RESERVATION_MS = 10 * 60 * 1000;
+export const MAX_CLOCK_SKEW_MS = 1000;
 
 export interface AnswerSheetSnapshot {
   readonly id: string;
@@ -121,6 +122,23 @@ export class AnswerSheet {
   release(at: Date): AnswerSheet {
     if (!this.isExpired(at)) throw new SubmissionError('BLANK_TAKEN', 'This blank is already reserved or submitted.');
     return this.reject('reservation-expired', at, null);
+  }
+
+  releasedWithTimelyPhoto(uploadedAt: Date): boolean {
+    const s = this.state;
+    return (
+      s.state === 'rejected' &&
+      s.rejectReason === 'reservation-expired' &&
+      uploadedAt.getTime() < Date.parse(s.expiresAt)
+    );
+  }
+
+  reopen(): AnswerSheet {
+    return new AnswerSheet({ ...this.state, state: 'awaiting-photo', rejectedAt: null, rejectReason: null });
+  }
+
+  conflict(at: Date, photoId: string | null): AnswerSheet {
+    return this.reject('photo-conflict', at, photoId);
   }
 
   receivePhoto(photo: {

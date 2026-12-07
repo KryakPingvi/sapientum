@@ -9,7 +9,7 @@ export type {
   SubmissionTransaction,
   UploadTickets,
 } from './application/ports.js';
-export { AnswerSheet, RESERVATION_MS } from './domain/answer-sheet.js';
+export { AnswerSheet, MAX_CLOCK_SKEW_MS, RESERVATION_MS } from './domain/answer-sheet.js';
 export type { AnswerSheetSnapshot } from './domain/answer-sheet.js';
 export { SubmissionError } from './domain/submission-error.js';
 export { PostgresSheetHistory, PostgresSubmissionStore } from './infrastructure/postgres-submission-store.js';
