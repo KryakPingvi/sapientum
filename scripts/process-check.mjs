@@ -13,6 +13,7 @@ const env = {
   DEMO_SHEET_KEY_BASE64: randomBytes(32).toString('base64'),
   DEMO_INTAKE_SERVICE_KEY: randomBytes(32).toString('hex'),
   DEMO_POOL_MAX: '1',
+  DEMO_CHECK_RUN: `check-run-${randomBytes(4).toString('hex')}`,
 };
 const identityUrl = 'http://127.0.0.1:3001/internal/account';
 const tournamentDatabase = 'postgres://postgres:postgres@127.0.0.1:55435/sapientum_tournament';
@@ -428,10 +429,10 @@ async function upload(copy, granted, body) {
   return { status: response.status, body: await response.json().catch(() => null) };
 }
 
-async function sheetState(replica, token, sheetId, until, timeoutMs = 30000) {
+async function sheetState(replica, token, sheetId, until, timeoutMs = 30000, game = GAME) {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
-    const mine = await call(replica, `${GAME}/sheets/mine?limit=100`, 'GET', undefined, token);
+    const mine = await call(replica, `${game}/sheets/mine?limit=100`, 'GET', undefined, token);
     const sheet = mine.body.items.find((item) => item.id === sheetId);
     if (until(sheet) || Date.now() > deadline) return sheet;
     await delay(200);
@@ -448,25 +449,25 @@ async function intakeRows(query, values) {
   }
 }
 
-async function cardFor(replica, jury, filter, sheetId) {
-  let next = await call(replica, `${GAME}/reviews/next`, 'POST', filter, jury);
+async function cardFor(replica, jury, filter, sheetId, game = GAME) {
+  let next = await call(replica, `${game}/reviews/next`, 'POST', filter, jury);
   for (let i = 0; i < 5 && next.body.card && next.body.card.sheetId !== sheetId; i++) {
     const revoked = await call(
       0,
-      `${GAME}/reviews/${next.body.card.sheetId}/revoke`,
+      `${game}/reviews/${next.body.card.sheetId}/revoke`,
       'POST',
       { reviewerId: 'jury' },
       stand.adminToken,
     );
     assert.equal(revoked.status, 200);
-    next = await call(replica, `${GAME}/reviews/next`, 'POST', filter, jury);
+    next = await call(replica, `${game}/reviews/next`, 'POST', filter, jury);
   }
   assert.equal(next.body.card?.sheetId, sheetId, JSON.stringify(next.body));
   return next.body.card;
 }
 
-async function judge(replica, jury, filter, card, verdict) {
-  const judged = await call(replica, `${GAME}/reviews/${card.sheetId}/verdict`, 'POST', { ...filter, verdict }, jury);
+async function judge(replica, jury, filter, card, verdict, game = GAME) {
+  const judged = await call(replica, `${game}/reviews/${card.sheetId}/verdict`, 'POST', { ...filter, verdict }, jury);
   assert.equal(judged.status, 200, JSON.stringify(judged.body));
   const { rows } = await withTournamentClient((client) =>
     client.query('SELECT verdict FROM review_items WHERE sheet_id = $1', [card.sheetId]),
@@ -584,6 +585,183 @@ async function pointsReachTheTableAndTheRatingAfterFinish(rep, jury, author) {
       { activityId, rating: row.rating },
     );
   }
+}
+
+const RUN = `/tournaments/${env.DEMO_CHECK_RUN}`;
+const RUN_TEAMS = [1, 2, 3].map((index) => `${env.DEMO_CHECK_RUN}-team-${index}`);
+const runActivity = (type) => `${env.DEMO_CHECK_RUN}-${type}`;
+const RUN_CLEANUP = [
+  'DELETE FROM review_revocations WHERE sheet_id IN (SELECT sheet_id FROM review_items WHERE tournament_id = $1)',
+  'DELETE FROM review_items WHERE tournament_id = $1',
+  'DELETE FROM team_scores WHERE tournament_id = $1',
+  'DELETE FROM answer_sheets WHERE tournament_id = $1',
+  'DELETE FROM activity_tasks WHERE activity_id IN (SELECT id FROM activities WHERE tournament_id = $1)',
+  'DELETE FROM activity_journal WHERE activity_id IN (SELECT id FROM activities WHERE tournament_id = $1)',
+  'DELETE FROM activities WHERE tournament_id = $1',
+  'DELETE FROM team_blocks WHERE team_id IN (SELECT id FROM teams WHERE tournament_id = $1)',
+  'DELETE FROM teams WHERE tournament_id = $1',
+  'DELETE FROM staff_audit WHERE tournament_id = $1',
+  'DELETE FROM staff_members WHERE tournament_id = $1',
+  'DELETE FROM tournament_transitions WHERE tournament_id = $1',
+  'DELETE FROM tournaments WHERE id = $1',
+];
+
+async function removeRunTournament() {
+  const sheetIds = await withTournamentClient(async (client) => {
+    await client.query('BEGIN');
+    try {
+      const { rows } = await client.query('SELECT id FROM answer_sheets WHERE tournament_id = $1', [
+        env.DEMO_CHECK_RUN,
+      ]);
+      for (const statement of RUN_CLEANUP) await client.query(statement, [env.DEMO_CHECK_RUN]);
+      await client.query('COMMIT');
+      return rows.map((row) => row.id);
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    }
+  });
+  await intakeRows('DELETE FROM intake_outbox WHERE sheet_id = ANY($1::text[])', [sheetIds]);
+  await intakeRows('DELETE FROM intake_photos WHERE sheet_id = ANY($1::text[])', [sheetIds]);
+}
+
+async function submitRunSheet(rep, replica, activityId, teamId, taskCode, blankCode) {
+  const granted = await call(
+    replica,
+    `${RUN}/activities/${activityId}/sheets`,
+    'POST',
+    { teamId, taskCode, blankCode },
+    rep,
+  );
+  assert.equal(granted.status, 201, JSON.stringify(granted.body));
+  assert.equal((await upload(replica, granted.body, jpeg(2048))).status, 201);
+  const until = (sheet) => sheet?.state !== 'awaiting-photo';
+  const sheet = await sheetState(1 - replica, rep, granted.body.sheet.id, until, 30000, RUN);
+  assert.equal(sheet?.state, 'submitted', JSON.stringify(sheet));
+  return granted.body.sheet;
+}
+
+async function checkRunSheet(jury, replica, sheet, verdict) {
+  const filter = { activityId: sheet.activityId, teamIds: [sheet.teamId], taskCodes: [sheet.taskCode] };
+  const card = await cardFor(replica, jury, filter, sheet.id, RUN);
+  await judge(replica, jury, filter, card, verdict, RUN);
+  return card;
+}
+
+async function refusedRunSheet(rep, replica, activityId, teamId, taskCode, blankCode) {
+  const refused = await call(
+    replica,
+    `${RUN}/activities/${activityId}/sheets`,
+    'POST',
+    { teamId, taskCode, blankCode },
+    rep,
+  );
+  assert.equal(refused.status, 409, JSON.stringify(refused.body));
+  return refused.body.code === 'RULES_REJECTED' ? refused.body.message : refused.body.code;
+}
+
+async function runTable(replica, activityId) {
+  const page = await call(replica, `${RUN}/activities/${activityId}/results`);
+  assert.equal(page.status, 200, JSON.stringify(page.body));
+  return page.body;
+}
+
+function teamPoints(table) {
+  return Object.fromEntries(
+    table.items.map((row) => [
+      row.teamId,
+      { points: row.points, tasks: Object.fromEntries(row.tasks.map((task) => [task.taskCode, task.points])) },
+    ]),
+  );
+}
+
+async function finishRunActivity(activityId) {
+  const finished = await call(
+    0,
+    `${RUN}/activities/${activityId}/status`,
+    'POST',
+    { status: 'finished' },
+    stand.adminToken,
+  );
+  assert.equal(finished.status, 200, JSON.stringify(finished.body));
+}
+
+async function dominoIsPlayedThroughIntakeAndJury(rep, jury) {
+  const activityId = runActivity('domino');
+  const [first, second, third] = RUN_TEAMS;
+  const play = async (replica, teamId, taskCode, blankCode, verdict) => {
+    const sheet = await submitRunSheet(rep, replica, activityId, teamId, taskCode, blankCode);
+    const card = await checkRunSheet(jury, 1 - replica, sheet, verdict);
+    assert.deepEqual([card.activityType, card.taskCode, card.blankCode], ['domino', taskCode, blankCode]);
+  };
+  const refused = (replica, teamId, taskCode, blankCode) =>
+    refusedRunSheet(rep, replica, activityId, teamId, taskCode, blankCode);
+  await play(0, first, '6-5', 'attempt-1', 'wrong');
+  assert.equal(await refused(1, first, '6-5', 'attempt-2'), 'consecutive_attempt');
+  await play(1, first, '4-2', 'attempt-1', 'correct');
+  await play(0, first, '6-5', 'attempt-2', 'correct');
+  assert.equal(await refused(1, first, '4-2', 'attempt-2'), 'task_already_solved');
+  await play(1, first, '5-0', 'attempt-1', 'wrong');
+  await play(0, first, '0-0', 'attempt-1', 'wrong');
+  assert.equal(await refused(1, first, '0-0', 'attempt-2'), 'no_attempts_left');
+  await play(1, first, '5-0', 'attempt-2', 'wrong');
+  assert.equal(await refused(0, first, '5-0', 'attempt-1'), 'BLANK_TAKEN');
+  assert.equal(await refused(1, first, '5-0', 'attempt-2'), 'BLANK_TAKEN');
+  assert.equal(await refused(0, first, '3-3', 'attempt-2'), 'wrong_attempt_blank');
+  await play(0, second, '3-1', 'attempt-1', 'wrong');
+  await play(1, second, '5-5', 'attempt-1', 'correct');
+  await play(0, second, '3-1', 'attempt-2', 'wrong');
+  await play(1, second, '3-0', 'attempt-1', 'correct');
+  await play(0, second, '1-0', 'attempt-1', 'correct');
+  const running = await runTable(1, activityId);
+  assert.equal(running.taskCodes.length, 28);
+  assert.deepEqual(running.taskCodes.slice(0, 4), ['0-0', '6-6', '6-5', '6-4']);
+  assert.deepEqual(teamPoints(running), {
+    [first]: { points: 12, tasks: { '6-5': 6, '4-2': 6, '5-0': 0, '0-0': 0 } },
+    [second]: { points: 13, tasks: { '3-1': -1, '5-5': 10, '3-0': 3, '1-0': 1 } },
+    [third]: { points: 0, tasks: {} },
+  });
+  const bonuses = runActivity('bonuses');
+  const bonusSheet = await submitRunSheet(rep, 1, bonuses, first, '3-1', '+2/1');
+  await checkRunSheet(jury, 0, bonusSheet, 'correct');
+  await finishRunActivity(bonuses);
+  await finishRunActivity(activityId);
+  const late = await call(
+    1,
+    `${RUN}/activities/${activityId}/sheets`,
+    'POST',
+    {
+      teamId: third,
+      taskCode: '6-6',
+      blankCode: 'attempt-1',
+    },
+    rep,
+  );
+  assert.equal(late.body.code, 'ACTIVITY_NOT_RUNNING');
+  const finished = await runTable(0, activityId);
+  assert.deepEqual(
+    finished.items.map(({ teamId, place, rating }) => [teamId, place, rating]),
+    [
+      [second, 1, 100],
+      [first, 2, 98],
+      [third, 3, 96],
+    ],
+  );
+  const results = await call(1, `${RUN}/results`);
+  assert.equal(results.status, 200, JSON.stringify(results.body));
+  assert.deepEqual(
+    results.body.items.map(({ teamId, place, rating, activities }) => [
+      teamId,
+      place,
+      rating,
+      Object.fromEntries(activities.map((activity) => [activity.activityId, activity.rating])),
+    ]),
+    [
+      [first, 1, 198, { [bonuses]: 100, [activityId]: 98 }],
+      [second, 2, 198, { [bonuses]: 98, [activityId]: 100 }],
+      [third, 3, 194, { [bonuses]: 98, [activityId]: 96 }],
+    ],
+  );
 }
 
 async function juryReadsPhotoFromSecondCopyWhileFirstIsStopped(rep, jury) {
@@ -1003,6 +1181,10 @@ const scenarios = [
     () => withSignedIn(['rep', 'jury', 'author'], pointsReachTheTableAndTheRatingAfterFinish),
   ],
   [
+    'domino through intake and jury on both replicas: attempts, refusals, X-0 without penalty, finish, equal tournament ratings split by domino',
+    () => withSignedIn(['rep', 'jury'], dominoIsPlayedThroughIntakeAndJury),
+  ],
+  [
     'with intake stopped the tournament keeps lists, login and reservations; the jury gets a card whose photo waits for intake',
     () => withSignedIn(['rep', 'jury'], tournamentWorksAndReviewWaitsWhileIntakeIsStopped),
   ],
@@ -1046,4 +1228,5 @@ try {
   if (stand.sessionId && stand.auth?.child.exitCode === null)
     await call(0, `/auth/sessions/${stand.sessionId}`, 'DELETE', undefined, stand.adminToken).catch(() => null);
   await Promise.all(children.map(stop));
+  await removeRunTournament().catch((error) => console.error(error));
 }

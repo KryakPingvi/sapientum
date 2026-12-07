@@ -202,6 +202,9 @@
     .meta b {
       color: #18202b;
     }
+    .meta .codes {
+      display: contents;
+    }
     .text {
       white-space: pre-wrap;
       overflow-wrap: anywhere;
@@ -390,8 +393,8 @@
         </section>
         <section class="task">
           <div class="meta">
-            <span>Активность: <b id="activity-name"></b></span><span>Задача: <b id="task-code"></b></span
-            ><span>Бланк: <b id="blank-code"></b></span><span id="lease"></span>
+            <span>Активность: <b id="activity-name"></b></span><span id="codes" class="codes"></span
+            ><span id="lease"></span>
           </div>
           <div id="bonuses" class="meta" aria-label="Остаток бонусов команды" hidden></div>
           <p class="label">Формулировка<span id="more"> · длинная, листать клавишами ↑ ↓</span></p>
@@ -445,6 +448,24 @@
     const $ = (id) => document.getElementById(id);
     const PHOTO_TIMEOUT_MS = 10_000;
     const LABEL = { correct: 'Верно', wrong: 'Неверно' };
+    const activityTypes = new Map();
+    function sheetCodes(type, blankCode, taskCode) {
+      if (type === 'domino')
+        return [
+          ['Доминошка', taskCode],
+          ['Попытка', blankCode.replace(/^attempt-/, '')],
+        ];
+      if (type === 'crosses') return [['Клетка', taskCode]];
+      return [
+        ['Задача', taskCode],
+        ['Бланк', blankCode],
+      ];
+    }
+    function sheetText(item) {
+      return sheetCodes(activityTypes.get(item.activityId), item.blankCode, item.taskCode)
+        .map(([label, value]) => label + ' ' + value)
+        .join(', ');
+    }
     const MESSAGES = {
       LEASE_EXPIRED: 'Аренда истекла, бланк вернулся в очередь. Показан следующий.',
       LEASE_NOT_HELD: 'Этот бланк уже не у вас: аренда истекла или его забрал организатор. Показан следующий.',
@@ -574,8 +595,15 @@
           : [],
       );
       $('activity-name').textContent = card.activityName;
-      $('task-code').textContent = card.taskCode;
-      $('blank-code').textContent = card.blankCode;
+      $('codes').replaceChildren(
+        ...sheetCodes(card.activityType, card.blankCode, card.taskCode).map(([label, value]) => {
+          const part = document.createElement('span');
+          const bold = document.createElement('b');
+          bold.textContent = value;
+          part.append(label + ' ', bold);
+          return part;
+        }),
+      );
       $('statement').textContent = card.statement;
       $('answer').textContent = card.answer;
       showBonuses(card);
@@ -737,7 +765,7 @@
           const who = document.createElement('div');
           const lines = [
             [item.reviewerId, ''],
-            ['Бланк ' + item.blankCode + ', задача ' + item.taskCode, 'hint'],
+            [sheetText(item), 'hint'],
             [
               'С ' +
                 time(item.leasedAt) +
@@ -779,12 +807,7 @@
         const page = await call(base + '/checked?limit=20' + (after ? '&after=' + encodeURIComponent(after) : ''));
         $('checked').replaceChildren();
         for (const item of page.items) {
-          row($('checked'), [
-            [time(item.checkedAt)],
-            [item.reviewerId],
-            ['бланк ' + item.blankCode + ', задача ' + item.taskCode],
-            [LABEL[item.verdict]],
-          ]);
+          row($('checked'), [[time(item.checkedAt)], [item.reviewerId], [sheetText(item)], [LABEL[item.verdict]]]);
         }
         if (!page.items.length) $('checked').textContent = 'Проверенных бланков пока нет.';
         if (page.nextCursor) button($('checked'), 'Следующая страница', () => checkedList(page.nextCursor));
@@ -813,6 +836,7 @@
       try {
         const page = await call(tournamentPath + '/activities?limit=100');
         for (const activity of page.items) {
+          activityTypes.set(activity.id, activity.type);
           const option = document.createElement('option');
           option.value = activity.id;
           option.textContent = activity.name;

@@ -159,6 +159,91 @@
     .state.rejected {
       color: #8a1c1c;
     }
+    fieldset {
+      margin: 0;
+      padding: 0;
+      border: none;
+      min-width: 0;
+    }
+    .choice {
+      margin: 0 0 14px;
+    }
+    legend {
+      padding: 0;
+      margin: 0 0 6px;
+      font-weight: 600;
+    }
+    .segments {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    .board {
+      display: grid;
+      grid-template-columns: 1.5em repeat(5, minmax(0, 1fr));
+      gap: 6px;
+      align-items: center;
+    }
+    .board .axis {
+      text-align: center;
+      color: #526070;
+      font-size: 16px;
+    }
+    .pick {
+      position: relative;
+      display: block;
+      margin: 0;
+      font-weight: 600;
+    }
+    .pick input {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      min-height: 0;
+      margin: 0;
+      opacity: 0;
+    }
+    .pick span {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 52px;
+      border: 1px solid #a9b4c2;
+      border-radius: 10px;
+      background: white;
+      cursor: pointer;
+    }
+    .board .pick span {
+      min-height: 48px;
+      font-variant-numeric: tabular-nums;
+    }
+    .pick input:checked + span {
+      border-color: #1f5fbf;
+      background: #1f5fbf;
+      color: white;
+    }
+    .pick input:focus-visible + span {
+      outline: 3px solid #f0a020;
+      outline-offset: 2px;
+    }
+    .toggle {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      min-height: 44px;
+      margin: -4px 0 4px;
+      font-weight: 400;
+      font-size: 16px;
+      color: #526070;
+      cursor: pointer;
+    }
+    .toggle input {
+      width: 24px;
+      height: 24px;
+      min-height: 0;
+      margin: 0;
+      flex: none;
+    }
     [hidden] {
       display: none !important;
     }
@@ -186,12 +271,30 @@
           >Команда
           <select id="team" required></select>
         </label>
-        <label
-          >Код бланка <input id="blank" autocomplete="off" autocapitalize="characters" spellcheck="false" required
-        /></label>
-        <label
-          >Код задачи <input id="task" autocomplete="off" autocapitalize="characters" spellcheck="false" required
-        /></label>
+        <fieldset class="mode" id="mode-text">
+          <label
+            >Код бланка <input id="blank" autocomplete="off" autocapitalize="characters" spellcheck="false" required
+          /></label>
+          <label
+            >Код задачи <input id="task" autocomplete="off" autocapitalize="characters" spellcheck="false" required
+          /></label>
+        </fieldset>
+        <fieldset class="mode" id="mode-domino" hidden disabled>
+          <fieldset class="choice">
+            <legend>Попытка</legend>
+            <div class="segments" id="attempts"></div>
+          </fieldset>
+          <label
+            >Доминошка
+            <select id="tile"></select>
+          </label>
+        </fieldset>
+        <fieldset class="mode" id="mode-crosses" hidden disabled>
+          <fieldset class="choice">
+            <legend>Клетка</legend>
+            <div class="board" id="board"></div>
+          </fieldset>
+        </fieldset>
         <label class="camera"
           ><span id="camera-text">Сфотографировать бланк</span
           ><input id="photo" type="file" accept="image/jpeg,image/*" capture="environment"
@@ -206,6 +309,7 @@
     </section>
     <section>
       <h2>Мои бланки</h2>
+      <label class="toggle"><input type="checkbox" id="all-sheets" />Все активности и команды</label>
       <ul id="sheets"></ul>
       <button class="secondary" id="reload">Обновить</button>
       <p class="message" id="list-message" role="status"></p>
@@ -241,6 +345,20 @@
       SESSION_LIMIT: 'С этого аккаунта слишком много входов. Закройте старые сессии.',
       SERVICE_UNAVAILABLE: 'Сервер входа недоступен. Повторите чуть позже.',
     };
+    const RULES = {
+      consecutive_attempt: 'Вторую попытку этой доминошки можно сдать только после бланка другой доминошки.',
+      no_attempts_left: 'Попыток по этой доминошке больше нет: у 0-0 одна попытка, у остальных две.',
+      task_already_solved: 'Эта задача уже решена верно. Новые попытки по ней не принимаются.',
+      task_already_submitted: 'Эту задачу команда уже сдавала. Каждую задачу сдают один раз.',
+      wrong_attempt_blank: 'Не тот номер попытки. Первая попытка идёт на бланке 1, вторая на бланке 2.',
+      blank_already_used: 'Этот бланк команда уже сдавала. Возьмите другой бланк.',
+      unknown_task: 'В этой игре нет такой задачи. Проверьте код задачи.',
+      unknown_blank: 'В этой игре нет такого бланка. Проверьте код бланка.',
+    };
+    const TAKEN = {
+      domino: 'Эта попытка уже сдана или её сейчас снимает другой телефон. Третьей попытки нет.',
+      crosses: 'Эта клетка уже сдана или её сейчас снимает другой телефон. Клетку сдают один раз.',
+    };
     const STATES = {
       'awaiting-photo': (sheet) =>
         sent.has(sheet.id) ? 'Фото отправлено, ждёт подтверждения' : `Ждёт фото до ${time(sheet.expiresAt)}`,
@@ -260,6 +378,9 @@
     let csrf = '';
     let token = '';
     let intakeUrls = [];
+    let games = {};
+    let mode = 'text';
+    let mySheets = [];
     let photo = null;
     let pending = null;
 
@@ -277,7 +398,8 @@
     function time(iso) {
       return iso ? new Date(iso).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }) : '';
     }
-    function problem(status, code) {
+    function problem(status, code, reason) {
+      if (code === 'RULES_REJECTED' && RULES[reason]) return new Problem(RULES[reason], code);
       if (TEXT[code]) return new Problem(TEXT[code], code);
       return new Problem(status >= 500 ? TEXT.server : TEXT.unknown);
     }
@@ -323,7 +445,7 @@
         return call(path, method, body, false);
       }
       const data = await response.json().catch(() => null);
-      if (!response.ok) throw problem(response.status, data?.code);
+      if (!response.ok) throw problem(response.status, data?.code, data?.message);
       return data;
     }
     async function refresh() {
@@ -360,30 +482,109 @@
       ]);
       activities.clear();
       teams.clear();
-      for (const item of activityItems) activities.set(item.id, item.name);
+      for (const item of activityItems) activities.set(item.id, item);
       for (const item of teamItems) teams.set(item.id, item.name);
       const running = activityItems.filter((item) => item.status === 'running');
       fill($('activity'), running, localStorage.getItem('phone.activity'), 'Сейчас ни одна активность не идёт');
       fill($('team'), teamItems, localStorage.getItem('phone.team'), 'Подтверждённых команд нет');
+      showMode();
+    }
+    function attemptLabel(code) {
+      return code.replace(/^attempt-(\d+)$/, 'Попытка $1');
+    }
+    function describe(type, blankCode, taskCode) {
+      if (type === 'domino') return `Доминошка ${taskCode} · ${attemptLabel(blankCode).toLowerCase()}`;
+      if (type === 'crosses') return `Клетка ${taskCode}`;
+      return `Бланк ${blankCode} · задача ${taskCode}`;
+    }
+    function pick(name, value, text, label = text) {
+      const element = document.createElement('label');
+      element.className = 'pick';
+      const input = document.createElement('input');
+      input.type = 'radio';
+      input.name = name;
+      input.value = value;
+      input.setAttribute('aria-label', label);
+      const face = document.createElement('span');
+      face.textContent = text;
+      element.append(input, face);
+      return element;
+    }
+    function buildChoices() {
+      if (games.domino) {
+        $('attempts').replaceChildren(
+          ...games.domino.blankCodes.map((code) => pick('attempt', code, attemptLabel(code))),
+        );
+        $('tile').replaceChildren(...games.domino.taskCodes.map((code) => new Option(code, code)));
+      }
+      if (games.crosses) {
+        const codes = games.crosses.taskCodes;
+        const rows = [...new Set(codes.map((code) => code[0]))];
+        const columns = [...new Set(codes.map((code) => code.slice(1)))];
+        const axis = (text) => {
+          const element = document.createElement('span');
+          element.className = 'axis';
+          element.textContent = text;
+          return element;
+        };
+        $('board').replaceChildren(
+          axis(''),
+          ...columns.map(axis),
+          ...rows.flatMap((row) => [
+            axis(row),
+            ...columns.map((column) => pick('cell', row + column, row + column, 'Клетка ' + row + column)),
+          ]),
+        );
+      }
+    }
+    function showMode() {
+      const type = activities.get($('activity').value)?.type;
+      mode = games[type] ? type : 'text';
+      for (const name of ['text', 'domino', 'crosses']) {
+        $('mode-' + name).hidden = name !== mode;
+        $('mode-' + name).disabled = name !== mode;
+      }
+    }
+    function chosenCodes() {
+      const form = $('sheet').elements;
+      if (mode === 'domino') return { blankCode: form.attempt.value, taskCode: $('tile').value };
+      if (mode === 'crosses') return { blankCode: games.crosses.blankCodes[0], taskCode: form.cell.value };
+      return { blankCode: $('blank').value.trim(), taskCode: $('task').value.trim() };
+    }
+    function clearCodes() {
+      $('blank').value = '';
+      $('task').value = '';
+      for (const input of $('sheet').querySelectorAll('.pick input')) input.checked = false;
     }
     async function loadSheets() {
-      const list = await call(`/tournaments/${encodeURIComponent(tournamentId)}/sheets/mine?limit=20`);
+      mySheets = (await call(`/tournaments/${encodeURIComponent(tournamentId)}/sheets/mine?limit=100`)).items;
+      renderSheets();
+    }
+    function renderSheets() {
+      const all = $('all-sheets').checked;
+      const shown = all
+        ? mySheets
+        : mySheets.filter((sheet) => sheet.activityId === $('activity').value && sheet.teamId === $('team').value);
       $('sheets').replaceChildren();
-      for (const sheet of list.items) {
+      for (const sheet of shown) {
         const item = document.createElement('li');
         const codes = document.createElement('div');
         codes.className = 'codes';
-        codes.textContent = `Бланк ${sheet.blankCode} · задача ${sheet.taskCode}`;
+        const activity = activities.get(sheet.activityId);
+        codes.textContent = describe(activity?.type, sheet.blankCode, sheet.taskCode);
         const meta = document.createElement('div');
         meta.className = 'meta';
-        meta.textContent = `${teams.get(sheet.teamId) ?? 'Команда'} · ${activities.get(sheet.activityId) ?? 'Активность'}`;
+        meta.textContent = `${teams.get(sheet.teamId) ?? 'Команда'} · ${activity?.name ?? 'Активность'}`;
         const state = document.createElement('div');
         state.className = 'state ' + sheet.state;
         state.textContent = STATES[sheet.state](sheet);
-        item.append(codes, meta, state);
+        item.append(codes, ...(all ? [meta] : []), state);
         $('sheets').append(item);
       }
-      if (!list.items.length) $('sheets').textContent = 'Вы ещё не сдавали бланки.';
+      if (!shown.length)
+        $('sheets').textContent = all
+          ? 'Вы ещё не сдавали бланки.'
+          : 'По этой активности и команде вы ещё не сдавали бланки.';
     }
     async function shrink(file) {
       const url = URL.createObjectURL(file);
@@ -421,7 +622,8 @@
       $('camera-text').textContent = 'Сфотографировать бланк';
     }
     function sheetKey() {
-      return [$('activity').value, $('team').value, $('blank').value.trim(), $('task').value.trim()].join('\n');
+      const { blankCode, taskCode } = chosenCodes();
+      return [$('activity').value, $('team').value, blankCode, taskCode].join('\n');
     }
     function guard(button, messageId, action) {
       return async (event) => {
@@ -477,11 +679,20 @@
       }
     });
     for (const id of ['activity', 'team']) {
-      $(id).onchange = () => localStorage.setItem('phone.' + id, $(id).value);
+      $(id).onchange = () => {
+        localStorage.setItem('phone.' + id, $(id).value);
+        say('sheet-message', '');
+        showMode();
+        renderSheets();
+      };
     }
+    $('all-sheets').onchange = renderSheets;
     $('sheet').onsubmit = guard($('send'), 'sheet-message', async () => {
       if (!$('activity').value) throw new Problem('Выберите идущую активность.');
       if (!$('team').value) throw new Problem('Выберите команду.');
+      const codes = chosenCodes();
+      if (mode === 'domino' && !codes.blankCode) throw new Problem('Выберите попытку: 1 или 2.');
+      if (mode === 'crosses' && !codes.taskCode) throw new Problem('Выберите клетку на поле.');
       if (!photo) throw new Problem('Сначала сфотографируйте бланк.');
       const key = sheetKey();
       if (pending?.key !== key) {
@@ -489,9 +700,10 @@
         const granted = await call(
           `/tournaments/${encodeURIComponent(tournamentId)}/activities/${encodeURIComponent($('activity').value)}/sheets`,
           'POST',
-          { teamId: $('team').value, blankCode: $('blank').value.trim(), taskCode: $('task').value.trim() },
+          { teamId: $('team').value, ...codes },
         ).catch(async (error) => {
           if (error.code === 'ACTIVITY_NOT_RUNNING') await loadChoices().catch(() => {});
+          if (error.code === 'BLANK_TAKEN' && TAKEN[mode]) throw new Problem(TAKEN[mode], error.code);
           throw error;
         });
         pending = { key, ...granted };
@@ -504,10 +716,10 @@
         throw problem(response.status, data?.code);
       }
       sent.add(pending.sheet.id);
-      const done = `Бланк ${pending.sheet.blankCode} отправлен.`;
+      const sheet = pending.sheet;
+      const done = `${describe(mode, sheet.blankCode, sheet.taskCode)}: отправлено.`;
       pending = null;
-      $('blank').value = '';
-      $('task').value = '';
+      clearCodes();
       clearPhoto();
       say('sheet-message', done, 'ok');
       await loadSheets().catch(() => {});
@@ -522,6 +734,8 @@
       if (!response.ok) throw problem(response.status, data?.code);
       csrf = data.csrf;
       intakeUrls = data.intakeUrls ?? [];
+      games = data.games ?? {};
+      buildChoices();
     })();
   </script>
 </html>
