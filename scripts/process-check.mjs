@@ -254,6 +254,19 @@ async function activityFromOneReplicaIsVisibleOnTheOther(author, leader) {
   const filled = await call(0, path + '/tasks', 'GET', undefined, author);
   assert.ok(filled.body.tasks.every((task) => task.statement === `Задача ${task.code}`));
   assert.equal((await call(1, path + '/tasks', 'GET', undefined, leader)).status, 403);
+  assert.equal((await call(1, path + '/status', 'POST', { status: 'planned' }, author)).status, 200);
+  const frozen = await call(0, path + '/tasks/0-0', 'PUT', { statement: 'x', answer: 'x', expectedVersion: 2 }, author);
+  assert.equal(frozen.body.code, 'NOT_DRAFT');
+  assert.notEqual((await call(0, '/tournaments/demo')).body.status, 'started');
+  const launch = await call(0, path + '/status', 'POST', { status: 'running' }, stand.adminToken);
+  assert.equal(launch.status, 409);
+  assert.equal(launch.body.code, 'TOURNAMENT_NOT_STARTED');
+  const journal = await call(0, path + '/journal', 'GET', undefined, author);
+  assert.deepEqual(
+    journal.body.items.map(({ from, to, actorId }) => [from, to, actorId]),
+    [['draft', 'planned', 'author']],
+  );
+  assert.equal((await call(1, path)).body.status, 'planned');
 }
 
 async function onePoolConnectionDoesNotDeadlock() {
@@ -444,7 +457,7 @@ const scenarios = [
   ['closed registration rejects applications on every replica', closedRegistrationRejectsApplicationsOnEveryReplica],
   ['a block on one replica is visible on the other without its reason', blockOnOneReplicaIsVisibleOnTheOther],
   [
-    'an activity created on one replica is visible on the other',
+    'an activity created on one replica is visible on the other, launch before the tournament starts gives 409',
     () => withSignedIn(['author', 'leader'], activityFromOneReplicaIsVisibleOnTheOther),
   ],
   ['one-connection pools do not deadlock on the account directory', onePoolConnectionDoesNotDeadlock],

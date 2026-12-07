@@ -1,4 +1,10 @@
-import { ACTIVITY_TYPES, type ActivityType, type PublicActivityDto } from '@sapientum/contracts/activities';
+import {
+  ACTIVITY_STATUSES,
+  ACTIVITY_TYPES,
+  type ActivityStatus,
+  type ActivityType,
+  type PublicActivityDto,
+} from '@sapientum/contracts/activities';
 import { ActivityError } from './activity-error.js';
 
 export interface ActivityState extends PublicActivityDto {
@@ -14,6 +20,24 @@ const TASK_CODES: Readonly<Record<ActivityType, readonly string[]>> = Object.fre
   domino: Object.freeze(range(0, 6).flatMap((high) => range(0, high).map((low) => `${high}-${low}`))),
   crosses: Object.freeze(['A', 'B', 'C', 'D', 'E'].flatMap((row) => range(1, 5).map((column) => `${row}${column}`))),
 });
+
+const TRANSITIONS: Readonly<Record<ActivityStatus, readonly ActivityStatus[]>> = Object.freeze({
+  draft: ['planned'],
+  planned: ['draft', 'running'],
+  running: [],
+});
+
+export const STATUS_ACTOR: Readonly<Record<ActivityStatus, 'author' | 'organizer'>> = Object.freeze({
+  draft: 'author',
+  planned: 'author',
+  running: 'organizer',
+});
+
+export function requireActivityStatus(value: unknown): ActivityStatus {
+  const status = ACTIVITY_STATUSES.find((candidate) => candidate === value);
+  if (!status) throw new ActivityError('INVALID_INPUT', 'Unknown activity status.');
+  return status;
+}
 
 export function requireActivityId(value: unknown): asserts value is string {
   if (typeof value !== 'string' || value.trim().length === 0 || value.length > 200 || value.includes('\0')) {
@@ -68,6 +92,25 @@ export class Activity {
   publicView(): PublicActivityDto {
     const { id, name, type, status } = this.state;
     return { id, name, type, status };
+  }
+
+  requireDraft(): void {
+    if (this.state.status !== 'draft') {
+      throw new ActivityError('NOT_DRAFT', 'Tasks can be changed only while the activity is a draft.');
+    }
+  }
+
+  moveTo(to: ActivityStatus, facts: { incompleteTasks: number; tournamentStarted: boolean }): Activity {
+    if (!TRANSITIONS[this.state.status].includes(to)) {
+      throw new ActivityError('INVALID_TRANSITION', `Activity cannot move from ${this.state.status} to ${to}.`);
+    }
+    if (to === 'planned' && facts.incompleteTasks > 0) {
+      throw new ActivityError('TASKS_INCOMPLETE', `${facts.incompleteTasks} tasks have no statement and answer.`);
+    }
+    if (to === 'running' && !facts.tournamentStarted) {
+      throw new ActivityError('TOURNAMENT_NOT_STARTED', 'The tournament has not started.');
+    }
+    return new Activity({ ...this.state, status: to });
   }
 
   taskCodes(): readonly string[] {

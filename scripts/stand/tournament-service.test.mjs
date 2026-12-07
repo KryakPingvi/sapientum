@@ -47,3 +47,32 @@ test('two tournament replicas starting together on an empty database both come u
   const again = await createTournamentService(replicas[1], identity);
   assert.equal(typeof again.find, 'function');
 });
+
+test('a second start does not run an applied migration again', async (t) => {
+  const schema = `stand_${randomUUID().replaceAll('-', '')}`;
+  await admin(`CREATE SCHEMA ${schema}`);
+  const database = new PostgresDatabase({ connectionString: url, options: `-c search_path=${schema}` });
+  t.after(async () => {
+    await database.close();
+    await admin(`DROP SCHEMA ${schema} CASCADE`);
+  });
+  const identity = {
+    accounts: { exists: async (id) => ['organizer', 'jury', 'author'].includes(id) },
+    authenticator: { authenticate: async () => ({ userId: 'organizer' }) },
+  };
+  await createTournamentService(database, identity);
+  const constraint = () =>
+    database.transaction(async (sql) => {
+      const { rows } = await sql.query(
+        "SELECT count(*)::int AS n FROM pg_constraint WHERE conname = 'activities_status' AND connamespace = $1::regnamespace",
+        [schema],
+      );
+      return rows[0].n;
+    });
+  assert.equal(await constraint(), 1);
+  await database.transaction((sql) => sql.query('ALTER TABLE activities DROP CONSTRAINT activities_status'));
+  await createTournamentService(database, identity);
+  assert.equal(await constraint(), 0, 'a repeated 008 would add the constraint back');
+  const { rows } = await database.transaction((sql) => sql.query('SELECT name FROM stand_migrations ORDER BY name'));
+  assert.ok(rows.some((row) => row.name === '008-activity-status.sql'));
+});

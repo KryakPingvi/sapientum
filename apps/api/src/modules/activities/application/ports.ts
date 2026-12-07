@@ -1,4 +1,4 @@
-import type { ActivityTaskDto } from '@sapientum/contracts/activities';
+import type { ActivityStatus, ActivityTaskDto, ActivityTransitionDto } from '@sapientum/contracts/activities';
 import type { TournamentStatus } from '@sapientum/contracts/tournaments';
 import type { Activity } from '../domain/activity.js';
 
@@ -11,6 +11,17 @@ export interface ActivityRepository {
   tasks(activityId: string): Promise<readonly ActivityTaskDto[]>;
   lockTasks(activityId: string, codes: readonly string[]): Promise<readonly ActivityTaskDto[]>;
   updateTasks(activityId: string, tasks: readonly ActivityTaskDto[]): Promise<void>;
+  countIncompleteTasks(activityId: string): Promise<number>;
+  updateStatus(activity: Activity, from: ActivityStatus): Promise<void>;
+}
+
+export interface ActivityJournal {
+  append(activityId: string, entry: ActivityTransitionDto): Promise<void>;
+  list(
+    activityId: string,
+    limit: number,
+    after: string | null,
+  ): Promise<readonly (ActivityTransitionDto & { seq: string })[]>;
 }
 
 export interface ActivityTournamentDirectory {
@@ -22,6 +33,7 @@ export interface ActivityTournamentDirectory {
 
 export interface ActivityContext {
   activities: ActivityRepository;
+  journal: ActivityJournal;
   tournaments: ActivityTournamentDirectory;
   requireOrganizer(tournamentId: string, actorId: string): Promise<void>;
   requireAuthor(tournamentId: string, actorId: string): Promise<void>;
