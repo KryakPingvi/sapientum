@@ -123,7 +123,13 @@ export class AnswerSheet {
     return this.reject('reservation-expired', at, null);
   }
 
-  receivePhoto(photo: { photoId: string; uploadedAt: Date; decidedAt: Date; teamCanPlay: boolean }): {
+  receivePhoto(photo: {
+    photoId: string;
+    uploadedAt: Date;
+    decidedAt: Date;
+    teamCanPlay: boolean;
+    activityFinishedAt: Date | null;
+  }): {
     sheet: AnswerSheet;
     changed: boolean;
   } {
@@ -138,6 +144,10 @@ export class AnswerSheet {
     if (this.state.state === 'rejected') return { sheet: this, changed: false };
     if (uploadedAt.getTime() >= Date.parse(this.state.expiresAt)) {
       return { sheet: this.reject('upload-outside-reservation', decidedAt, photoId), changed: true };
+    }
+    const finishedAt = photo.activityFinishedAt;
+    if (finishedAt !== null && uploadedAt.getTime() >= finishedAt.getTime()) {
+      return { sheet: this.reject('activity-finished', decidedAt, photoId), changed: true };
     }
     if (!photo.teamCanPlay) return { sheet: this.reject('team-not-eligible', decidedAt, photoId), changed: true };
     const submittedAt = new Date(Math.max(uploadedAt.getTime(), Date.parse(this.state.reservedAt))).toISOString();

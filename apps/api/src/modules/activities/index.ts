@@ -1,7 +1,11 @@
 export { ActivityService } from './application/activity-service.js';
 export type { ActivityRuntime, ActivityTournamentDirectory, ActivityTransaction } from './application/ports.js';
 export { ActivityError } from './domain/activity-error.js';
-export { PostgresActivityReviewTasks, PostgresActivityStore } from './infrastructure/postgres-activity-store.js';
+export {
+  PostgresActivityResults,
+  PostgresActivityReviewTasks,
+  PostgresActivityStore,
+} from './infrastructure/postgres-activity-store.js';
 export type { ActivityDependencyFactory } from './infrastructure/postgres-activity-store.js';
 export { PostgresActivityIntake } from './infrastructure/postgres-activity-intake.js';
 export { createActivityRoutes } from './http/activity-routes.js';

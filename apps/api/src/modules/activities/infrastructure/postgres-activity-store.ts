@@ -1,10 +1,12 @@
 import type {
+  ActivityBonusDto,
   ActivityStatus,
   ActivityTaskDto,
   ActivityTransitionDto,
   ActivityType,
 } from '@sapientum/contracts/activities';
 import type { PostgresDatabase, SqlClient } from '../../../infrastructure/postgres.js';
+import type { ActivityGame, ResultsActivityDirectory } from '../../results/index.js';
 import type { ReviewTask, ReviewTaskReader } from '../../reviews/index.js';
 import { StaffError, requirePostgresStaffPermission } from '../../staff/index.js';
 import type {
@@ -26,10 +28,14 @@ interface ActivityRow {
   status: ActivityStatus;
   created_at: Date;
   created_by: string;
+  bonuses: ActivityBonusDto[] | null;
 }
 
 const LOCKS: Record<ActivityLock, string> = { none: '', share: ' FOR SHARE', update: ' FOR NO KEY UPDATE' };
 const TASK_COLUMNS = 'code, statement, answer, version';
+
+const bonusesJson = (bonuses: readonly ActivityBonusDto[] | null) =>
+  bonuses === null ? null : JSON.stringify(bonuses);
 
 function restore(row: ActivityRow): Activity {
   return Activity.restore({
@@ -40,6 +46,7 @@ function restore(row: ActivityRow): Activity {
     status: row.status,
     createdAt: row.created_at.toISOString(),
     createdBy: row.created_by,
+    bonuses: row.bonuses,
   });
 }
 
@@ -49,9 +56,9 @@ class PostgresActivityRepository implements ActivityRepository {
   async insert(activity: Activity): Promise<void> {
     const s = activity.snapshot();
     await this.sql.query(
-      `INSERT INTO activities (id, tournament_id, name, type, status, created_at, created_by)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-      [s.id, s.tournamentId, s.name, s.type, s.status, s.createdAt, s.createdBy],
+      `INSERT INTO activities (id, tournament_id, name, type, status, created_at, created_by, bonuses)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+      [s.id, s.tournamentId, s.name, s.type, s.status, s.createdAt, s.createdBy, bonusesJson(s.bonuses)],
     );
     await this.sql.query(
       `INSERT INTO activity_tasks (activity_id, activity_type, code, position, version)
@@ -102,6 +109,11 @@ class PostgresActivityRepository implements ActivityRepository {
       );
       if (result.rowCount !== 1) throw new ActivityError('VERSION_CONFLICT', `Task ${task.code} has changed.`);
     }
+  }
+
+  async updateBonuses(activity: Activity): Promise<void> {
+    const s = activity.snapshot();
+    await this.sql.query('UPDATE activities SET bonuses = $1 WHERE id = $2', [bonusesJson(s.bonuses), s.id]);
   }
 
   async countIncompleteTasks(activityId: string): Promise<number> {
@@ -202,5 +214,44 @@ export class PostgresActivityReviewTasks implements ReviewTaskReader {
       [tournamentId, activityId, taskCode],
     );
     return rows[0] ?? null;
+  }
+}
+
+async function readPostgresActivityGames(sql: SqlClient, text: string, values: unknown[]): Promise<ActivityGame[]> {
+  const { rows } = await sql.query<ActivityRow>(text, values);
+  return rows.map((row) => {
+    const activity = restore(row);
+    const { id, type, status } = activity.snapshot();
+    return { id, type, status, config: activity.gameConfig() };
+  });
+}
+
+export class PostgresActivityResults implements ResultsActivityDirectory {
+  constructor(private readonly sql: SqlClient) {}
+
+  async find(tournamentId: string, activityId: string): Promise<ActivityGame | null> {
+    const [game] = await readPostgresActivityGames(
+      this.sql,
+      'SELECT * FROM activities WHERE tournament_id = $1 AND id = $2',
+      [tournamentId, activityId],
+    );
+    return game ?? null;
+  }
+
+  async hold(tournamentId: string, activityId: string): Promise<ActivityGame | null> {
+    const [game] = await readPostgresActivityGames(
+      this.sql,
+      'SELECT * FROM activities WHERE tournament_id = $1 AND id = $2 FOR SHARE',
+      [tournamentId, activityId],
+    );
+    return game ?? null;
+  }
+
+  list(tournamentId: string, limit: number, after: string | null): Promise<ActivityGame[]> {
+    return readPostgresActivityGames(
+      this.sql,
+      'SELECT * FROM activities WHERE tournament_id = $1 AND ($2::text IS NULL OR id > $2) ORDER BY id LIMIT $3',
+      [tournamentId, after, limit],
+    );
   }
 }

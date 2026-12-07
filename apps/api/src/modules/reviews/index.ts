@@ -4,6 +4,7 @@ export type {
   ReviewQueue,
   ReviewRuntime,
   ReviewTask,
+  ReviewScoring,
   ReviewTaskReader,
   ReviewTransaction,
   ReviewVerdictReader,

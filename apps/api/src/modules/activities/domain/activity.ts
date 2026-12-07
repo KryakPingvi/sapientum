@@ -2,27 +2,31 @@ import {
   ACTIVITY_STATUSES,
   ACTIVITY_TYPES,
   type ActivityStatus,
+  type ActivityBonusDto,
   type PublicActivityDto,
 } from '@sapientum/contracts/activities';
-import { taskCodes } from '@sapientum/game-rules';
+import { DEFAULT_BONUSES, isBonusSet, taskCodes, type GameConfig } from '@sapientum/game-rules';
 import { ActivityError } from './activity-error.js';
 
 export interface ActivityState extends PublicActivityDto {
   readonly tournamentId: string;
   readonly createdAt: string;
   readonly createdBy: string;
+  readonly bonuses: readonly ActivityBonusDto[] | null;
 }
 
 const TRANSITIONS: Readonly<Record<ActivityStatus, readonly ActivityStatus[]>> = Object.freeze({
   draft: ['planned'],
   planned: ['draft', 'running'],
-  running: [],
+  running: ['finished'],
+  finished: [],
 });
 
 export const STATUS_ACTOR: Readonly<Record<ActivityStatus, 'author' | 'organizer'>> = Object.freeze({
   draft: 'author',
   planned: 'author',
   running: 'organizer',
+  finished: 'organizer',
 });
 
 export function requireActivityStatus(value: unknown): ActivityStatus {
@@ -70,6 +74,7 @@ export class Activity {
       status: 'draft',
       createdAt: input.at,
       createdBy: input.actorId,
+      bonuses: type === 'bonuses' ? DEFAULT_BONUSES : null,
     });
   }
 
@@ -88,7 +93,7 @@ export class Activity {
 
   requireDraft(): void {
     if (this.state.status !== 'draft') {
-      throw new ActivityError('NOT_DRAFT', 'Tasks can be changed only while the activity is a draft.');
+      throw new ActivityError('NOT_DRAFT', 'Tasks and bonuses change only while the activity is a draft.');
     }
   }
 
@@ -103,6 +108,22 @@ export class Activity {
       throw new ActivityError('TOURNAMENT_NOT_STARTED', 'The tournament has not started.');
     }
     return new Activity({ ...this.state, status: to });
+  }
+
+  withBonuses(value: unknown): Activity {
+    this.requireDraft();
+    if (this.state.type !== 'bonuses') {
+      throw new ActivityError('INVALID_INPUT', 'Only a bonuses activity has a bonus set.');
+    }
+    if (!isBonusSet(value)) {
+      throw new ActivityError('INVALID_INPUT', 'Bonus set must list distinct kinds with small positive numbers.');
+    }
+    const bonuses = value.map(({ operation, value: amount, count }) => ({ operation, value: amount, count }));
+    return new Activity({ ...this.state, bonuses });
+  }
+
+  gameConfig(): GameConfig {
+    return this.state.bonuses === null ? {} : { bonuses: this.state.bonuses };
   }
 
   taskCodes(): readonly string[] {

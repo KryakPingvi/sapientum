@@ -18,6 +18,8 @@ export const sheetMigrations = [
   '008-activity-status.sql',
   '009-answer-sheets.sql',
   '011-review-queue.sql',
+  '012-activity-finish-bonuses.sql',
+  '014-sheet-activity-finished.sql',
 ].map((name) => readFileSync(new URL(`../../migrations/${name}`, import.meta.url), 'utf8'));
 
 export const playingDependencies: SubmissionDependencyFactory = (sql) => ({

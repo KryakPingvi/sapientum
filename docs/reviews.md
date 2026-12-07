@@ -42,10 +42,12 @@ import {
   type ReviewDependencyFactory,
 } from './modules/reviews/index.js';
 import { PostgresActivityReviewTasks } from './modules/activities/index.js';
+import { postgresTeamScoring } from './modules/results/index.js';
 
 const dependencies: ReviewDependencyFactory = (sql) => ({
   tasks: new PostgresActivityReviewTasks(sql),
   photos: photoReadLinks,
+  scoring: postgresTeamScoring(sql),
 });
 const service = new ReviewService(new PostgresReviewStore(database, dependencies), {
   now: () => new Date().toISOString(),
@@ -76,6 +78,7 @@ const sheets = await new PostgresReviewVerdicts(sql).forTeam({ tournamentId, act
 
 - `ReviewTaskReader.readTask(tournamentId, activityId, taskCode)` возвращает `{ activityName, activityType, statement, answer }` или `null`. Адаптер `PostgresActivityReviewTasks` модуля активностей читает название и тип активности вместе с задачей одним запросом, в той же транзакции и без блокировок: вне черновика задачи не меняются. Активность другого турнира даёт `null`. Предусловие: право `reviews.check` уже проверено в той же транзакции; адаптер права не проверяет и отдаёт эталонный ответ любому вызывающему. Если задачи нет или у неё нет формулировки или ответа, запрос получает `TASK_UNAVAILABLE`, и транзакция откатывается.
 - `ReviewPhotoLinks.issuePhotoReadLink(photoId)` возвращает путь `/photos/<photoId>?access=<токен>` с токеном, подписанным турниром (`sheet-photo+jwt`, 5 минут, `PhotoReadLinks` модуля приёма бланков). Адреса копии в нём нет: клиент подставляет адрес копии приёма сам. Сети при этом нет.
+- `ReviewScoring.sheetChecked({ tournamentId, activityId, teamId })` вызывается в транзакции нового вердикта, повтор того же вердикта его не вызывает. `postgresTeamScoring` модуля итогов пересчитывает очки команды в активности ([results.md](results.md)). Ошибка начисления откатывает вердикт.
 
 ## HTTP-контракт
 

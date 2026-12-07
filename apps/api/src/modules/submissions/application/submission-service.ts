@@ -67,11 +67,21 @@ export class SubmissionService {
     return this.transactions.run(async (context) => {
       const seen = (await context.sheets.find(sheetId))?.snapshot();
       if (!seen) throw new SubmissionError('SHEET_NOT_FOUND', 'Sheet does not exist.');
-      const canPlay = seen.state === 'awaiting-photo' && (await context.teams.canPlay(seen.tournamentId, seen.teamId));
+      const pending = seen.state === 'awaiting-photo';
+      const canPlay = pending && (await context.teams.canPlay(seen.tournamentId, seen.teamId));
+      const activityFinishedAt = pending
+        ? await context.activities.finishedAt(seen.tournamentId, seen.activityId)
+        : null;
       await context.sheets.lockTeam(seen.tournamentId, seen.activityId, seen.teamId);
       const current = (await context.sheets.find(sheetId))!;
       const decidedAt = this.runtime.now();
-      const { sheet, changed } = current.receivePhoto({ photoId, uploadedAt, decidedAt, teamCanPlay: canPlay });
+      const { sheet, changed } = current.receivePhoto({
+        photoId,
+        uploadedAt,
+        decidedAt,
+        teamCanPlay: canPlay,
+        activityFinishedAt,
+      });
       const s = sheet.snapshot();
       if (!changed) return s;
       await context.sheets.update(sheet);

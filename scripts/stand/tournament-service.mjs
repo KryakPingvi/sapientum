@@ -44,6 +44,12 @@ import {
   ReviewService,
   createReviewRoutes,
 } from '../../apps/api/dist/src/modules/reviews/index.js';
+import {
+  PostgresResultsStore,
+  ResultsService,
+  createResultsRoutes,
+  postgresTeamScoring,
+} from '../../apps/api/dist/src/modules/results/index.js';
 
 export const SHEET_ISSUER = 'sapientum-tournament';
 export const GAMES = [
@@ -119,7 +125,7 @@ function activitiesModule(database, runtime) {
   }));
   return {
     store,
-    migrations: ['007-activities.sql', '008-activity-status.sql'],
+    migrations: ['007-activities.sql', '008-activity-status.sql', '012-activity-finish-bonuses.sql'],
     routes: [[/^\/tournaments\/[^/]+\/activities(?:\/|$)/, createActivityRoutes(new ActivityService(store, runtime))]],
   };
 }
@@ -137,7 +143,7 @@ function sheetsModule(database, sheets) {
     { newId: randomUUID, now: () => new Date() },
   );
   return {
-    migrations: ['009-answer-sheets.sql'],
+    migrations: ['009-answer-sheets.sql', '014-sheet-activity-finished.sql'],
     routes: [
       [/^\/tournaments\/[^/]+\/(?:activities\/[^/]+\/sheets|sheets\/mine)$/, createSubmissionRoutes(submissions)],
     ],
@@ -147,10 +153,26 @@ function sheetsModule(database, sheets) {
 
 function reviewsModule(database, runtime, sheets) {
   const photos = new PhotoReadLinks(sheets.sheetKey, SHEET_ISSUER);
-  const store = new PostgresReviewStore(database, (sql) => ({ tasks: new PostgresActivityReviewTasks(sql), photos }));
+  const store = new PostgresReviewStore(database, (sql) => ({
+    tasks: new PostgresActivityReviewTasks(sql),
+    photos,
+    scoring: postgresTeamScoring(sql),
+  }));
   return {
     migrations: ['011-review-queue.sql'],
     routes: [[/^\/tournaments\/[^/]+\/reviews(?:\/|$)/, createReviewRoutes(new ReviewService(store, runtime))]],
+  };
+}
+
+function resultsModule(database) {
+  return {
+    migrations: ['013-results.sql'],
+    routes: [
+      [
+        /^\/tournaments\/[^/]+\/(?:results(?:\/|$)|activities\/[^/]+\/results$)/,
+        createResultsRoutes(new ResultsService(new PostgresResultsStore(database))),
+      ],
+    ],
   };
 }
 
@@ -242,6 +264,7 @@ export async function createTournamentService(database, identity, sheets) {
     tournaments,
     teams,
     sheetsModule(database, sheets),
+    resultsModule(database),
     activities,
     reviewsModule(database, runtime, sheets),
   ];

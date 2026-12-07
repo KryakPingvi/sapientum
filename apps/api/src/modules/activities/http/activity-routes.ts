@@ -27,7 +27,8 @@ const ERROR_STATUS = {
   TOURNAMENT_NOT_STARTED: 409,
 } as const;
 
-const PATH = /^\/tournaments\/([^/]+)\/activities(?:\/([^/]+)(?:\/(tasks|swap|status|journal)(?:\/([^/]+))?)?)?$/;
+const PATH =
+  /^\/tournaments\/([^/]+)\/activities(?:\/([^/]+)(?:\/(tasks|swap|status|journal|bonuses)(?:\/([^/]+))?)?)?$/;
 
 interface Route {
   tournamentId: string;
@@ -94,6 +95,9 @@ async function staffAction(
   if (section === 'swap' && request.method === 'POST') {
     const { first, second, firstVersion, secondVersion } = fields(request.body);
     return { status: 200, body: await service.swapTasks({ ...target, first, second, firstVersion, secondVersion }) };
+  }
+  if (section === 'bonuses' && request.method === 'PUT') {
+    return { status: 200, body: await service.setBonuses({ ...target, bonuses: fields(request.body).bonuses }) };
   }
   if (section === 'status' && request.method === 'POST') {
     return { status: 200, body: await service.changeStatus({ ...target, status: fields(request.body).status }) };

@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ActivityTaskDto } from '@sapientum/contracts/activities';
+import { DEFAULT_BONUSES } from '@sapientum/game-rules';
 import { AppointFirstAdministrator, PostgresStaffStore, StaffError, StaffService } from '../src/modules/staff/index.js';
 import {
   ActivityError,
@@ -24,9 +25,13 @@ import { Activity } from '../src/modules/activities/domain/activity.js';
 import type { PostgresDatabase } from '../src/infrastructure/postgres.js';
 import { gate, testSchema, waitsForLock } from './database.js';
 
-const migrations = ['001-staff.sql', '005-tournaments.sql', '007-activities.sql', '008-activity-status.sql'].map(
-  (name) => readFileSync(new URL(`../../migrations/${name}`, import.meta.url), 'utf8'),
-);
+const migrations = [
+  '001-staff.sql',
+  '005-tournaments.sql',
+  '007-activities.sql',
+  '008-activity-status.sql',
+  '012-activity-finish-bonuses.sql',
+].map((name) => readFileSync(new URL(`../../migrations/${name}`, import.meta.url), 'utf8'));
 const runtime = { newId: randomUUID, now: () => new Date().toISOString() };
 const people = ['admin', 'organizer', 'author', 'second-author', 'jury', 'representative', 'outsider'];
 const accounts = { exists: async (id: string) => people.includes(id) };
@@ -787,7 +792,7 @@ test('a running activity cannot go back and its tasks stay frozen', async (t) =>
     service.writeTask({ ...author, code: '5-8', ...content, expectedVersion: 2 }),
     isError('NOT_DRAFT'),
   );
-  for (const status of ['finished', 'Draft', '', null, 1]) {
+  for (const status of ['Draft', '', null, 1]) {
     await assert.rejects(service.changeStatus({ ...organizer, status }), isError('INVALID_INPUT'));
   }
   await assert.rejects(
@@ -1067,4 +1072,97 @@ test('activity launch and tournament status change wait for each other on the to
   }
   assert.equal((await secondFinish).status, 'finished');
   await assert.rejects(late, isError('TOURNAMENT_NOT_STARTED'));
+});
+
+async function runningActivity(
+  service: ActivityService,
+  create: (type?: string) => Promise<{ id: string }>,
+  tournaments: { set: (id: string, status: TournamentStatus) => Promise<unknown> },
+  type = 'bonuses',
+) {
+  const activity = await create(type);
+  await fillTasks(service, activity.id);
+  await service.changeStatus({ actorId: 'author', tournamentId: T1, activityId: activity.id, status: 'planned' });
+  await tournaments.set(T1, 'started');
+  await service.changeStatus({ actorId: 'organizer', tournamentId: T1, activityId: activity.id, status: 'running' });
+  return activity;
+}
+
+test('organizer finishes only a running activity, finished is final and journaled', async (t) => {
+  const { service, create, tournaments } = await fixture(t);
+  const draft = await create('domino');
+  const organizer = { actorId: 'organizer', tournamentId: T1, activityId: draft.id };
+  await assert.rejects(service.changeStatus({ ...organizer, status: 'finished' }), isError('INVALID_TRANSITION'));
+  await fillTasks(service, draft.id);
+  await service.changeStatus({ ...organizer, actorId: 'author', status: 'planned' });
+  await tournaments.set(T1, 'started');
+  await assert.rejects(service.changeStatus({ ...organizer, status: 'finished' }), isError('INVALID_TRANSITION'));
+  const activity = await runningActivity(service, create, tournaments, 'domino');
+  const target = { ...organizer, activityId: activity.id };
+  await assert.rejects(service.changeStatus({ ...target, actorId: 'author', status: 'finished' }), forbidden);
+  await tournaments.set(T1, 'finished');
+  assert.equal((await service.changeStatus({ ...target, status: 'finished' })).status, 'finished');
+  for (const status of ['running', 'finished']) {
+    await assert.rejects(service.changeStatus({ ...target, status }), isError('INVALID_TRANSITION'));
+  }
+  await assert.rejects(
+    service.changeStatus({ ...target, actorId: 'author', status: 'draft' }),
+    isError('INVALID_TRANSITION'),
+  );
+  const journal = await service.journal({ ...target, limit: null, after: null });
+  assert.deepEqual(journal.items.at(-1) && { from: journal.items.at(-1)!.from, to: journal.items.at(-1)!.to }, {
+    from: 'running',
+    to: 'finished',
+  });
+});
+
+test('author sets the bonus set of a bonuses activity only while it is a draft', async (t) => {
+  const { database, service, create, tournaments } = await fixture(t);
+  const activity = await create('bonuses');
+  assert.deepEqual(activity.bonuses, DEFAULT_BONUSES);
+  const target = { actorId: 'author', tournamentId: T1, activityId: activity.id };
+  const bonuses = [
+    { operation: 'add', value: 1, count: 3 },
+    { operation: 'multiply', value: 2, count: 1 },
+  ];
+  await assert.rejects(service.setBonuses({ ...target, actorId: 'organizer', bonuses }), forbidden);
+  for (const invalid of [[], [{ operation: 'add', value: 0, count: 1 }], [bonuses[0], bonuses[0]], 'x', null]) {
+    await assert.rejects(service.setBonuses({ ...target, bonuses: invalid }), isError('INVALID_INPUT'));
+  }
+  const changed = await service.setBonuses({ ...target, bonuses: [{ ...bonuses[0], extra: true }, bonuses[1]] });
+  assert.deepEqual(changed.bonuses, bonuses);
+  assert.equal(changed.tasks.length, 24);
+  assert.deepEqual((await service.getWithTasks(target)).bonuses, bonuses);
+  const domino = await create('domino');
+  assert.equal(domino.bonuses, null);
+  await assert.rejects(service.setBonuses({ ...target, activityId: domino.id, bonuses }), isError('INVALID_INPUT'));
+  await assert.rejects(service.setBonuses({ ...target, activityId: 'missing', bonuses }), isError('NOT_FOUND'));
+  await assert.rejects(service.setBonuses({ ...target, activityId: ' ', bonuses }), isError('INVALID_INPUT'));
+  const running = await runningActivity(service, create, tournaments);
+  await assert.rejects(service.setBonuses({ ...target, activityId: running.id, bonuses }), isError('NOT_DRAFT'));
+  await assert.rejects(
+    database.transaction((sql) => sql.query(`UPDATE activities SET bonuses = '{}' WHERE id = $1`, [activity.id])),
+    (error: unknown) => (error as { code?: string }).code === '23514',
+  );
+  await assert.rejects(
+    database.transaction((sql) => sql.query(`UPDATE activities SET bonuses = '[]' WHERE id = $1`, [domino.id])),
+    (error: unknown) => (error as { code?: string }).code === '23514',
+  );
+});
+
+test('HTTP adapter sets bonuses for an author', async (t) => {
+  const { service, create } = await fixture(t);
+  const routes = createActivityRoutes(service);
+  const activity = await create('bonuses');
+  const url = `/tournaments/${T1}/activities/${activity.id}/bonuses`;
+  const bonuses = [{ operation: 'add', value: 5, count: 2 }];
+  const put = (principal: { userId: string } | null, body: unknown) => routes({ method: 'PUT', url, principal, body });
+  assert.equal((await put(null, { bonuses })).status, 401);
+  assert.equal((await put({ userId: 'organizer' }, { bonuses })).status, 403);
+  assert.equal((await put({ userId: 'author' }, { bonuses: [] })).status, 400);
+  assert.equal((await put({ userId: 'author' }, null)).status, 400);
+  const saved = await put({ userId: 'author' }, { bonuses });
+  assert.equal(saved.status, 200);
+  assert.deepEqual((saved.body as { bonuses: unknown }).bonuses, bonuses);
+  assert.equal((await routes({ method: 'GET', url, principal: { userId: 'author' } })).status, 405);
 });
