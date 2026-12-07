@@ -97,11 +97,13 @@
     <div id="teams"></div>
   </section>
   <section>
-    <h2>4. Регистрация турнира</h2>
-    <p id="registration"></p>
-    <button id="open">Открыть регистрацию</button><button id="close">Закрыть регистрацию</button>
+    <h2>4. Статус турнира</h2>
+    <p id="tournament-status">Статус загружается.</p>
+    <div id="transitions"></div>
     <p class="hint">
-      Организатор может закрыть регистрацию. После этого новая заявка должна получить REGISTRATION_CLOSED.
+      Переводит только organizer. Заявку можно подать только при открытой регистрации, иначе будет REGISTRATION_CLOSED.
+      Назад можно вернуться только из «Регистрация закрыта». Кнопка с устаревшего экрана (статус успели сменить в другом
+      окне) получает VERSION_CONFLICT: обнови страницу. «Завершён» окончателен: для нового прохода сбрось демостенд.
     </p>
   </section>
   <section>
@@ -169,10 +171,35 @@
       b.onclick = run(action);
       parent.append(b);
     }
+    const STATUS_LABELS = {
+      draft: 'Черновик',
+      'registration-opened': 'Регистрация открыта',
+      'registration-closed': 'Регистрация закрыта',
+      started: 'Турнир идёт',
+      finished: 'Завершён',
+    };
+    const TRANSITIONS = {
+      draft: [['registration-opened', 'Открыть регистрацию']],
+      'registration-opened': [['registration-closed', 'Закрыть регистрацию']],
+      'registration-closed': [
+        ['registration-opened', 'Вернуть регистрацию'],
+        ['started', 'Начать турнир'],
+      ],
+      started: [['finished', 'Завершить турнир']],
+      finished: [],
+    };
     async function context() {
-      const data = await call('/dev/context');
-      csrf = data.csrf;
-      $('registration').textContent = data.registrationOpen ? 'Регистрация открыта' : 'Регистрация закрыта';
+      csrf = (await call('/dev/context')).csrf;
+    }
+    async function tournamentStatus() {
+      const tournament = await call('/tournaments/demo');
+      $('tournament-status').textContent = `${tournament.name}: ${STATUS_LABELS[tournament.status]}`;
+      $('transitions').replaceChildren();
+      for (const [status, title] of TRANSITIONS[tournament.status])
+        button($('transitions'), title, async () => {
+          await call('/tournaments/demo/status', 'POST', { status, expectedVersion: tournament.version });
+          await tournamentStatus();
+        });
     }
     async function teamList(after = null) {
       const page = await call(
@@ -220,11 +247,6 @@
     });
     $('load-teams').onclick = run(teamList);
     $('filter').onchange = run(teamList);
-    for (const id of ['open', 'close'])
-      $(id).onclick = run(async () => {
-        await call('/dev/registration', 'POST', { open: id === 'open' });
-        await context();
-      });
     async function staffList() {
       const members = await call('/tournaments/demo/staff');
       $('staff').replaceChildren();
@@ -277,6 +299,7 @@
     $('load-sessions').onclick = run(sessionList);
     run(async () => {
       await context();
+      await tournamentStatus();
       await teamList();
     })();
   </script>

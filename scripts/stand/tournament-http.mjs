@@ -39,8 +39,7 @@ export async function createTournamentHandler(tournament, identity, port) {
         });
         return response.end(page);
       }
-      if (method === 'GET' && path === '/dev/context')
-        return sendJson(response, 200, { csrf, registrationOpen: await tournament.registrationOpen() });
+      if (method === 'GET' && path === '/dev/context') return sendJson(response, 200, { csrf });
       const csrfVerified = request.headers.origin === origin && request.headers['x-csrf-token'] === csrf;
       if (!['GET', 'HEAD'].includes(method) && !csrfVerified) return sendJson(response, 403, { code: 'CSRF_REJECTED' });
       const base = {
