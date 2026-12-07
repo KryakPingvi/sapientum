@@ -15,7 +15,8 @@ export interface TournamentContext {
   tournaments: TournamentRepository;
   journal: TournamentJournal;
   requireOrganizer(tournamentId: string, actorId: string): Promise<void>;
-  isOrganizer(tournamentId: string, userId: string): Promise<boolean>;
+  /** Public visibility: a draft is visible only to an organizer of this tournament. */
+  visible(tournamentId: string, viewerId: string | null): Promise<boolean>;
 }
 
 export interface TournamentTransaction {

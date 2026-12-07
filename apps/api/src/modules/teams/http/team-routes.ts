@@ -66,6 +66,7 @@ export function createTeamRoutes(service: TeamService) {
             status: url.searchParams.get('status') ?? 'all',
             limit: url.searchParams.get('limit'),
             after: url.searchParams.get('after'),
+            viewerId: request.principal?.userId ?? null,
           }),
         };
       }

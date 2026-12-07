@@ -1,0 +1,131 @@
+import type { ActivityStatus, ActivityTaskDto, ActivityType } from '@sapientum/contracts/activities';
+import type { PostgresDatabase, SqlClient } from '../../../infrastructure/postgres.js';
+import { StaffError, requirePostgresStaffPermission } from '../../staff/index.js';
+import type {
+  ActivityContext,
+  ActivityLock,
+  ActivityRepository,
+  ActivityTournamentDirectory,
+  ActivityTransaction,
+} from '../application/ports.js';
+import { Activity } from '../domain/activity.js';
+import { ActivityError } from '../domain/activity-error.js';
+
+interface ActivityRow {
+  id: string;
+  tournament_id: string;
+  name: string;
+  type: ActivityType;
+  status: ActivityStatus;
+  created_at: Date;
+  created_by: string;
+}
+
+const LOCKS: Record<ActivityLock, string> = { none: '', share: ' FOR SHARE', update: ' FOR NO KEY UPDATE' };
+const TASK_COLUMNS = 'code, statement, answer, version';
+
+function restore(row: ActivityRow): Activity {
+  return Activity.restore({
+    id: row.id,
+    tournamentId: row.tournament_id,
+    name: row.name,
+    type: row.type,
+    status: row.status,
+    createdAt: row.created_at.toISOString(),
+    createdBy: row.created_by,
+  });
+}
+
+class PostgresActivityRepository implements ActivityRepository {
+  constructor(private readonly sql: SqlClient) {}
+
+  async insert(activity: Activity): Promise<void> {
+    const s = activity.snapshot();
+    await this.sql.query(
+      `INSERT INTO activities (id, tournament_id, name, type, status, created_at, created_by)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      [s.id, s.tournamentId, s.name, s.type, s.status, s.createdAt, s.createdBy],
+    );
+    await this.sql.query(
+      `INSERT INTO activity_tasks (activity_id, activity_type, code, position, version)
+       SELECT $1, $2, code, position - 1, 1 FROM unnest($3::text[]) WITH ORDINALITY AS codes (code, position)`,
+      [s.id, s.type, activity.taskCodes()],
+    );
+  }
+
+  async find(tournamentId: string, activityId: string, lock: ActivityLock): Promise<Activity | null> {
+    const { rows } = await this.sql.query<ActivityRow>(
+      `SELECT * FROM activities WHERE tournament_id = $1 AND id = $2${LOCKS[lock]}`,
+      [tournamentId, activityId],
+    );
+    return rows[0] ? restore(rows[0]) : null;
+  }
+
+  async list(tournamentId: string, limit: number, after: string | null): Promise<readonly Activity[]> {
+    const { rows } = await this.sql.query<ActivityRow>(
+      `SELECT * FROM activities WHERE tournament_id = $1 AND ($2::text IS NULL OR id > $2) ORDER BY id LIMIT $3`,
+      [tournamentId, after, limit],
+    );
+    return rows.map(restore);
+  }
+
+  async tasks(activityId: string): Promise<readonly ActivityTaskDto[]> {
+    const { rows } = await this.sql.query<ActivityTaskDto>(
+      `SELECT ${TASK_COLUMNS} FROM activity_tasks WHERE activity_id = $1 ORDER BY position`,
+      [activityId],
+    );
+    return rows;
+  }
+
+  async lockTasks(activityId: string, codes: readonly string[]): Promise<readonly ActivityTaskDto[]> {
+    const { rows } = await this.sql.query<ActivityTaskDto>(
+      `SELECT ${TASK_COLUMNS} FROM activity_tasks WHERE activity_id = $1 AND code = ANY($2::text[])
+       ORDER BY code FOR NO KEY UPDATE`,
+      [activityId, codes],
+    );
+    return rows;
+  }
+
+  async updateTasks(activityId: string, tasks: readonly ActivityTaskDto[]): Promise<void> {
+    for (const task of tasks) {
+      const result = await this.sql.query(
+        `UPDATE activity_tasks SET statement = $1, answer = $2, version = $3
+         WHERE activity_id = $4 AND code = $5 AND version = $3 - 1`,
+        [task.statement, task.answer, task.version, activityId, task.code],
+      );
+      if (result.rowCount !== 1) throw new ActivityError('VERSION_CONFLICT', `Task ${task.code} has changed.`);
+    }
+  }
+}
+
+async function requireTaskReader(sql: SqlClient, tournamentId: string, userId: string): Promise<void> {
+  try {
+    await requirePostgresStaffPermission(sql, tournamentId, userId, 'tasks.manage');
+  } catch (error) {
+    if (!(error instanceof StaffError && error.code === 'FORBIDDEN')) throw error;
+    await requirePostgresStaffPermission(sql, tournamentId, userId, 'tournament.manage');
+  }
+}
+
+export type ActivityDependencyFactory = (sql: SqlClient) => { tournaments: ActivityTournamentDirectory };
+
+export class PostgresActivityStore implements ActivityTransaction {
+  constructor(
+    private readonly database: PostgresDatabase,
+    private readonly dependencies: ActivityDependencyFactory,
+  ) {}
+
+  run<T>(operation: (context: ActivityContext) => Promise<T>): Promise<T> {
+    return this.database.transaction((sql) =>
+      operation({
+        activities: new PostgresActivityRepository(sql),
+        ...this.dependencies(sql),
+        requireOrganizer: (tournamentId, actorId) =>
+          requirePostgresStaffPermission(sql, tournamentId, actorId, 'tournament.manage'),
+        requireAuthor: (tournamentId, actorId) =>
+          requirePostgresStaffPermission(sql, tournamentId, actorId, 'tasks.manage'),
+        requireTaskReader: (tournamentId, actorId) => requireTaskReader(sql, tournamentId, actorId),
+      }),
+    );
+  }
+}

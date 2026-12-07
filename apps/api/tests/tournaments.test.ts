@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { AppointFirstAdministrator, PostgresStaffStore, StaffError, StaffService } from '../src/modules/staff/index.js';
-import { PostgresTeamStore, TeamError, TeamService } from '../src/modules/teams/index.js';
+import { PostgresTeamStore, TeamError, TeamService, createTeamRoutes } from '../src/modules/teams/index.js';
 import {
   PostgresTournamentRegistration,
   PostgresTournamentStore,
@@ -222,7 +222,7 @@ test('closing registration waits for an admitted team application, later applica
           operation({
             ...context,
             tournaments: {
-              exists: (id) => context.tournaments.exists(id),
+              visible: (id, viewerId) => context.tournaments.visible(id, viewerId),
               registration: async (id) => {
                 const state = await context.tournaments.registration(id);
                 admitted.open();
@@ -497,16 +497,36 @@ test('public team lists check the tournament without locking its row', async (t)
   await held.opened;
   try {
     const page = await Promise.race([
-      teams.listPublic({ tournamentId: t1, status: 'all', limit: null, after: null }),
+      teams.listPublic({ tournamentId: t1, status: 'all', limit: null, after: null, viewerId: null }),
       new Promise((resolve) => setTimeout(resolve, 3000, 'blocked')),
     ]);
     assert.notEqual(page, 'blocked', 'a public list must not wait for a status change');
     await assert.rejects(
-      teams.listPublic({ tournamentId: missing, status: 'all', limit: null, after: null }),
+      teams.listPublic({ tournamentId: missing, status: 'all', limit: null, after: null, viewerId: null }),
       isTeamError('TOURNAMENT_NOT_FOUND'),
     );
   } finally {
     release.open();
     await holderResult;
   }
+});
+
+test('a draft is hidden from guests in the tournament and its team list, and shown to its organizer', async (t) => {
+  const { service, staff, move, teams } = await fixture(t);
+  await staff.add({ actorId: 'admin', tournamentId: t1, userId: 'alice', roles: ['author'] });
+  const routes = { tournament: createTournamentRoutes(service), teams: createTeamRoutes(teams) };
+  const read = async (principal: { userId: string } | null) => [
+    (await routes.tournament({ method: 'GET', url: `/tournaments/${t1}`, principal })).status,
+    (await routes.teams({ method: 'GET', url: `/tournaments/${t1}/teams`, principal })).status,
+  ];
+  for (const principal of [null, { userId: 'leader' }, { userId: 'alice' }]) {
+    assert.deepEqual(await read(principal), [404, 404]);
+  }
+  assert.deepEqual(await read({ userId: 'admin' }), [200, 200]);
+  await assert.rejects(
+    teams.listPublic({ tournamentId: missing, status: 'all', limit: null, after: null, viewerId: 'admin' }),
+    isTeamError('TOURNAMENT_NOT_FOUND'),
+  );
+  await move('registration-opened');
+  assert.deepEqual(await read(null), [200, 200]);
 });

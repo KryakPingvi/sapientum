@@ -1,0 +1,685 @@
+import { test, type TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
+import type { ActivityTaskDto } from '@sapientum/contracts/activities';
+import { AppointFirstAdministrator, PostgresStaffStore, StaffError, StaffService } from '../src/modules/staff/index.js';
+import {
+  ActivityError,
+  ActivityService,
+  PostgresActivityStore,
+  createActivityRoutes,
+  type ActivityDependencyFactory,
+  type ActivityTransaction,
+} from '../src/modules/activities/index.js';
+import type { TournamentStatus } from '@sapientum/contracts/tournaments';
+import { readPostgresTournamentStatus, readPostgresTournamentVisible } from '../src/modules/tournaments/index.js';
+import type { PostgresDatabase } from '../src/infrastructure/postgres.js';
+import { testSchema } from './database.js';
+
+const migrations = ['001-staff.sql', '005-tournaments.sql', '007-activities.sql'].map((name) =>
+  readFileSync(new URL(`../../migrations/${name}`, import.meta.url), 'utf8'),
+);
+const runtime = { newId: randomUUID, now: () => new Date().toISOString() };
+const people = ['admin', 'organizer', 'author', 'second-author', 'jury', 'representative', 'outsider'];
+const accounts = { exists: async (id: string) => people.includes(id) };
+const isError = (code: ActivityError['code']) => (error: unknown) =>
+  error instanceof ActivityError && error.code === code;
+const forbidden = (error: unknown) => error instanceof StaffError && error.code === 'FORBIDDEN';
+const T1 = `activities-t1-${randomUUID()}`;
+const T2 = `activities-t2-${randomUUID()}`;
+const MISSING = `activities-missing-${randomUUID()}`;
+const content = { statement: 'Сколько будет 2 + 2?', answer: '4' };
+
+async function fixture(t: TestContext) {
+  const { database, open } = await testSchema(t, ...migrations);
+  const tournaments = {
+    set: (id: string, status: TournamentStatus) =>
+      database.transaction((sql) =>
+        sql.query(
+          `INSERT INTO tournaments (id, name, status, version, created_at, status_changed_at)
+           VALUES ($1, 'Турнир', $2, 1, now(), now()) ON CONFLICT (id) DO UPDATE SET status = EXCLUDED.status`,
+          [id, status],
+        ),
+      ),
+  };
+  await tournaments.set(T1, 'registration-opened');
+  await tournaments.set(T2, 'registration-opened');
+  const dependencies: ActivityDependencyFactory = (sql) => ({
+    tournaments: {
+      status: (id) => readPostgresTournamentStatus(sql, id),
+      visible: (id, viewerId) => readPostgresTournamentVisible(sql, id, viewerId),
+    },
+  });
+  const store = new PostgresActivityStore(database, dependencies);
+  const service = new ActivityService(store, runtime);
+  const staff = new StaffService(new PostgresStaffStore(database), accounts, runtime);
+  const bootstrap = new AppointFirstAdministrator(new PostgresStaffStore(database), accounts, runtime);
+  const prepare = async (tournamentId: string) => {
+    await tournaments.set(tournamentId, 'registration-opened');
+    await bootstrap.execute({ tournamentId, userId: 'admin', actorId: 'owner' });
+    await staff.add({ actorId: 'admin', tournamentId, userId: 'organizer', roles: ['organizer'] });
+    await staff.add({ actorId: 'admin', tournamentId, userId: 'author', roles: ['author'] });
+    await staff.add({ actorId: 'admin', tournamentId, userId: 'second-author', roles: ['author'] });
+    await staff.add({ actorId: 'admin', tournamentId, userId: 'jury', roles: ['jury'] });
+    await staff.add({ actorId: 'admin', tournamentId, userId: 'representative', roles: ['representative'] });
+  };
+  await prepare(T1);
+  for (const tournamentId of [T2, MISSING]) {
+    await bootstrap.execute({ tournamentId, userId: 'admin', actorId: 'owner' });
+    await staff.add({ actorId: 'admin', tournamentId, userId: 'organizer', roles: ['organizer'] });
+  }
+  await staff.add({ actorId: 'admin', tournamentId: T2, userId: 'outsider', roles: ['author'] });
+  const create = (type = 'bonuses', tournamentId = T1) =>
+    service.create({ actorId: 'organizer', tournamentId, name: 'Бонусы', type });
+  const other = () => new ActivityService(new PostgresActivityStore(open(), dependencies), runtime);
+  return { database, open, tournaments, dependencies, store, service, staff, prepare, create, other };
+}
+
+function paused(transaction: ActivityTransaction) {
+  let signalLocked!: () => void;
+  const locked = new Promise<void>((resolve) => {
+    signalLocked = resolve;
+  });
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const wrapped: ActivityTransaction = {
+    run: (operation) =>
+      transaction.run((context) =>
+        operation({
+          ...context,
+          activities: Object.assign(Object.create(context.activities), {
+            lockTasks: async (activityId: string, codes: readonly string[]) => {
+              const tasks = await context.activities.lockTasks(activityId, codes);
+              signalLocked();
+              await released;
+              return tasks;
+            },
+          }),
+        }),
+      ),
+  };
+  return { service: new ActivityService(wrapped, runtime), locked, release };
+}
+
+async function waitForLock(database: PostgresDatabase) {
+  for (let attempt = 0; attempt < 200; attempt++) {
+    const waiting = await database.transaction(async (sql) => {
+      const { rows } = await sql.query<{ waiting: boolean }>(
+        `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
+         AND wait_event_type = 'Lock' AND query LIKE '%FROM activity_tasks%FOR NO KEY UPDATE%') AS waiting`,
+      );
+      return rows[0]!.waiting;
+    });
+    if (waiting) return true;
+    await delay(10);
+  }
+  return false;
+}
+
+const codes = (tasks: readonly ActivityTaskDto[]) => tasks.map((task) => task.code);
+
+test('organizer creates an activity with exactly the task codes of its type', async (t) => {
+  const { create, other } = await fixture(t);
+  const bonuses = await create('bonuses');
+  assert.equal(bonuses.status, 'draft');
+  assert.equal(bonuses.createdBy, 'organizer');
+  assert.equal(bonuses.tasks.length, 24);
+  assert.deepEqual(codes(bonuses.tasks).slice(0, 9), ['3-1', '3-2', '3-3', '3-4', '3-5', '3-6', '3-7', '3-8', '4-1']);
+  assert.equal(codes(bonuses.tasks).at(-1), '5-8');
+  assert.ok(bonuses.tasks.every((task) => task.statement === null && task.answer === null && task.version === 1));
+  const domino = await create('domino');
+  assert.equal(domino.tasks.length, 28);
+  assert.deepEqual(codes(domino.tasks).slice(0, 4), ['0-0', '1-0', '1-1', '2-0']);
+  assert.equal(codes(domino.tasks).at(-1), '6-6');
+  assert.ok(codes(domino.tasks).every((code) => code[0]! >= code[2]!));
+  assert.equal(new Set(codes(domino.tasks)).size, 28);
+  const crosses = await create('crosses');
+  assert.equal(crosses.tasks.length, 25);
+  assert.deepEqual(codes(crosses.tasks).slice(0, 6), ['A1', 'A2', 'A3', 'A4', 'A5', 'B1']);
+  assert.equal(codes(crosses.tasks).at(-1), 'E5');
+  const restarted = other();
+  assert.deepEqual(
+    await restarted.getWithTasks({ actorId: 'organizer', tournamentId: T1, activityId: domino.id }),
+    domino,
+  );
+});
+
+test('only an organizer of an existing, unfinished tournament creates activities with a known type and name', async (t) => {
+  const { service, tournaments } = await fixture(t);
+  const input = { tournamentId: T1, name: ' Бонусы ', type: 'bonuses' };
+  for (const actorId of ['author', 'jury', 'representative', 'outsider']) {
+    await assert.rejects(service.create({ ...input, actorId }), forbidden);
+  }
+  await assert.rejects(
+    service.create({ ...input, actorId: 'organizer', tournamentId: MISSING }),
+    isError('TOURNAMENT_NOT_FOUND'),
+  );
+  for (const status of ['draft', 'registration-closed', 'started'] as const) {
+    await tournaments.set(T2, status);
+    assert.equal((await service.create({ ...input, actorId: 'organizer', tournamentId: T2 })).status, 'draft');
+  }
+  await tournaments.set(T2, 'finished');
+  await assert.rejects(
+    service.create({ ...input, actorId: 'organizer', tournamentId: T2 }),
+    isError('TOURNAMENT_FINISHED'),
+  );
+  const routes = createActivityRoutes(service);
+  const finished = await routes({
+    method: 'POST',
+    url: `/tournaments/${T2}/activities`,
+    principal: { userId: 'organizer' },
+    body: { name: 'Поздно', type: 'bonuses' },
+  });
+  assert.deepEqual([finished.status, (finished.body as { code: string }).code], [409, 'TOURNAMENT_FINISHED']);
+  for (const type of ['labyrinth', undefined, 1, 'Bonuses']) {
+    await assert.rejects(service.create({ ...input, actorId: 'organizer', type }), isError('INVALID_INPUT'));
+  }
+  for (const name of [undefined, '', '   ', 'x'.repeat(201), 'a\0b', 5]) {
+    await assert.rejects(service.create({ ...input, actorId: 'organizer', name }), isError('INVALID_INPUT'));
+  }
+  for (const id of ['', ' ', 'x'.repeat(201)]) {
+    await assert.rejects(service.create({ ...input, actorId: id }), isError('INVALID_INPUT'));
+    await assert.rejects(
+      service.create({ ...input, actorId: 'organizer', tournamentId: id }),
+      isError('INVALID_INPUT'),
+    );
+  }
+  const created = await service.create({ ...input, actorId: 'organizer' });
+  assert.equal(created.name, 'Бонусы');
+  const page = await service.listPublic({ viewerId: null, tournamentId: T1, limit: null, after: null });
+  assert.deepEqual(page.items, [{ id: created.id, name: 'Бонусы', type: 'bonuses', status: 'draft' }]);
+});
+
+test('the database rejects a task cell outside the set of the activity type', async (t) => {
+  const { database, create } = await fixture(t);
+  const crosses = await create('crosses');
+  const domino = await create('domino');
+  const insert = (activityId: string, type: string, code: string, position: number) =>
+    database.transaction((sql) =>
+      sql.query(
+        `INSERT INTO activity_tasks (activity_id, activity_type, code, position, version) VALUES ($1, $2, $3, $4, 1)`,
+        [activityId, type, code, position],
+      ),
+    );
+  const sqlState = (code: string) => (error: unknown) => (error as { code?: string }).code === code;
+  for (const code of ['F1', 'A6', 'A0', 'a1', '3-1']) {
+    await assert.rejects(insert(crosses.id, 'crosses', code, 99), sqlState('23514'));
+  }
+  for (const code of ['2-5', '7-7', '6-7', 'A1']) {
+    await assert.rejects(insert(domino.id, 'domino', code, 99), sqlState('23514'));
+  }
+  await assert.rejects(insert(crosses.id, 'crosses', 'A1', 99), sqlState('23505'));
+  await assert.rejects(insert(crosses.id, 'domino', '0-0', 99), sqlState('23503'));
+  await assert.rejects(
+    database.transaction((sql) =>
+      sql.query(`UPDATE activity_tasks SET statement = 'only statement' WHERE activity_id = $1 AND code = 'A1'`, [
+        crosses.id,
+      ]),
+    ),
+    sqlState('23514'),
+  );
+});
+
+test('only an author of this tournament writes a task, content is trimmed and versioned', async (t) => {
+  const { service, create } = await fixture(t);
+  const activity = await create('domino');
+  const input = { actorId: 'author', tournamentId: T1, activityId: activity.id, code: '6-4', expectedVersion: 1 };
+  for (const actorId of ['organizer', 'jury', 'representative', 'outsider']) {
+    await assert.rejects(service.writeTask({ ...input, ...content, actorId }), forbidden);
+  }
+  const written = await service.writeTask({ ...input, statement: '  Сколько будет 2 + 2?\n', answer: ' 4 ' });
+  assert.deepEqual(written, { code: '6-4', ...content, version: 2 });
+  await assert.rejects(service.writeTask({ ...input, ...content }), isError('VERSION_CONFLICT'));
+  const second = await service.writeTask({ ...input, actorId: 'second-author', ...content, expectedVersion: 2 });
+  assert.equal(second.version, 3);
+  for (const code of ['4-6', '7-0', 'A1', '']) {
+    await assert.rejects(service.writeTask({ ...input, ...content, code }), isError('TASK_NOT_FOUND'));
+  }
+  await assert.rejects(service.writeTask({ ...input, ...content, code: 64 }), isError('INVALID_INPUT'));
+  for (const expectedVersion of [0, -1, 1.5, '1', null, undefined, Number.MAX_SAFE_INTEGER + 1]) {
+    await assert.rejects(service.writeTask({ ...input, ...content, expectedVersion }), isError('INVALID_INPUT'));
+  }
+  for (const statement of [undefined, '', ' ', 'x'.repeat(4001), 'a\0b']) {
+    await assert.rejects(service.writeTask({ ...input, ...content, statement }), isError('INVALID_INPUT'));
+  }
+  for (const answer of [undefined, '', ' ', 'x'.repeat(1001), 7]) {
+    await assert.rejects(service.writeTask({ ...input, ...content, answer }), isError('INVALID_INPUT'));
+  }
+  for (const activityId of ['missing', (await create('domino', T2)).id]) {
+    await assert.rejects(service.writeTask({ ...input, ...content, activityId }), isError('NOT_FOUND'));
+  }
+  await assert.rejects(service.writeTask({ ...input, ...content, activityId: ' ' }), isError('INVALID_INPUT'));
+  const tasks = await service.getWithTasks({ actorId: 'author', tournamentId: T1, activityId: activity.id });
+  assert.deepEqual(
+    tasks.tasks.filter((task) => task.statement !== null),
+    [{ code: '6-4', ...content, version: 3 }],
+  );
+});
+
+test('swap moves statement and answer while both codes stay in place', async (t) => {
+  const { service, create } = await fixture(t);
+  const activity = await create('bonuses');
+  const target = { actorId: 'author', tournamentId: T1, activityId: activity.id };
+  await service.writeTask({ ...target, code: '3-1', ...content, expectedVersion: 1 });
+  const swapped = await service.swapTasks({
+    ...target,
+    first: '5-8',
+    second: '3-1',
+    firstVersion: 1,
+    secondVersion: 2,
+  });
+  assert.deepEqual(swapped, [
+    { code: '5-8', ...content, version: 2 },
+    { code: '3-1', statement: null, answer: null, version: 3 },
+  ]);
+  const view = await service.getWithTasks(target);
+  assert.deepEqual(codes(view.tasks).slice(0, 2), ['3-1', '3-2']);
+  assert.deepEqual(
+    view.tasks.find((task) => task.code === '5-8'),
+    swapped[0],
+  );
+  assert.deepEqual(view.tasks[0], swapped[1]);
+  await assert.rejects(
+    service.swapTasks({ ...target, first: '5-8', second: '3-1', firstVersion: 1, secondVersion: 3 }),
+    isError('VERSION_CONFLICT'),
+  );
+  await assert.rejects(
+    service.swapTasks({ ...target, first: '3-2', second: '3-2', firstVersion: 1, secondVersion: 1 }),
+    isError('INVALID_INPUT'),
+  );
+  await assert.rejects(
+    service.swapTasks({ ...target, first: '3-2', second: '6-1', firstVersion: 1, secondVersion: 1 }),
+    isError('TASK_NOT_FOUND'),
+  );
+  await assert.rejects(
+    service.swapTasks({
+      ...target,
+      actorId: 'organizer',
+      first: '3-2',
+      second: '3-3',
+      firstVersion: 1,
+      secondVersion: 1,
+    }),
+    forbidden,
+  );
+});
+
+test('statements and answers are visible only to an author or organizer of this tournament', async (t) => {
+  const { service, create, staff } = await fixture(t);
+  const activity = await create('crosses');
+  const target = { tournamentId: T1, activityId: activity.id };
+  await service.writeTask({ ...target, actorId: 'author', code: 'C3', ...content, expectedVersion: 1 });
+  for (const actorId of ['author', 'organizer']) {
+    const view = await service.getWithTasks({ ...target, actorId });
+    assert.equal(view.tasks.find((task) => task.code === 'C3')?.answer, '4');
+  }
+  for (const actorId of ['jury', 'representative', 'outsider']) {
+    await assert.rejects(service.getWithTasks({ ...target, actorId }), forbidden);
+  }
+  await staff.add({ actorId: 'admin', tournamentId: T2, userId: 'jury', roles: ['author', 'organizer'] });
+  await assert.rejects(service.getWithTasks({ ...target, actorId: 'jury' }), forbidden);
+  const summary = { id: activity.id, name: 'Бонусы', type: 'crosses', status: 'draft' };
+  assert.deepEqual(await service.getPublic({ ...target, viewerId: null }), summary);
+  assert.deepEqual((await service.listPublic({ viewerId: null, tournamentId: T1, limit: null, after: null })).items, [
+    summary,
+  ]);
+  await assert.rejects(service.getPublic({ ...target, tournamentId: T2, viewerId: null }), isError('NOT_FOUND'));
+});
+
+test('two authors saving one task concurrently keep one change and get a conflict for the other', async (t) => {
+  const { service, create, other } = await fixture(t);
+  const activity = await create('bonuses');
+  const input = { tournamentId: T1, activityId: activity.id, code: '4-4', expectedVersion: 1 };
+  const results = await Promise.allSettled([
+    service.writeTask({ ...input, actorId: 'author', statement: 'Первый', answer: '1' }),
+    other().writeTask({ ...input, actorId: 'second-author', statement: 'Второй', answer: '2' }),
+  ]);
+  const fulfilled = results.filter((result) => result.status === 'fulfilled');
+  assert.equal(fulfilled.length, 1);
+  const rejected = results.find((result) => result.status === 'rejected');
+  assert.ok(rejected?.status === 'rejected' && isError('VERSION_CONFLICT')(rejected.reason));
+  const saved = (await service.getWithTasks({ ...input, actorId: 'author' })).tasks.find((task) => task.code === '4-4');
+  assert.deepEqual(saved, fulfilled[0]!.value);
+  assert.equal(saved?.version, 2);
+});
+
+test('two authors editing different tasks of one activity at once both keep their changes', async (t) => {
+  const { store, service, create, other } = await fixture(t);
+  const activity = await create('bonuses');
+  const input = { actorId: 'author', tournamentId: T1, activityId: activity.id, expectedVersion: 1, ...content };
+  const first = paused(store);
+  const holding = first.service.writeTask({ ...input, code: '3-1' });
+  const holdingResult = Promise.allSettled([holding]);
+  await first.locked;
+  try {
+    const others = Promise.all([
+      other().writeTask({ ...input, actorId: 'second-author', code: '3-2' }),
+      other().writeTask({ ...input, actorId: 'second-author', code: '3-3' }),
+    ]);
+    const done = await Promise.race([others, delay(3000, 'blocked')]);
+    assert.notEqual(done, 'blocked', 'edits of other tasks must not wait for the task row held by the first edit');
+  } finally {
+    first.release();
+    await holdingResult;
+  }
+  assert.equal((await holding).version, 2);
+  const filled = (await service.getWithTasks(input)).tasks.filter((task) => task.statement !== null);
+  assert.deepEqual(codes(filled), ['3-1', '3-2', '3-3']);
+});
+
+test('a swap waits for an edit holding the task and then reports a conflict instead of losing it', async (t) => {
+  const { database, store, service, prepare, create, other } = await fixture(t);
+  const tournamentId = `race-${randomUUID()}`;
+  await prepare(tournamentId);
+  const activity = await create('bonuses', tournamentId);
+  const target = { tournamentId, activityId: activity.id };
+  const edit = paused(store);
+  const editing = edit.service.writeTask({ ...target, actorId: 'author', code: '3-1', ...content, expectedVersion: 1 });
+  const editResult = Promise.allSettled([editing]);
+  await edit.locked;
+  const swapping = other().swapTasks({
+    ...target,
+    actorId: 'second-author',
+    first: '3-1',
+    second: '3-2',
+    firstVersion: 1,
+    secondVersion: 1,
+  });
+  const swapResult = Promise.allSettled([swapping]);
+  try {
+    assert.equal(await waitForLock(database), true, 'swap must wait on the task row locked by the edit');
+  } finally {
+    edit.release();
+    await Promise.all([editResult, swapResult]);
+  }
+  assert.equal((await editing).version, 2);
+  await assert.rejects(swapping, isError('VERSION_CONFLICT'));
+  const view = await service.getWithTasks({ ...target, actorId: 'author' });
+  assert.deepEqual(view.tasks.slice(0, 2), [
+    { code: '3-1', ...content, version: 2 },
+    { code: '3-2', statement: null, answer: null, version: 1 },
+  ]);
+});
+
+test('opposite swaps of the same two tasks never deadlock: one wins, the other gets a conflict', async (t) => {
+  const { create, other } = await fixture(t);
+  const activity = await create('bonuses');
+  const target = { actorId: 'author', tournamentId: T1, activityId: activity.id };
+  const [left, right] = [other(), other()];
+  for (let round = 0; round < 20; round++) {
+    const [a, b] = (await left.getWithTasks(target)).tasks;
+    const results = await Promise.allSettled([
+      left.swapTasks({
+        ...target,
+        first: a!.code,
+        second: b!.code,
+        firstVersion: a!.version,
+        secondVersion: b!.version,
+      }),
+      right.swapTasks({
+        ...target,
+        actorId: 'second-author',
+        first: b!.code,
+        second: a!.code,
+        firstVersion: b!.version,
+        secondVersion: a!.version,
+      }),
+    ]);
+    assert.equal(results.filter((result) => result.status === 'fulfilled').length, 1, `round ${round}`);
+    const failure = results.find((result) => result.status === 'rejected')!;
+    assert.ok(isError('VERSION_CONFLICT')(failure.reason), `round ${round}: ${String(failure.reason)}`);
+  }
+});
+
+test('storage rejects a stale task version and rolls back the whole transaction', async (t) => {
+  const { store, service, create } = await fixture(t);
+  const activity = await create('bonuses');
+  await assert.rejects(
+    store.run(async ({ activities }) => {
+      await activities.updateTasks(activity.id, [
+        { code: '3-1', ...content, version: 2 },
+        { code: '3-2', ...content, version: 5 },
+      ]);
+    }),
+    isError('VERSION_CONFLICT'),
+  );
+  const view = await service.getWithTasks({ actorId: 'author', tournamentId: T1, activityId: activity.id });
+  assert.ok(view.tasks.every((task) => task.statement === null && task.version === 1));
+});
+
+test('a repeated activity id is rejected by the database and keeps the first activity', async (t) => {
+  const { store, service, create } = await fixture(t);
+  await create('bonuses');
+  const fixed = new ActivityService(store, { ...runtime, newId: () => 'same-id' });
+  await fixed.create({ actorId: 'organizer', tournamentId: T1, name: 'Первая', type: 'domino' });
+  await assert.rejects(
+    fixed.create({ actorId: 'organizer', tournamentId: T1, name: 'Вторая', type: 'bonuses' }),
+    (error: unknown) => (error as { code?: string }).code === '23505',
+  );
+  const page = await service.listPublic({ viewerId: null, tournamentId: T1, limit: null, after: null });
+  assert.deepEqual(
+    page.items.map((item) => item.name),
+    ['Бонусы', 'Первая'],
+  );
+});
+
+test('the task reader check rejects an empty actor id', async (t) => {
+  const { store } = await fixture(t);
+  await assert.rejects(
+    store.run((context) => context.requireTaskReader(T1, '')),
+    (error: unknown) => error instanceof StaffError && error.code === 'INVALID_INPUT',
+  );
+});
+
+test('public activity pages are bounded and need an existing tournament', async (t) => {
+  const { service, create } = await fixture(t);
+  const ids = [];
+  for (let index = 0; index < 3; index++) ids.push((await create('crosses')).id);
+  const first = await service.listPublic({ viewerId: null, tournamentId: T1, limit: '2', after: null });
+  assert.equal(first.items.length, 2);
+  assert.ok(first.nextCursor);
+  const second = await service.listPublic({ viewerId: null, tournamentId: T1, limit: '2', after: first.nextCursor });
+  assert.equal(second.nextCursor, null);
+  assert.deepEqual(
+    [...first.items, ...second.items].map((item) => item.id),
+    ids.sort(),
+  );
+  for (const limit of ['0', '-1', '101', '1.5', 'x', '', '1000']) {
+    await assert.rejects(
+      service.listPublic({ viewerId: null, tournamentId: T1, limit, after: null }),
+      isError('INVALID_INPUT'),
+    );
+  }
+  await assert.rejects(
+    service.listPublic({ viewerId: null, tournamentId: T1, limit: null, after: ' ' }),
+    isError('INVALID_INPUT'),
+  );
+  await assert.rejects(
+    service.listPublic({ viewerId: null, tournamentId: ' ', limit: null, after: null }),
+    isError('INVALID_INPUT'),
+  );
+  await assert.rejects(
+    service.listPublic({ viewerId: null, tournamentId: MISSING, limit: null, after: null }),
+    isError('TOURNAMENT_NOT_FOUND'),
+  );
+  assert.deepEqual(await service.listPublic({ viewerId: null, tournamentId: T2, limit: '100', after: null }), {
+    items: [],
+    nextCursor: null,
+  });
+});
+
+test('HTTP adapter hides tasks from the public and trusts only the session principal', async (t) => {
+  const { service } = await fixture(t);
+  const routes = createActivityRoutes(service);
+  const base = `/tournaments/${T1}/activities`;
+  const organizer = { userId: 'organizer' };
+  const author = { userId: 'author' };
+  const body = { name: 'Домино', type: 'domino', actorId: 'author' };
+  assert.equal((await routes({ method: 'POST', url: base, principal: null, body })).status, 401);
+  assert.equal((await routes({ method: 'POST', url: base, principal: author, body })).status, 403);
+  const created = await routes({ method: 'POST', url: base, principal: organizer, body });
+  assert.equal(created.status, 201);
+  const activity = created.body as { id: string; createdBy: string };
+  assert.equal(activity.createdBy, 'organizer');
+  const item = `${base}/${activity.id}`;
+  const summary = await routes({ method: 'GET', url: item, principal: null });
+  assert.deepEqual(Object.keys(summary.body as object).sort(), ['id', 'name', 'status', 'type']);
+  const list = await routes({ method: 'GET', url: `${base}?limit=1`, principal: null });
+  assert.deepEqual(list.body, { items: [summary.body], nextCursor: null });
+  assert.equal((await routes({ method: 'GET', url: `${item}/tasks`, principal: null })).status, 401);
+  assert.equal((await routes({ method: 'GET', url: `${item}/tasks`, principal: { userId: 'jury' } })).status, 403);
+  const write = { method: 'PUT', url: `${item}/tasks/6-6`, body: { ...content, expectedVersion: 1 } };
+  assert.equal((await routes({ ...write, principal: organizer })).status, 403);
+  const written = await routes({ ...write, principal: author });
+  assert.deepEqual(written, { status: 200, body: { code: '6-6', ...content, version: 2 } });
+  assert.equal((await routes({ ...write, principal: author })).status, 409);
+  const swap = { first: '6-6', second: '0-0', firstVersion: 2, secondVersion: 1 };
+  const swapped = await routes({ method: 'POST', url: `${item}/swap`, principal: author, body: swap });
+  assert.equal(swapped.status, 200);
+  const tasks = await routes({ method: 'GET', url: `${item}/tasks`, principal: organizer });
+  const view = tasks.body as { tasks: ActivityTaskDto[] };
+  assert.deepEqual(view.tasks[0], { code: '0-0', ...content, version: 2 });
+});
+
+test('HTTP adapter maps validation and domain errors and rethrows infrastructure failures', async (t) => {
+  const { service } = await fixture(t);
+  const routes = createActivityRoutes(service);
+  const base = `/tournaments/${T1}/activities`;
+  const author = { userId: 'author' };
+  const organizer = { userId: 'organizer' };
+  for (const body of [undefined, null, [], 'text', 42, {}, { name: 'X', type: 'labyrinth' }]) {
+    assert.equal((await routes({ method: 'POST', url: base, principal: organizer, body })).status, 400);
+  }
+  const { id } = (
+    await routes({ method: 'POST', url: base, principal: organizer, body: { name: 'X', type: 'crosses' } })
+  ).body as { id: string };
+  const item = `${base}/${id}`;
+  const statuses = async (method: string, url: string, body?: unknown) =>
+    (await routes({ method, url, principal: author, body })).status;
+  assert.equal(await statuses('PUT', `${item}/tasks/A1`, [1]), 400);
+  assert.equal(await statuses('PUT', `${item}/tasks/F9`, { ...content, expectedVersion: 1 }), 404);
+  assert.equal(await statuses('POST', `${item}/swap`, null), 400);
+  assert.equal(await statuses('GET', `${base}/missing`), 404);
+  assert.equal(await statuses('GET', `/tournaments/missing-tournament/activities`), 404);
+  assert.equal(await statuses('GET', `${base}?limit=0`), 400);
+  for (const url of ['/other', `${item}/swap/A1`, `${item}/unknown`, `${item}/tasks/A1/extra`]) {
+    assert.equal(await statuses('GET', url), 404);
+  }
+  for (const url of [`/tournaments/%XX/activities`, `${base}/%XX`, `${item}/tasks/%XX`]) {
+    assert.equal(await statuses('PUT', url, {}), 400);
+    assert.equal(await statuses('GET', url), 400);
+  }
+  for (const [method, url] of [
+    ['DELETE', base],
+    ['PUT', base],
+    ['POST', item],
+    ['POST', `${item}/tasks`],
+    ['POST', `${item}/tasks/A1`],
+    ['GET', `${item}/tasks/A1`],
+    ['GET', `${item}/swap`],
+  ] as const) {
+    assert.equal(await statuses(method, url), 405);
+  }
+  const fail: ActivityTransaction = {
+    run: async () => {
+      throw new Error('database unavailable');
+    },
+  };
+  const broken = createActivityRoutes(new ActivityService(fail, runtime));
+  await assert.rejects(broken({ method: 'GET', url: item, principal: null }), /database unavailable/);
+  const badStaff: ActivityTransaction = {
+    run: async () => {
+      throw new StaffError('INVALID_INPUT', 'broken integration');
+    },
+  };
+  await assert.rejects(
+    createActivityRoutes(new ActivityService(badStaff, runtime))({
+      method: 'GET',
+      url: `${item}/tasks`,
+      principal: author,
+    }),
+    /broken integration/,
+  );
+});
+
+test('the public activity list checks the tournament without the locking status reader', async (t) => {
+  const { database, create } = await fixture(t);
+  await create('domino');
+  const locking: string[] = [];
+  const service = new ActivityService(
+    new PostgresActivityStore(database, () => ({
+      tournaments: {
+        status: async (id) => {
+          locking.push(id);
+          return 'draft';
+        },
+        visible: async (id) => id === T1,
+      },
+    })),
+    runtime,
+  );
+  assert.equal(
+    (await service.listPublic({ viewerId: null, tournamentId: T1, limit: null, after: null })).items.length,
+    1,
+  );
+  await assert.rejects(
+    service.listPublic({ viewerId: null, tournamentId: MISSING, limit: null, after: null }),
+    isError('TOURNAMENT_NOT_FOUND'),
+  );
+  assert.deepEqual(locking, []);
+});
+
+test('a draft tournament and its activities are hidden from guests and shown to its organizer', async (t) => {
+  const { service, create, tournaments, staff } = await fixture(t);
+  const activity = await create('domino');
+  await tournaments.set(T1, 'draft');
+  await staff.add({ actorId: 'admin', tournamentId: T2, userId: 'jury', roles: ['organizer'] });
+  const list = (viewerId: string | null) =>
+    service.listPublic({ tournamentId: T1, limit: null, after: null, viewerId });
+  const one = (viewerId: string | null) => service.getPublic({ tournamentId: T1, activityId: activity.id, viewerId });
+  for (const viewerId of [null, 'author', 'jury', 'outsider']) {
+    await assert.rejects(list(viewerId), isError('TOURNAMENT_NOT_FOUND'));
+    await assert.rejects(one(viewerId), isError('TOURNAMENT_NOT_FOUND'));
+  }
+  for (const viewerId of ['organizer', 'admin']) {
+    assert.equal((await list(viewerId)).items.length, 1);
+    assert.equal((await one(viewerId)).id, activity.id);
+  }
+  await assert.rejects(list(' '), isError('INVALID_INPUT'));
+  const routes = createActivityRoutes(service);
+  const url = `/tournaments/${T1}/activities`;
+  for (const target of [url, `${url}/${activity.id}`]) {
+    assert.equal((await routes({ method: 'GET', url: target, principal: null })).status, 404);
+    assert.equal((await routes({ method: 'GET', url: target, principal: { userId: 'author' } })).status, 404);
+    assert.equal((await routes({ method: 'GET', url: target, principal: { userId: 'organizer' } })).status, 200);
+  }
+  await tournaments.set(T1, 'registration-opened');
+  assert.equal((await list(null)).items.length, 1);
+});
+
+test('identifiers with a null byte get 400 and a task code with one is an unknown cell', async (t) => {
+  const { service, create } = await fixture(t);
+  const routes = createActivityRoutes(service);
+  const activity = await create('crosses');
+  const base = `/tournaments/${T1}/activities`;
+  for (const url of [
+    '/tournaments/%00/activities',
+    `${base}/%00`,
+    `${base}?after=%00`,
+    `/tournaments/a%00b/activities/${activity.id}`,
+  ]) {
+    assert.equal((await routes({ method: 'GET', url, principal: null })).status, 400, url);
+  }
+  const author = { userId: 'author' };
+  assert.equal((await routes({ method: 'GET', url: `${base}/%00/tasks`, principal: author })).status, 400);
+  const write = { method: 'PUT', principal: author, body: { ...content, expectedVersion: 1 } };
+  assert.equal((await routes({ ...write, url: `${base}/${activity.id}/tasks/A%001` })).status, 404);
+  await assert.rejects(
+    service.create({ actorId: 'organizer', tournamentId: 'a\0b', name: 'X', type: 'crosses' }),
+    isError('INVALID_INPUT'),
+  );
+});

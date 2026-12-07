@@ -5,6 +5,7 @@ export {
   PostgresTournamentRegistration,
   PostgresTournamentStore,
   readPostgresTournamentStatus,
+  readPostgresTournamentVisible,
 } from './infrastructure/postgres-tournament-store.js';
 export { createTournamentRoutes } from './http/tournament-routes.js';
 export type { TournamentHttpRequest, TournamentHttpResponse } from './http/tournament-routes.js';
