@@ -4,13 +4,20 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import pg from 'pg';
 import { request as httpRequest } from 'node:http';
+
 const env = {
   ...process.env,
   DEMO_SERVICE_KEY: randomBytes(32).toString('hex'),
   DEMO_JWT_KEY_BASE64: randomBytes(32).toString('base64'),
   DEMO_POOL_MAX: '1',
 };
+const identityUrl = 'http://127.0.0.1:3001/internal/account';
+const tournamentDatabase = 'postgres://postgres:postgres@127.0.0.1:55435/sapientum_tournament';
+const origins = ['http://127.0.0.1:3000', 'http://127.0.0.1:3002'];
+const contexts = [];
 const children = [];
+const stand = { auth: null, adminToken: '', sessionId: '' };
+
 function start(role, port, overrides = {}) {
   const child = spawn(process.execPath, ['scripts/dev-service.mjs', role], {
     env: { ...env, ...overrides, DEMO_PORT: String(port) },
@@ -27,26 +34,35 @@ function start(role, port, overrides = {}) {
   child.on('error', (error) => console.error(error.message));
   return { child, output: () => output };
 }
+
 async function stop(child) {
   if (child.exitCode !== null || child.signalCode) return;
   const ended = new Promise((resolve) => child.once('exit', resolve));
   child.kill();
   await ended;
 }
+
 async function ready(instance, url, options) {
   for (let i = 0; i < 80; i++) {
     if (instance.child.exitCode !== null) throw new Error(instance.output());
-    try {
-      if ((await fetch(url, { ...options, signal: AbortSignal.timeout(500) })).ok) return;
-    } catch {
-      /* Startup. */
-    }
+    const response = await fetch(url, { ...options, signal: AbortSignal.timeout(500) }).catch(() => null);
+    if (response?.ok) return;
     await delay(100);
   }
   throw new Error('Process not ready: ' + instance.output());
 }
-const origins = ['http://127.0.0.1:3000', 'http://127.0.0.1:3002'];
-const contexts = [];
+
+const identityProbe = {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json', 'X-Service-Key': env.DEMO_SERVICE_KEY },
+  body: JSON.stringify({ id: 'organizer' }),
+};
+
+async function startIdentity(overrides) {
+  stand.auth = start('auth', 3001, overrides);
+  await ready(stand.auth, identityUrl, identityProbe);
+}
+
 async function call(index, path, method = 'GET', body, token = '') {
   const origin = origins[index];
   const response = await fetch(origin + path, {
@@ -62,51 +78,68 @@ async function call(index, path, method = 'GET', body, token = '') {
   });
   return { status: response.status, body: response.status === 204 ? null : await response.json() };
 }
-let adminToken, restoreMember;
-let lockerReady = false;
-const locker = new pg.Client({ connectionString: 'postgres://postgres:postgres@127.0.0.1:55435/sapientum_tournament' });
-const monitor = new pg.Client({
-  connectionString: 'postgres://postgres:postgres@127.0.0.1:55435/sapientum_tournament',
-});
-try {
-  let auth = start('auth', 3001);
-  const authOptions = {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Service-Key': env.DEMO_SERVICE_KEY },
-    body: JSON.stringify({ id: 'organizer' }),
-  };
-  await ready(auth, 'http://127.0.0.1:3001/internal/account', authOptions);
-  assert.equal((await fetch('http://127.0.0.1:3001/internal/account', { method: 'POST' })).status, 403);
-  for (let i = 0; i < 2; i++) {
-    const core = start('tournament', i === 0 ? 3000 : 3002);
-    await ready(core, origins[i] + '/dev/context');
+
+const newTeam = () => ({ name: `Process ${randomUUID()}`, organization: 'Check', leaderName: 'Check' });
+
+async function withTournamentClient(operation) {
+  const client = new pg.Client({ connectionString: tournamentDatabase });
+  await client.connect();
+  try {
+    return await operation(client);
+  } finally {
+    await client.end();
+  }
+}
+
+async function standStarts() {
+  await startIdentity();
+  for (let i = 0; i < origins.length; i++) {
+    await ready(start('tournament', i === 0 ? 3000 : 3002), origins[i] + '/dev/context');
     contexts[i] = (await call(i, '/dev/context')).body;
   }
+}
+
+async function identityRequiresServiceKey() {
+  assert.equal((await fetch(identityUrl, { method: 'POST' })).status, 403);
+  assert.equal(
+    (await fetch(identityUrl, { ...identityProbe, headers: { 'X-Service-Key': 'x'.repeat(64) } })).status,
+    403,
+  );
+}
+
+async function organizerSignsIn() {
   const login = await call(0, '/auth/login', 'POST', {
     login: 'organizer',
     password: 'demo12345',
     deviceLabel: 'Process check',
   });
   assert.equal(login.status, 200);
-  adminToken = login.body.accessToken;
-  const oldChecks = (await call(0, '/auth/sessions?limit=100', 'GET', undefined, adminToken)).body.items;
-  for (const session of oldChecks)
+  stand.adminToken = login.body.accessToken;
+  stand.sessionId = login.body.sessionId;
+  const previous = (await call(0, '/auth/sessions?limit=100', 'GET', undefined, stand.adminToken)).body.items;
+  for (const session of previous)
     if (session.state === 'active' && session.deviceLabel === 'Load check')
-      await call(0, '/auth/sessions/' + session.id, 'DELETE', undefined, adminToken);
-  assert.equal((await call(1, '/dev/registration', 'POST', { open: true }, adminToken)).status, 200);
-  const poolResults = await Promise.all(
+      await call(0, '/auth/sessions/' + session.id, 'DELETE', undefined, stand.adminToken);
+  assert.equal((await call(1, '/dev/registration', 'POST', { open: true }, stand.adminToken)).status, 200);
+}
+
+async function onePoolConnectionDoesNotDeadlock() {
+  const results = await Promise.all(
     Array.from({ length: 8 }, (_, index) =>
-      call(index % 2, '/tournaments/demo/staff', 'POST', { userId: 'leader', roles: ['jury'] }, adminToken),
+      call(index % 2, '/tournaments/demo/staff', 'POST', { userId: 'leader', roles: ['jury'] }, stand.adminToken),
     ),
   );
   assert.ok(
-    poolResults.every((result) => [201, 409].includes(result.status)),
+    results.every((result) => [201, 409].includes(result.status)),
     'One-connection pools must not deadlock on the account directory',
   );
+}
+
+async function utf8SurvivesSingleByteChunks() {
   const unicode = { name: 'Ёжики 🦔 ' + randomUUID(), organization: 'Школа №1', leaderName: 'Иван Иванов' };
   const bytes = Buffer.from(JSON.stringify(unicode));
-  const fragmented = await new Promise((resolve, reject) => {
-    const req = httpRequest(
+  const created = await new Promise((resolve, reject) => {
+    const request = httpRequest(
       origins[0] + '/tournaments/demo/teams',
       {
         method: 'POST',
@@ -114,36 +147,39 @@ try {
           Origin: origins[0],
           'X-CSRF-Token': contexts[0].csrf,
           'Content-Type': 'application/json',
-          Authorization: 'Bearer ' + adminToken,
+          Authorization: 'Bearer ' + stand.adminToken,
         },
       },
-      (res) => {
+      (response) => {
         let raw = '';
-        res.setEncoding('utf8');
-        res.on('data', (chunk) => {
+        response.setEncoding('utf8');
+        response.on('data', (chunk) => {
           raw += chunk;
         });
-        res.on('end', () => resolve({ status: res.statusCode, body: JSON.parse(raw) }));
+        response.on('end', () => resolve({ status: response.statusCode, body: JSON.parse(raw) }));
       },
     );
-    req.on('error', reject);
+    request.on('error', reject);
     (async () => {
       for (const byte of bytes) {
-        req.write(Buffer.from([byte]));
+        request.write(Buffer.from([byte]));
         await delay(1);
       }
-      req.end();
+      request.end();
     })().catch(reject);
   });
-  assert.equal(fragmented.status, 201);
-  for (const key of ['name', 'organization', 'leaderName']) assert.equal(fragmented.body[key], unicode[key]);
-  const badLogin = 'wrong-' + randomUUID();
+  assert.equal(created.status, 201);
+  for (const key of ['name', 'organization', 'leaderName']) assert.equal(created.body[key], unicode[key]);
+}
+
+async function loginAttemptsAreLimited() {
+  const login = 'wrong-' + randomUUID();
   const attempts = [];
   for (let i = 0; i < 11; i++)
     attempts.push(
       (
         await call(0, '/auth/login?check=rate-limit', 'POST', {
-          login: badLogin,
+          login,
           password: 'wrong',
           deviceLabel: 'Throttle check',
         })
@@ -151,7 +187,7 @@ try {
     );
   assert.deepEqual(attempts.slice(0, 10), Array(10).fill(401));
   assert.equal(attempts[10], 429);
-  const saturated = await Promise.all(
+  const parallel = await Promise.all(
     Array.from({ length: 12 }, () =>
       call(0, '/auth/login', 'POST', {
         login: 'parallel-' + randomUUID(),
@@ -160,107 +196,139 @@ try {
       }),
     ),
   );
-  assert.ok(saturated.some((r) => r.status === 429));
-  assert.ok(saturated.every((r) => [401, 429].includes(r.status)));
-  const created = await call(
-    0,
-    '/tournaments/demo/teams',
-    'POST',
-    { name: `Process ${randomUUID()}`, organization: 'Check', leaderName: 'Check' },
-    adminToken,
-  );
+  assert.ok(parallel.some((result) => result.status === 429));
+  assert.ok(parallel.every((result) => [401, 429].includes(result.status)));
+}
+
+async function roleRevocationWaitsForAdmittedConfirmation() {
+  const token = stand.adminToken;
+  const created = await call(0, '/tournaments/demo/teams', 'POST', newTeam(), token);
   assert.equal(created.status, 201);
-  const other = await call(
-    0,
-    '/tournaments/demo/teams',
-    'POST',
-    { name: `Process ${randomUUID()}`, organization: 'Check', leaderName: 'Check' },
-    adminToken,
-  );
-  const member = (await call(0, '/tournaments/demo/staff', 'GET', undefined, adminToken)).body.find(
+  const other = await call(0, '/tournaments/demo/teams', 'POST', newTeam(), token);
+  assert.equal(other.status, 201);
+  const member = (await call(0, '/tournaments/demo/staff', 'GET', undefined, token)).body.find(
     (item) => item.userId === 'organizer',
   );
   assert.ok(member.roles.includes('administrator') && member.roles.includes('organizer'));
-  await locker.connect();
-  lockerReady = true;
-  await monitor.connect();
-  await locker.query('BEGIN');
-  await locker.query('SELECT id FROM teams WHERE id=$1 FOR UPDATE', [created.body.id]);
-  const confirmation = call(0, `/tournaments/demo/teams/${created.body.id}/confirm`, 'POST', {}, adminToken);
-  async function waitLock(granted, mode) {
-    for (let i = 0; i < 100; i++) {
-      const { rows } = await monitor.query(
-        "SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype='advisory' AND classid=hashtext('staff')::oid AND objid=hashtext('demo')::oid AND granted=$1 AND mode=$2) AS present",
-        [granted, mode],
+  let restore = null;
+  let restored = null;
+  await withTournamentClient((locker) =>
+    withTournamentClient(async (monitor) => {
+      async function waitLock(granted, mode) {
+        for (let i = 0; i < 100; i++) {
+          const { rows } = await monitor.query(
+            "SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype='advisory' AND classid=hashtext('staff')::oid AND objid=hashtext('demo')::oid AND granted=$1 AND mode=$2) AS present",
+            [granted, mode],
+          );
+          if (rows[0].present) return;
+          await delay(20);
+        }
+        throw new Error('Expected lock not observed: ' + mode);
+      }
+      await locker.query('BEGIN');
+      try {
+        await locker.query('SELECT id FROM teams WHERE id=$1 FOR UPDATE', [created.body.id]);
+        const confirmation = call(0, `/tournaments/demo/teams/${created.body.id}/confirm`, 'POST', {}, token);
+        await waitLock(true, 'ShareLock');
+        const revocation = call(
+          1,
+          `/tournaments/demo/staff/${member.id}/roles`,
+          'PUT',
+          { roles: ['administrator'], expectedVersion: member.version },
+          token,
+        );
+        await waitLock(false, 'ExclusiveLock');
+        await locker.query('COMMIT');
+        assert.equal((await confirmation).status, 200);
+        const revoked = await revocation;
+        assert.equal(revoked.status, 200);
+        restore = revoked.body;
+      } finally {
+        await locker.query('ROLLBACK').catch(() => {});
+      }
+    }),
+  );
+  try {
+    for (const replica of [0, 1])
+      assert.equal(
+        (await call(replica, `/tournaments/demo/teams/${other.body.id}/confirm`, 'POST', {}, token)).status,
+        403,
       );
-      if (rows[0].present) return;
-      await delay(20);
-    }
-    throw new Error('Expected lock not observed: ' + mode);
+  } finally {
+    restored = await call(
+      1,
+      `/tournaments/demo/staff/${member.id}/roles`,
+      'PUT',
+      { roles: member.roles, expectedVersion: restore.version },
+      token,
+    ).catch((error) => ({ status: error.message }));
   }
-  await waitLock(true, 'ShareLock');
-  const revocation = call(
-    1,
-    `/tournaments/demo/staff/${member.id}/roles`,
-    'PUT',
-    { roles: ['administrator'], expectedVersion: member.version },
-    adminToken,
-  );
-  await waitLock(false, 'ExclusiveLock');
-  await locker.query('COMMIT');
-  assert.equal((await confirmation).status, 200);
-  const revoked = await revocation;
-  assert.equal(revoked.status, 200);
-  restoreMember = revoked.body;
-  assert.equal((await call(0, `/tournaments/demo/teams/${other.body.id}/confirm`, 'POST', {}, adminToken)).status, 403);
-  assert.equal((await call(1, `/tournaments/demo/teams/${other.body.id}/confirm`, 'POST', {}, adminToken)).status, 403);
-  assert.equal(
-    (
-      await call(
-        1,
-        `/tournaments/demo/staff/${member.id}/roles`,
-        'PUT',
-        { roles: member.roles, expectedVersion: revoked.body.version },
-        adminToken,
-      )
-    ).status,
-    200,
-  );
-  restoreMember = null;
-  await stop(auth.child);
+  assert.equal(restored.status, 200, 'organizer role must be restored');
+}
+
+async function identityFailureKeepsPublicPagesAndRestartKeepsSessions() {
+  await stop(stand.auth.child);
   assert.equal((await call(1, '/tournaments/demo/teams')).status, 200);
-  assert.equal((await call(0, '/auth/sessions', 'GET', undefined, adminToken)).status, 503);
-  auth = start('auth', 3001, { DEMO_POOL_MAX: '10' });
-  await ready(auth, 'http://127.0.0.1:3001/internal/account', authOptions);
-  assert.equal((await call(1, '/auth/sessions', 'GET', undefined, adminToken)).status, 200);
-  assert.equal((await call(0, `/auth/sessions/${login.body.sessionId}`, 'DELETE', undefined, adminToken)).status, 204);
-  assert.equal((await call(1, '/auth/sessions', 'GET', undefined, adminToken)).status, 401);
-  const { rows } = await monitor.query(
-    "SELECT to_regclass('auth_sessions') AS sessions, to_regclass('demo_accounts') AS accounts",
+  assert.equal((await call(1, '/tournaments/demo/teams', 'GET', undefined, stand.adminToken)).status, 200);
+  assert.equal((await call(0, '/auth/sessions', 'GET', undefined, stand.adminToken)).status, 503);
+  assert.equal((await call(0, '/tournaments/demo/staff', 'GET', undefined, stand.adminToken)).status, 503);
+  await startIdentity({ DEMO_POOL_MAX: '10' });
+  assert.equal((await call(1, '/auth/sessions', 'GET', undefined, stand.adminToken)).status, 200);
+}
+
+async function logoutOnOneReplicaClosesSessionOnTheOther() {
+  assert.equal((await call(0, `/auth/sessions/${stand.sessionId}`, 'DELETE', undefined, stand.adminToken)).status, 204);
+  assert.equal((await call(1, '/auth/sessions', 'GET', undefined, stand.adminToken)).status, 401);
+  assert.equal((await call(1, '/tournaments/demo/staff', 'GET', undefined, stand.adminToken)).status, 401);
+}
+
+async function tournamentDatabaseHasNoIdentityData() {
+  const { rows } = await withTournamentClient((client) =>
+    client.query("SELECT to_regclass('auth_sessions') AS sessions, to_regclass('demo_accounts') AS accounts"),
   );
   assert.equal(rows[0].sessions, null);
   assert.equal(rows[0].accounts, null);
-  console.log(
-    'Process checks passed: two tournament replicas, role revocation ordering, identity failure/restart, cross-replica logout, isolated data owners.',
-  );
-  for (const urls of [origins.slice(0, 1), origins]) {
+}
+
+async function loadThroughOneAndTwoReplicas() {
+  for (const [urls, sessions] of [
+    [origins.slice(0, 1), 1],
+    [origins, 1],
+    [origins, 3],
+  ]) {
     const load = spawn(process.execPath, ['scripts/load-tournament.mjs'], {
-      env: { ...env, LOAD_URLS: urls.join(',') },
+      env: { ...env, LOAD_URLS: urls.join(','), LOAD_SESSIONS: String(sessions) },
       stdio: 'inherit',
     });
-    const code = await new Promise((resolve) => load.once('exit', resolve));
-    assert.equal(code, 0);
+    assert.equal(await new Promise((resolve) => load.once('exit', resolve)), 0);
   }
+}
+
+const scenarios = [
+  ['stand starts identity and two tournament replicas', standStarts],
+  ['identity rejects calls without the service key', identityRequiresServiceKey],
+  ['organizer signs in through a replica', organizerSignsIn],
+  ['one-connection pools do not deadlock on the account directory', onePoolConnectionDoesNotDeadlock],
+  ['UTF-8 body sent byte by byte is stored exactly', utf8SurvivesSingleByteChunks],
+  ['login attempts are limited per account and in parallel', loginAttemptsAreLimited],
+  ['role revocation waits for an admitted confirmation', roleRevocationWaitsForAdmittedConfirmation],
+  ['identity failure gives 503, restart keeps sessions', identityFailureKeepsPublicPagesAndRestartKeepsSessions],
+  ['logout on one replica closes the session on the other', logoutOnOneReplicaClosesSessionOnTheOther],
+  ['tournament database holds no identity tables', tournamentDatabaseHasNoIdentityData],
+  ['load through one and two replicas, then three sessions of one account', loadThroughOneAndTwoReplicas],
+];
+
+try {
+  for (const [name, scenario] of scenarios) {
+    try {
+      await scenario();
+      console.log(`ok - ${name}`);
+    } catch (error) {
+      console.error(`not ok - ${name}`);
+      throw error;
+    }
+  }
+  console.log(`Process checks passed: ${scenarios.length} scenarios.`);
 } finally {
-  if (lockerReady) await locker.query('ROLLBACK').catch(() => {});
-  if (restoreMember && adminToken)
-    await call(
-      1,
-      `/tournaments/demo/staff/${restoreMember.id}/roles`,
-      'PUT',
-      { roles: ['administrator', 'organizer'], expectedVersion: restoreMember.version },
-      adminToken,
-    ).catch(() => {});
-  await Promise.all([locker.end(), monitor.end()]);
   await Promise.all(children.map(stop));
 }
