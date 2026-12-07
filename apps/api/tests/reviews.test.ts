@@ -74,7 +74,11 @@ async function fixture(t: TestContext) {
   const { database, open } = await testSchema(t, ...migrations);
   const clock = { at: start + 60 * MINUTE };
   const runtime = { newId: randomUUID, now: () => new Date(clock.at).toISOString() };
-  const neighbours = { failing: null as 'tasks' | 'photos' | null, task: null as ReviewTask | null };
+  const neighbours = {
+    failing: null as 'tasks' | 'photos' | null,
+    task: null as ReviewTask | null,
+    emptyTasks: [] as string[],
+  };
   const dependencies: ReviewDependencyFactory = () => ({
     tasks: {
       readTask: async (tournamentId, activityId, taskCode) => {
@@ -85,6 +89,13 @@ async function fixture(t: TestContext) {
           ? { ...activity, statement: `Условие ${taskCode} из ${activityId}`, answer: `Ответ ${taskCode}` }
           : null;
       },
+      filledTasks: async (tournamentId, activityIds) =>
+        tournamentId === T1
+          ? activityIds
+              .filter((activityId) => activities[activityId])
+              .flatMap((activityId) => Array.from({ length: 200 }, (_, i) => ({ activityId, taskCode: `T${i}` })))
+              .filter((task) => !neighbours.emptyTasks.includes(task.taskCode))
+          : [],
     },
     photos: {
       issuePhotoReadLink: async (photoId) => {
@@ -656,6 +667,7 @@ test('the summary pages checked sheets by time and lists sheets held by reviewer
     {
       sheetId: 's001',
       activityId: 'bonuses-1',
+      teamId: 'team-1',
       blankCode: 'B1',
       taskCode: 'T1',
       reviewerId: 'j1',
@@ -665,6 +677,7 @@ test('the summary pages checked sheets by time and lists sheets held by reviewer
     {
       sheetId: 's002',
       activityId: 'bonuses-1',
+      teamId: 'team-1',
       blankCode: 'B2',
       taskCode: 'T2',
       reviewerId: 'j2',
@@ -734,6 +747,64 @@ test('the summary pages checked sheets by time and lists sheets held by reviewer
   const defaultPage = await service.checked(page());
   assert.equal(defaultPage.items.length, 50);
   assert.ok(defaultPage.nextCursor);
+});
+
+test('the summary counts unchecked sheets per activity, held ones and those taken away from their only reviewer', async (t) => {
+  const { database, service, clock, neighbours } = await fixture(t);
+  await enqueue(
+    database,
+    sheet(1),
+    sheet(2),
+    sheet(3),
+    sheet(4, { activityId: 'domino-1' }),
+    sheet(5, { activityId: 'domino-1' }),
+  );
+  assert.deepEqual(await service.pending(page()), {
+    items: [
+      { activityId: 'bonuses-1', waiting: 3, held: 0, revoked: 0, unavailable: 0 },
+      { activityId: 'domino-1', waiting: 2, held: 0, revoked: 0, unavailable: 0 },
+    ],
+    nextCursor: null,
+  });
+  assert.equal(sheetOf(await next(service, 'j1')), 's001');
+  await service.revoke({ actorId: 'org', tournamentId: T1, sheetId: 's001', reviewerId: 'j1' });
+  assert.equal(sheetOf(await next(service, 'j1')), 's002');
+  assert.equal(sheetOf(await next(service, 'j2')), 's001');
+  assert.equal(sheetOf(await verdict(service, 'j2', 's001', 'correct')), 's003');
+  await service.revoke({ actorId: 'org', tournamentId: T1, sheetId: 's003', reviewerId: 'j2' });
+  const first = await service.pending(page('org', '1'));
+  assert.deepEqual(first, {
+    items: [{ activityId: 'bonuses-1', waiting: 2, held: 1, revoked: 1, unavailable: 0 }],
+    nextCursor: 'bonuses-1',
+  });
+  assert.deepEqual(await service.pending(page('org', '1', 'bonuses-1')), {
+    items: [{ activityId: 'domino-1', waiting: 2, held: 0, revoked: 0, unavailable: 0 }],
+    nextCursor: null,
+  });
+  clock.at += 6 * MINUTE;
+  assert.deepEqual((await service.pending(page())).items[0], {
+    activityId: 'bonuses-1',
+    waiting: 2,
+    held: 0,
+    revoked: 1,
+    unavailable: 0,
+  });
+  neighbours.emptyTasks = ['T4'];
+  assert.deepEqual((await service.pending(page())).items[1], {
+    activityId: 'domino-1',
+    waiting: 2,
+    held: 0,
+    revoked: 0,
+    unavailable: 1,
+  });
+  for (const [limit, after] of [
+    ['0', null],
+    ['101', null],
+    [null, ' '],
+  ] as const) {
+    await assert.rejects(service.pending(page('org', limit, after)), isError('INVALID_INPUT'));
+  }
+  for (const actorId of ['j1', 'author']) await assert.rejects(service.pending(page(actorId)), forbidden);
 });
 
 test('a neighbour failure rolls back the lease and the verdict', async (t) => {
@@ -827,6 +898,21 @@ test('the card takes the statement, answer, activity name and type from the acti
     await database.transaction((sql) => new PostgresActivityReviewTasks(sql).readTask(T2, created.id, '4-2')),
     null,
   );
+  assert.deepEqual(
+    (await service.pending(page())).items.map(({ activityId, waiting, unavailable }) => ({
+      activityId,
+      waiting,
+      unavailable,
+    })),
+    [
+      { activityId: created.id, waiting: 2, unavailable: 1 },
+      { activityId: 'missing', waiting: 1, unavailable: 1 },
+    ].sort((a, b) => (a.activityId < b.activityId ? -1 : 1)),
+  );
+  assert.deepEqual(
+    await database.transaction((sql) => new PostgresActivityReviewTasks(sql).filledTasks(T2, [created.id])),
+    [],
+  );
 });
 
 test('storage and domain reject stale verdicts and inconsistent leases', async (t) => {
@@ -892,6 +978,14 @@ test('HTTP adapter trusts only the session principal and maps errors', async (t)
     ['s003'],
   );
   assert.equal((await get(`/tournaments/${T1}/reviews/held`, null)).status, 401);
+  const pending = await get(`/tournaments/${T1}/reviews/pending?limit=5`, 'org');
+  assert.equal(pending.status, 200);
+  assert.deepEqual((pending.body as ReviewPage<{ activityId: string; revoked: number }>).items, [
+    { activityId: 'bonuses-1', waiting: 1, held: 0, revoked: 1, unavailable: 0 },
+    { activityId: 'domino-1', waiting: 1, held: 1, revoked: 0, unavailable: 0 },
+  ]);
+  assert.equal((await get(`/tournaments/${T1}/reviews/pending`, 'j1')).status, 403);
+  assert.equal((await post(`/tournaments/${T1}/reviews/pending`, 'org')).status, 405);
   assert.equal((await get(`/tournaments/${T1}/reviews/checked?limit=0`, 'org')).status, 400);
   assert.equal((await get(`/tournaments/${T1}/reviews/checked?after=missing`, 'org')).status, 400);
   neighbours.task = { activityName: 'Бонусы', activityType: 'bonuses', statement: null, answer: null };

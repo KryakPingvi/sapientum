@@ -1,3 +1,4 @@
+import type { SqlClient } from '../src/infrastructure/postgres.js';
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -14,14 +15,21 @@ import {
   type TournamentTransaction,
 } from '../src/modules/tournaments/index.js';
 import { Tournament } from '../src/modules/tournaments/domain/tournament.js';
+import { PostgresTournamentActivities } from '../src/modules/activities/index.js';
 import { gate, testSchema, waitsForLock } from './database.js';
 
-const migrations = ['001-staff.sql', '002-teams.sql', '005-tournaments.sql', '006-team-blocks.sql'].map((name) =>
-  readFileSync(new URL(`../../migrations/${name}`, import.meta.url), 'utf8'),
-);
+const migrations = [
+  '001-staff.sql',
+  '002-teams.sql',
+  '005-tournaments.sql',
+  '006-team-blocks.sql',
+  '007-activities.sql',
+  '008-activity-status.sql',
+].map((name) => readFileSync(new URL(`../../migrations/${name}`, import.meta.url), 'utf8'));
 const t1 = `t1-${randomUUID()}`;
 const t2 = `t2-${randomUUID()}`;
 const missing = `missing-${randomUUID()}`;
+const tournamentActivities = (sql: SqlClient) => ({ activities: new PostgresTournamentActivities(sql) });
 const runtime = { newId: randomUUID, now: () => new Date().toISOString() };
 const accounts = { exists: async (id: string) => ['admin', 'leader', 'alice', 'bob'].includes(id) };
 const application = {
@@ -38,7 +46,7 @@ const forbidden = (error: unknown) => error instanceof StaffError && error.code 
 
 async function fixture(t: TestContext) {
   const { database, open } = await testSchema(t, ...migrations);
-  const store = new PostgresTournamentStore(database);
+  const store = new PostgresTournamentStore(database, tournamentActivities);
   const service = new TournamentService(store, runtime);
   const staff = new StaffService(new PostgresStaffStore(database), accounts, runtime);
   const bootstrap = new AppointFirstAdministrator(new PostgresStaffStore(database), accounts, runtime);
@@ -90,7 +98,7 @@ test('tournament goes forward through every status and returns only from closed 
     current = status;
   }
   for (const wrong of invalid.finished!) await assert.rejects(move(wrong), isError('INVALID_TRANSITION'));
-  const restarted = new TournamentService(new PostgresTournamentStore(open()), runtime);
+  const restarted = new TournamentService(new PostgresTournamentStore(open(), tournamentActivities), runtime);
   assert.deepEqual(await restarted.getPublic(t1), {
     id: t1,
     name: 'Турнир 5 класса',
@@ -175,7 +183,10 @@ test('concurrent duplicate transitions are serialized by the tournament row lock
     runtime,
   );
   const name = `second-${randomUUID()}`;
-  const second = new TournamentService(new PostgresTournamentStore(open({ application_name: name })), runtime);
+  const second = new TournamentService(
+    new PostgresTournamentStore(open({ application_name: name }), tournamentActivities),
+    runtime,
+  );
   const first = paused.changeStatus({
     actorId: 'admin',
     tournamentId: t1,
@@ -239,7 +250,10 @@ test('closing registration waits for an admitted team application, later applica
   const submissionResult = Promise.allSettled([submission]);
   await admitted.opened;
   const name = `closing-${randomUUID()}`;
-  const organizer = new TournamentService(new PostgresTournamentStore(open({ application_name: name })), runtime);
+  const organizer = new TournamentService(
+    new PostgresTournamentStore(open({ application_name: name }), tournamentActivities),
+    runtime,
+  );
   const closing = organizer.changeStatus({
     actorId: 'admin',
     tournamentId: t1,
@@ -280,7 +294,10 @@ test('status reader for other modules holds the status until commit and reports 
   const readingResult = Promise.allSettled([reading]);
   await read.opened;
   const name = `finishing-${randomUUID()}`;
-  const organizer = new TournamentService(new PostgresTournamentStore(open({ application_name: name })), runtime);
+  const organizer = new TournamentService(
+    new PostgresTournamentStore(open({ application_name: name }), tournamentActivities),
+    runtime,
+  );
   const finishing = organizer.changeStatus({
     actorId: 'admin',
     tournamentId: t1,

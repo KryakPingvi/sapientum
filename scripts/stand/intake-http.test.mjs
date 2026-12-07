@@ -116,7 +116,7 @@ test('an upload over 3 MB is answered 413 after reading just past the limit and 
     headers: { Authorization: `Bearer ${await ticket('sheet-2')}` },
     total: LIMIT,
   });
-  assert.equal(exact.status, 201);
+  assert.equal(exact.status, 201, JSON.stringify({ ...exact, body: undefined, headers: undefined }));
   assert.equal(repository.photos.get('sheet-2').bytes.length, LIMIT);
 });
 

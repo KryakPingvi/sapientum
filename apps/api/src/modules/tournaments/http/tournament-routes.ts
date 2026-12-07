@@ -20,6 +20,7 @@ const ERROR_STATUS = {
   ALREADY_EXISTS: 409,
   INVALID_TRANSITION: 409,
   VERSION_CONFLICT: 409,
+  ACTIVITIES_RUNNING: 409,
 } as const;
 
 export function createTournamentRoutes(service: TournamentService) {

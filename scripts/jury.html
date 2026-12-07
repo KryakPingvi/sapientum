@@ -164,6 +164,7 @@
       gap: 12px;
       outline: none;
     }
+    #login[hidden],
     #check[hidden],
     #card[hidden],
     #empty[hidden],
@@ -274,6 +275,25 @@
       grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
       gap: 10px;
     }
+    #summary > section.wide {
+      grid-column: 1 / -1;
+    }
+    #pending .row {
+      grid-template-columns: minmax(0, 1fr) repeat(3, minmax(5.5em, auto));
+    }
+    #pending .row span:not(:first-child) {
+      text-align: right;
+    }
+    #pending .row.alone {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    #pending .row.alone span {
+      text-align: left;
+      font-weight: 400;
+    }
+    #pending .row .late {
+      font-weight: 600;
+    }
     #summary > section {
       min-height: 0;
       display: flex;
@@ -327,6 +347,22 @@
         padding-left: 10px;
         padding-right: 10px;
       }
+      #pending .row {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+      }
+      #pending .row > span:first-child {
+        grid-column: 1 / -1;
+      }
+      #pending .row span:not(:first-child) {
+        text-align: left;
+      }
+      #checked .row {
+        grid-template-columns: auto minmax(0, 1fr) auto;
+      }
+      #checked .row > span:nth-child(3) {
+        grid-column: 1 / -1;
+        grid-row: 2;
+      }
       #card,
       #summary {
         grid-template-columns: minmax(0, 1fr);
@@ -348,7 +384,10 @@
   </style>
   <header>
     <h1>Проверка бланков</h1>
-    <form id="login">
+    <nav class="hint links" aria-label="Другие страницы турнира">
+      <a data-page="/results">Таблица и итоги</a> · <a data-page="/phone">Телефон представителя</a>
+    </nav>
+    <form id="login" hidden>
       <select id="account" aria-label="Аккаунт">
         <option>jury</option>
         <option>organizer</option></select
@@ -360,10 +399,10 @@
         autocomplete="current-password"
       /><button>Войти</button>
     </form>
-    <span id="identity" class="hint">Без входа</span>
+    <span id="identity" class="hint">Восстанавливаем вход…</span><button id="logout" hidden>Выйти</button>
     <div class="tabs" role="tablist">
       <button id="tab-review" role="tab" aria-selected="true">Проверка</button
-      ><button id="tab-summary" role="tab" aria-selected="false">Сводка организатора</button>
+      ><button id="tab-summary" role="tab" aria-selected="false" hidden>Сводка организатора</button>
     </div>
   </header>
   <main>
@@ -415,6 +454,17 @@
       </section>
     </div>
     <div id="summary" hidden>
+      <section class="wide">
+        <div class="bar">
+          <h2>Ждут проверки</h2>
+          <button id="load-pending">Обновить</button>
+        </div>
+        <p class="hint">
+          «Забраны» — бланки, которые организатор забрал у проверяющего: тому они больше не придут. Если других
+          проверяющих нет, такой бланк никто не получит.
+        </p>
+        <div id="pending"></div>
+      </section>
       <section>
         <div class="bar">
           <h2>На руках у проверяющих</h2>
@@ -435,12 +485,16 @@
   <script>
     const tournament = new URLSearchParams(location.search).get('tournament') || 'game';
     const tournamentPath = '/tournaments/' + encodeURIComponent(tournament);
+    for (const link of document.querySelectorAll('a[data-page]'))
+      link.href = link.dataset.page + '?tournament=' + encodeURIComponent(tournament);
     const base = tournamentPath + '/reviews';
     let token = '',
       csrf = '',
       intakeUrls = [],
       photoTimer = 0,
       card = null,
+      sessionId = '',
+      refreshing = null,
       pending = null,
       busy = false,
       queueEmpty = false,
@@ -449,6 +503,8 @@
     const PHOTO_TIMEOUT_MS = 10_000;
     const LABEL = { correct: 'Верно', wrong: 'Неверно' };
     const activityTypes = new Map();
+    const activityNames = new Map();
+    const teamNames = new Map();
     function sheetCodes(type, blankCode, taskCode) {
       if (type === 'domino')
         return [
@@ -476,6 +532,9 @@
       UNAUTHENTICATED: 'Сессия закончилась. Войдите заново.',
       INVALID_INPUT: 'Проверьте фильтр: в списках не больше 200 команд и 100 кодов задач.',
       NOT_FOUND: 'Бланк не найден в очереди турнира.',
+      SESSION_LIMIT:
+        'С этого аккаунта открыто слишком много сессий. Нажмите «Выйти» на других устройствах или закройте лишние сессии в разделе «Мои сессии» главной страницы стенда.',
+      LOGIN_THROTTLED: 'Слишком много попыток входа. Подождите минуту и попробуйте снова.',
     };
 
     class HttpError extends Error {
@@ -495,7 +554,7 @@
       return 'Нет связи с сервером.';
     }
 
-    async function call(path, method = 'GET', body) {
+    async function call(path, method = 'GET', body, retry = true) {
       const headers = { 'X-CSRF-Token': csrf };
       if (token) headers.Authorization = 'Bearer ' + token;
       if (body !== undefined) headers['Content-Type'] = 'application/json';
@@ -504,9 +563,58 @@
         headers,
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       });
+      if (response.status === 401 && retry && token && path !== '/auth/refresh') {
+        if (await restoreSession()) return call(path, method, body, false);
+        signedOut();
+      }
       const data = response.status === 204 ? null : await response.json().catch(() => null);
       if (!response.ok) throw new HttpError(response.status, data && data.code);
       return data;
+    }
+
+    function subject(accessToken) {
+      try {
+        const payload = accessToken.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+        return JSON.parse(decodeURIComponent(escape(atob(payload)))).sub || '';
+      } catch {
+        return '';
+      }
+    }
+    function signedIn(data) {
+      token = data.accessToken;
+      sessionId = data.sessionId;
+      $('identity').textContent = 'Вход: ' + (subject(token) || 'восстановлен');
+      $('login').hidden = true;
+      $('logout').hidden = false;
+    }
+    function signedOut() {
+      token = '';
+      sessionId = '';
+      card = null;
+      $('identity').textContent = 'Без входа';
+      $('login').hidden = false;
+      $('logout').hidden = true;
+      $('tab-summary').hidden = true;
+      selectTab(false);
+      showEmpty('Войдите под учёткой жюри', 'После входа здесь появится первый бланк.');
+    }
+    function restoreSession() {
+      refreshing ??= call('/auth/refresh', 'POST', undefined, false)
+        .then((data) => {
+          signedIn(data);
+          return true;
+        })
+        .catch(() => false)
+        .finally(() => {
+          refreshing = null;
+        });
+      return refreshing;
+    }
+    async function startWork(login) {
+      say('');
+      const summary = await checkSummaryRight();
+      if (summary && login === 'organizer') selectTab(true);
+      else await takeNext();
     }
 
     function chosenTeams() {
@@ -807,7 +915,18 @@
         const page = await call(base + '/checked?limit=20' + (after ? '&after=' + encodeURIComponent(after) : ''));
         $('checked').replaceChildren();
         for (const item of page.items) {
-          row($('checked'), [[time(item.checkedAt)], [item.reviewerId], [sheetText(item)], [LABEL[item.verdict]]]);
+          row($('checked'), [
+            [time(item.checkedAt)],
+            [item.reviewerId],
+            [
+              (activityNames.get(item.activityId) || item.activityId) +
+                ' · ' +
+                (teamNames.get(item.teamId) || item.teamId) +
+                ' · ' +
+                sheetText(item),
+            ],
+            [LABEL[item.verdict]],
+          ]);
         }
         if (!page.items.length) $('checked').textContent = 'Проверенных бланков пока нет.';
         if (page.nextCursor) button($('checked'), 'Следующая страница', () => checkedList(page.nextCursor));
@@ -815,8 +934,55 @@
         $('checked').textContent = explain(error);
       }
     }
+    async function pendingList() {
+      try {
+        const page = await call(base + '/pending?limit=100');
+        $('pending').replaceChildren();
+        if (page.items.length)
+          row($('pending'), [['Активность'], ['ждут'], ['на руках'], ['забраны']]).classList.add('hint');
+        for (const item of page.items) {
+          row($('pending'), [
+            [activityNames.get(item.activityId) || item.activityId],
+            [String(item.waiting)],
+            [String(item.held)],
+            [String(item.revoked), item.revoked ? 'late' : ''],
+          ]);
+          if (item.unavailable)
+            row($('pending'), [
+              [
+                (activityNames.get(item.activityId) || item.activityId) +
+                  ': бланков на задачи без формулировки или ответа: ' +
+                  item.unavailable +
+                  '. Их не получит никто: у задачи нет формулировки или ответа.',
+                'late',
+              ],
+            ]).classList.add('alone');
+        }
+        if (!page.items.length) $('pending').textContent = 'Непроверенных бланков нет.';
+        if (page.nextCursor) row($('pending'), [['Показаны первые 100 активностей.']]);
+      } catch (error) {
+        if (error instanceof HttpError && error.status === 403) return hideSummary();
+        $('pending').textContent = explain(error);
+      }
+    }
     $('load-held').onclick = heldList;
     $('load-checked').onclick = () => checkedList();
+    $('load-pending').onclick = pendingList;
+
+    function hideSummary() {
+      $('tab-summary').hidden = true;
+      if (!$('summary').hidden) selectTab(false);
+    }
+    async function checkSummaryRight() {
+      try {
+        await call(base + '/pending?limit=1');
+        $('tab-summary').hidden = false;
+        return true;
+      } catch (error) {
+        if (error instanceof HttpError && error.status === 403) hideSummary();
+        return false;
+      }
+    }
 
     function selectTab(summary) {
       $('tab-review').setAttribute('aria-selected', String(!summary));
@@ -825,6 +991,7 @@
       $('check').hidden = summary;
       $('summary').hidden = !summary;
       if (summary) {
+        pendingList();
         heldList();
         checkedList();
       }
@@ -837,6 +1004,7 @@
         const page = await call(tournamentPath + '/activities?limit=100');
         for (const activity of page.items) {
           activityTypes.set(activity.id, activity.type);
+          activityNames.set(activity.id, activity.name);
           const option = document.createElement('option');
           option.value = activity.id;
           option.textContent = activity.name;
@@ -870,6 +1038,7 @@
         const label = document.createElement('label');
         const box = Object.assign(document.createElement('input'), { type: 'checkbox', value: team.id });
         box.dataset.name = team.name;
+        teamNames.set(team.id, team.name);
         box.onchange = describeTeams;
         label.append(box, team.name);
         $('teams').append(label);
@@ -891,13 +1060,28 @@
           password: $('password').value,
           deviceLabel: 'Рабочее место жюри',
         });
-        token = data.accessToken;
-        $('identity').textContent = 'Вход: ' + $('account').value;
-        say('');
-        if ($('account').value === 'organizer') selectTab(true);
-        else await takeNext();
+        signedIn(data);
+        await startWork($('account').value);
       } catch (error) {
         say(error instanceof HttpError && error.status === 401 ? 'Неверный логин или пароль.' : explain(error), true);
+      }
+    };
+
+    $('logout').onclick = async () => {
+      try {
+        const close = () => call('/auth/sessions/' + encodeURIComponent(sessionId), 'DELETE', undefined, false);
+        await close().catch(async (error) => {
+          if (!(error instanceof HttpError && error.status === 401) || !(await restoreSession())) throw error;
+          await close();
+        });
+        signedOut();
+        say('Вы вышли, вход в этом браузере закрыт.');
+      } catch (error) {
+        if (error instanceof HttpError && error.status === 401) {
+          signedOut();
+          return;
+        }
+        say(explain(error), true);
       }
     };
 
@@ -912,7 +1096,14 @@
       } catch {
         say('Стенд недоступен: страница работает только с запущенным сервером.', true);
       }
-      await Promise.all([activities(), teams()]);
+      if (await restoreSession()) {
+        await Promise.all([activities(), teams()]);
+        await startWork(subject(token));
+      } else {
+        signedOut();
+        say('');
+        await Promise.all([activities(), teams()]);
+      }
     })();
   </script>
 </html>

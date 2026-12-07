@@ -2,6 +2,7 @@ import {
   REVIEW_TEAM_SHEETS_LIMIT,
   type CheckedReviewDto,
   type HeldReviewDto,
+  type PendingReviewDto,
   type ReviewVerdict,
   type TeamSheetVerdictDto,
 } from '@sapientum/contracts/reviews';
@@ -14,6 +15,7 @@ import type {
   ReviewQueue,
   ReviewRepository,
   ReviewSummaryReader,
+  ReviewTaskKey,
   ReviewTaskReader,
   ReviewTransaction,
   ReviewVerdictReader,
@@ -165,6 +167,7 @@ class PostgresReviewSummary implements ReviewSummaryReader {
     return rows.map((row) => ({
       sheetId: row.sheet_id,
       activityId: row.activity_id,
+      teamId: row.team_id,
       blankCode: row.blank_code,
       taskCode: row.task_code,
       reviewerId: row.reviewer_id!,
@@ -188,6 +191,47 @@ class PostgresReviewSummary implements ReviewSummaryReader {
       leasedAt: row.leased_at!.toISOString(),
       leaseExpiresAt: row.lease_expires_at!.toISOString(),
     }));
+  }
+
+  async pending(
+    tournamentId: string,
+    now: string,
+    limit: number,
+    after: string | null,
+  ): Promise<readonly Omit<PendingReviewDto, 'unavailable'>[]> {
+    const { rows } = await this.sql.query<{ activity_id: string; waiting: number; held: number; revoked: number }>(
+      `SELECT r.activity_id, count(*)::int AS waiting,
+         count(*) FILTER (WHERE r.lease_expires_at > $2)::int AS held,
+         count(*) FILTER (WHERE (r.lease_expires_at IS NULL OR r.lease_expires_at <= $2)
+           AND EXISTS (SELECT 1 FROM review_revocations v WHERE v.sheet_id = r.sheet_id))::int AS revoked
+       FROM review_items r
+       WHERE r.tournament_id = $1 AND r.verdict IS NULL AND ($3::text IS NULL OR r.activity_id > $3)
+       GROUP BY r.activity_id ORDER BY r.activity_id LIMIT $4`,
+      [tournamentId, now, after, limit],
+    );
+    return rows.map((row) => ({
+      activityId: row.activity_id,
+      waiting: row.waiting,
+      held: row.held,
+      revoked: row.revoked,
+    }));
+  }
+
+  async unavailable(
+    tournamentId: string,
+    activityIds: readonly string[],
+    filled: readonly ReviewTaskKey[],
+  ): Promise<readonly { activityId: string; unavailable: number }[]> {
+    const { rows } = await this.sql.query<{ activityId: string; unavailable: number }>(
+      `SELECT r.activity_id AS "activityId", count(*)::int AS unavailable FROM review_items r
+       WHERE r.tournament_id = $1 AND r.verdict IS NULL AND r.activity_id = ANY($2::text[])
+         AND NOT EXISTS (
+           SELECT 1 FROM unnest($3::text[], $4::text[]) AS f(activity_id, task_code)
+           WHERE f.activity_id = r.activity_id AND f.task_code = r.task_code)
+       GROUP BY r.activity_id`,
+      [tournamentId, activityIds, filled.map((task) => task.activityId), filled.map((task) => task.taskCode)],
+    );
+    return rows;
   }
 }
 

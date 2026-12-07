@@ -1,3 +1,4 @@
+import type { SqlClient } from '../src/infrastructure/postgres.js';
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -18,6 +19,7 @@ import {
   PostgresActivityResults,
   PostgresActivityReviewTasks,
   PostgresActivityStore,
+  PostgresTournamentActivities,
   type ActivityDependencyFactory,
 } from '../src/modules/activities/index.js';
 import {
@@ -52,6 +54,7 @@ const migrations = [
   '013-results.sql',
   '014-sheet-activity-finished.sql',
 ].map((name) => readFileSync(new URL(`../../migrations/${name}`, import.meta.url), 'utf8'));
+const tournamentActivities = (sql: SqlClient) => ({ activities: new PostgresTournamentActivities(sql) });
 const runtime = { newId: randomUUID, now: () => new Date().toISOString() };
 const accounts = { exists: async () => true };
 const photos = { issuePhotoReadLink: async (photoId: string) => `https://photos.test/${photoId}` };
@@ -83,7 +86,7 @@ async function fixture(t: TestContext) {
   await staff.add({ actorId: 'admin', tournamentId, userId: 'author', roles: ['author'] });
   for (const jury of ['jury', 'jury2'])
     await staff.add({ actorId: 'admin', tournamentId, userId: jury, roles: ['jury'] });
-  const tournaments = new TournamentService(new PostgresTournamentStore(database), runtime);
+  const tournaments = new TournamentService(new PostgresTournamentStore(database, tournamentActivities), runtime);
   await tournaments.createDraft({ id: tournamentId, name: 'Турнир' });
   let version = 1;
   const move = async (status: string) => {

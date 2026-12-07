@@ -3,6 +3,7 @@ import type { PostgresDatabase, SqlClient } from '../../../infrastructure/postgr
 import { StaffError, requirePostgresStaffPermission } from '../../staff/index.js';
 import type { TournamentDirectory } from '../../teams/index.js';
 import type {
+  TournamentActivities,
   TournamentContext,
   TournamentJournal,
   TournamentRepository,
@@ -137,14 +138,20 @@ class PostgresTournamentJournal implements TournamentJournal {
   }
 }
 
+export type TournamentDependencyFactory = (sql: SqlClient) => { activities: TournamentActivities };
+
 export class PostgresTournamentStore implements TournamentTransaction {
-  constructor(private readonly database: PostgresDatabase) {}
+  constructor(
+    private readonly database: PostgresDatabase,
+    private readonly dependencies: TournamentDependencyFactory,
+  ) {}
 
   run<T>(operation: (context: TournamentContext) => Promise<T>): Promise<T> {
     return this.database.transaction((sql) =>
       operation({
         tournaments: new PostgresTournamentRepository(sql),
         journal: new PostgresTournamentJournal(sql),
+        ...this.dependencies(sql),
         requireOrganizer: (tournamentId, actorId) =>
           requirePostgresStaffPermission(sql, tournamentId, actorId, 'tournament.manage'),
         visible: (tournamentId, viewerId) => readPostgresTournamentVisible(sql, tournamentId, viewerId),

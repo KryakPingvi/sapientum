@@ -1,3 +1,4 @@
+import type { SqlClient } from '../src/infrastructure/postgres.js';
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -10,6 +11,7 @@ import {
   ActivityError,
   ActivityService,
   PostgresActivityStore,
+  PostgresTournamentActivities,
   createActivityRoutes,
   type ActivityDependencyFactory,
   type ActivityTransaction,
@@ -17,6 +19,7 @@ import {
 import type { TournamentStatus } from '@sapientum/contracts/tournaments';
 import {
   PostgresTournamentStore,
+  TournamentError,
   TournamentService,
   readPostgresTournamentStatus,
   readPostgresTournamentVisible,
@@ -32,6 +35,7 @@ const migrations = [
   '008-activity-status.sql',
   '012-activity-finish-bonuses.sql',
 ].map((name) => readFileSync(new URL(`../../migrations/${name}`, import.meta.url), 'utf8'));
+const tournamentActivities = (sql: SqlClient) => ({ activities: new PostgresTournamentActivities(sql) });
 const runtime = { newId: randomUUID, now: () => new Date().toISOString() };
 const people = ['admin', 'organizer', 'author', 'second-author', 'jury', 'representative', 'outsider'];
 const accounts = { exists: async (id: string) => people.includes(id) };
@@ -205,7 +209,19 @@ test('only an organizer of an existing, unfinished tournament creates activities
   const created = await service.create({ ...input, actorId: 'organizer' });
   assert.equal(created.name, 'Бонусы');
   const page = await service.listPublic({ viewerId: null, tournamentId: T1, limit: null, after: null });
-  assert.deepEqual(page.items, [{ id: created.id, name: 'Бонусы', type: 'bonuses', status: 'draft' }]);
+  const [card] = page.items;
+  assert.deepEqual(
+    { ...card, blankCodes: card?.blankCodes.slice(0, 7), taskCodes: card?.taskCodes.slice(0, 9) },
+    {
+      id: created.id,
+      name: 'Бонусы',
+      type: 'bonuses',
+      status: 'draft',
+      blankCodes: ['+2/1', '+2/2', '+2/3', '+2/4', '+2/5', '+2/6', '+3/1'],
+      taskCodes: ['3-1', '3-2', '3-3', '3-4', '3-5', '3-6', '3-7', '3-8', '4-1'],
+    },
+  );
+  assert.deepEqual([card?.blankCodes.length, card?.blankCodes.at(-1), card?.taskCodes.length], [24, 'x4/2', 24]);
 });
 
 test('the database rejects a task cell outside the set of the activity type', async (t) => {
@@ -336,7 +352,15 @@ test('statements and answers are visible only to an author or organizer of this 
   }
   await staff.add({ actorId: 'admin', tournamentId: T2, userId: 'jury', roles: ['author', 'organizer'] });
   await assert.rejects(service.getWithTasks({ ...target, actorId: 'jury' }), forbidden);
-  const summary = { id: activity.id, name: 'Бонусы', type: 'crosses', status: 'draft' };
+  const cells = [...'ABCDE'].flatMap((row) => [1, 2, 3, 4, 5].map((column) => row + column));
+  const summary = {
+    id: activity.id,
+    name: 'Бонусы',
+    type: 'crosses',
+    status: 'draft',
+    blankCodes: ['answer'],
+    taskCodes: cells,
+  };
   assert.deepEqual(await service.getPublic({ ...target, viewerId: null }), summary);
   assert.deepEqual((await service.listPublic({ viewerId: null, tournamentId: T1, limit: null, after: null })).items, [
     summary,
@@ -545,7 +569,14 @@ test('HTTP adapter hides tasks from the public and trusts only the session princ
   assert.equal(activity.createdBy, 'organizer');
   const item = `${base}/${activity.id}`;
   const summary = await routes({ method: 'GET', url: item, principal: null });
-  assert.deepEqual(Object.keys(summary.body as object).sort(), ['id', 'name', 'status', 'type']);
+  assert.deepEqual(Object.keys(summary.body as object).sort(), [
+    'blankCodes',
+    'id',
+    'name',
+    'status',
+    'taskCodes',
+    'type',
+  ]);
   const list = await routes({ method: 'GET', url: `${base}?limit=1`, principal: null });
   assert.deepEqual(list.body, { items: [summary.body], nextCursor: null });
   assert.equal((await routes({ method: 'GET', url: `${item}/tasks`, principal: null })).status, 401);
@@ -964,7 +995,7 @@ test('HTTP adapter changes status and reads the journal for the session principa
   assert.equal((await routes({ method: 'GET', url: `${item}/status`, principal: author })).status, 405);
 });
 
-test('activity launch and tournament status change wait for each other on the tournament row', async (t) => {
+test('a tournament finish waits for an admitted activity launch and is refused while the activity runs', async (t) => {
   const { database, open, service, store, create, tournaments } = await fixture(t);
   const version = async () =>
     (
@@ -1007,7 +1038,10 @@ test('activity launch and tournament status change wait for each other on the to
   const launchResult = Promise.allSettled([launch]);
   await read.opened;
   const finishing = `finishing-${randomUUID()}`;
-  const organizer = new TournamentService(new PostgresTournamentStore(open({ application_name: finishing })), runtime);
+  const organizer = new TournamentService(
+    new PostgresTournamentStore(open({ application_name: finishing }), tournamentActivities),
+    runtime,
+  );
   const finish = organizer.changeStatus({
     actorId: 'organizer',
     tournamentId: T1,
@@ -1022,15 +1056,18 @@ test('activity launch and tournament status change wait for each other on the to
     await Promise.all([launchResult, finishResult]);
   }
   assert.equal((await launch).status, 'running');
-  assert.equal((await finish).status, 'finished');
-  await assert.rejects(service.changeStatus(second), isError('TOURNAMENT_NOT_STARTED'));
-  await tournaments.set(T1, 'started');
+  await assert.rejects(
+    finish,
+    (error: unknown) => error instanceof TournamentError && error.code === 'ACTIVITIES_RUNNING',
+  );
+  assert.equal(await database.transaction((sql) => readPostgresTournamentStatus(sql, T1)), 'started');
+  await service.changeStatus({ ...first, status: 'finished' });
   const appended = gate();
   const hold = gate();
   const pausedFinish = new TournamentService(
     {
       run: (operation) =>
-        new PostgresTournamentStore(database).run((context) =>
+        new PostgresTournamentStore(database, tournamentActivities).run((context) =>
           operation({
             ...context,
             journal: {
@@ -1133,6 +1170,8 @@ test('author sets the bonus set of a bonuses activity only while it is a draft',
   assert.deepEqual(changed.bonuses, bonuses);
   assert.equal(changed.tasks.length, 24);
   assert.deepEqual((await service.getWithTasks(target)).bonuses, bonuses);
+  const card = await service.getPublic({ ...target, viewerId: null });
+  assert.deepEqual(card.blankCodes, ['+1/1', '+1/2', '+1/3', 'x2/1']);
   const domino = await create('domino');
   assert.equal(domino.bonuses, null);
   await assert.rejects(service.setBonuses({ ...target, activityId: domino.id, bonuses }), isError('INVALID_INPUT'));
