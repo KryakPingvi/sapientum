@@ -1,11 +1,15 @@
-import type { TeamFilter } from '@sapientum/contracts/teams';
-import type { Team } from '../domain/team.js';
+import type { ActiveTeamBlockDto, TeamBlockDto, TeamFilter } from '@sapientum/contracts/teams';
+import type { Team, TeamBlockRelease } from '../domain/team.js';
 
 export interface TeamRepository {
   insert(team: Team): Promise<void>;
   findById(tournamentId: string, teamId: string): Promise<Team | null>;
+  findForUpdate(tournamentId: string, teamId: string): Promise<Team | null>;
   confirm(team: Team): Promise<void>;
+  insertBlock(team: Team, block: TeamBlockDto): Promise<void>;
+  closeBlock(team: Team, release: TeamBlockRelease): Promise<void>;
   list(tournamentId: string, status: TeamFilter, limit: number, after: string | null): Promise<readonly Team[]>;
+  activeBlocks(tournamentId: string, limit: number, after: string | null): Promise<readonly ActiveTeamBlockDto[]>;
 }
 
 export interface TeamAccountDirectory {

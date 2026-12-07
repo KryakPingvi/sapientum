@@ -8,7 +8,10 @@ export class TeamError extends Error {
       | 'TOURNAMENT_FINISHED'
       | 'NOT_FOUND'
       | 'DUPLICATE_NAME'
-      | 'ALREADY_CONFIRMED',
+      | 'ALREADY_CONFIRMED'
+      | 'NOT_CONFIRMED'
+      | 'ALREADY_BLOCKED'
+      | 'NOT_BLOCKED',
     message: string,
   ) {
     super(message);

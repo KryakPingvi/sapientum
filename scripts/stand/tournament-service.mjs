@@ -60,7 +60,7 @@ function teamsModule(database, accounts, runtime) {
     runtime,
   );
   return {
-    migrations: ['002-teams.sql'],
+    migrations: ['002-teams.sql', '006-team-blocks.sql'],
     routes: [[/^\/tournaments\/[^/]+\/teams(?:\/|$)/, createTeamRoutes(teams)]],
   };
 }
