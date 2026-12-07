@@ -415,6 +415,7 @@ async function roleRevocationWaitsForAdmittedConfirmation() {
 async function identityFailureKeepsPublicPagesAndRestartKeepsSessions() {
   await stop(stand.auth.child);
   assert.equal((await call(1, '/tournaments/demo/teams')).status, 200);
+  assert.equal((await call(1, '/tournaments/demo/teams', 'GET', undefined, stand.adminToken)).status, 200);
   assert.equal((await call(0, '/auth/sessions', 'GET', undefined, stand.adminToken)).status, 503);
   assert.equal((await call(0, '/tournaments/demo/staff', 'GET', undefined, stand.adminToken)).status, 503);
   await startIdentity({ DEMO_POOL_MAX: '10' });

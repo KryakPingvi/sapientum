@@ -38,8 +38,9 @@ export function withSessionAuthentication(
     } catch (error) {
       if (error instanceof SessionError && error.code === 'UNAUTHENTICATED')
         return { status: 401, body: { code: error.code } };
-      if (error instanceof IdentityUnavailableError) return { status: 503, body: { code: error.code } };
-      throw error;
+      if (!(error instanceof IdentityUnavailableError)) throw error;
+      const response = await handler({ ...request, principal: null });
+      return response.status === 401 ? { status: 503, body: { code: error.code } } : response;
     }
     return handler({ ...request, principal });
   };
