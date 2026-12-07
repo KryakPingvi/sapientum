@@ -54,6 +54,7 @@ const migrations = [
   '015-labyrinth.sql',
   '013-results.sql',
   '014-sheet-activity-finished.sql',
+  '016-sheet-photo-conflict.sql',
 ].map((name) => readFileSync(new URL(`../../migrations/${name}`, import.meta.url), 'utf8'));
 const tournamentActivities = (sql: SqlClient) => ({ activities: new PostgresTournamentActivities(sql) });
 const runtime = { newId: randomUUID, now: () => new Date().toISOString() };

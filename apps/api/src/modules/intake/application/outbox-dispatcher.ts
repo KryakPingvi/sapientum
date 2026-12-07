@@ -38,7 +38,7 @@ export class OutboxDispatcher {
   private async deliver(entry: OutboxEntry): Promise<'accepted' | 'rejected' | 'failed'> {
     let outcome: 'accepted' | 'rejected';
     try {
-      outcome = await this.tournament.photoReady(entry.sheetId, entry.photoId, entry.uploadedAt);
+      outcome = await this.tournament.photoReady(entry.sheetId, entry.photoId, entry.uploadedAt, this.clock());
     } catch (error) {
       await this.outbox.postpone(entry.photoId, describe(error));
       return 'failed';

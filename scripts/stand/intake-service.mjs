@@ -10,10 +10,13 @@ import {
   createIntakeRoutes,
 } from '../../apps/api/dist/src/modules/intake/index.js';
 
-export async function createIntakeService(database, { sheetKey, issuer, tournamentUrls, serviceKey }) {
+export async function createIntakeService(
+  database,
+  { sheetKey, issuer, tournamentUrls, serviceKey, clockShiftMs = 0 },
+) {
   await migrate(database, ['010-intake.sql']);
   const store = new PostgresIntakeStore(database);
-  const now = () => new Date();
+  const now = () => new Date(Date.now() + clockShiftMs);
   const intake = new IntakeService(store, new JoseIntakeTokens(sheetKey, issuer), { newId: randomUUID, now });
   const dispatcher = new OutboxDispatcher(store, new HttpTournamentSheets(tournamentUrls, serviceKey), now);
   return { routes: createIntakeRoutes(intake), dispatcher };

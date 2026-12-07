@@ -69,9 +69,11 @@ const services = {
         issuer: SHEET_ISSUER,
         tournamentUrls: tournamentOrigins,
         serviceKey: requireKey('DEMO_INTAKE_SERVICE_KEY'),
+        clockShiftMs: Number(process.env.DEMO_INTAKE_CLOCK_SHIFT_MS ?? 0),
       });
       const outbox = new AbortController();
-      const delivery = runOutbox(intake.dispatcher, outbox.signal);
+      const delivery =
+        process.env.DEMO_INTAKE_DELIVERY === 'off' ? Promise.resolve() : runOutbox(intake.dispatcher, outbox.signal);
       const maxUploads = Number(process.env.DEMO_INTAKE_MAX_UPLOADS ?? MAX_UPLOADS_IN_FLIGHT);
       if (!Number.isSafeInteger(maxUploads) || maxUploads < 1 || maxUploads > 64)
         throw new Error('DEMO_INTAKE_MAX_UPLOADS must be 1..64');

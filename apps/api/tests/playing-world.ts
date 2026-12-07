@@ -21,6 +21,7 @@ export const sheetMigrations = [
   '012-activity-finish-bonuses.sql',
   '015-labyrinth.sql',
   '014-sheet-activity-finished.sql',
+  '016-sheet-photo-conflict.sql',
 ].map((name) => readFileSync(new URL(`../../migrations/${name}`, import.meta.url), 'utf8'));
 
 export const playingDependencies: SubmissionDependencyFactory = (sql) => ({
