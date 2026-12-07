@@ -1225,7 +1225,7 @@
         <mxCell id="l25" parent="1" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=top;fontSize=12;fontColor=#6b6b6b;whiteSpace=wrap;" value="Крестики: Все 25 задач выдаются сразу, каждая привязана к клетке доски 5×5" vertex="1">
           <mxGeometry height="44" width="540" x="4226" y="300" as="geometry" />
         </mxCell>
-        <mxCell id="l26" parent="1" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=top;fontSize=12;fontColor=#6b6b6b;whiteSpace=wrap;" value="Лабиринт: Правил нигде нет, не рисуем" vertex="1">
+        <mxCell id="l26" parent="1" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=top;fontSize=12;fontColor=#6b6b6b;whiteSpace=wrap;" value="Лабиринт: правила появились позже, см. docs/decisions/14-labyrinth.md" vertex="1">
           <mxGeometry height="44" width="540" x="4226" y="348" as="geometry" />
         </mxCell>
         <mxCell id="l27" parent="1" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=top;fontSize=12;fontColor=#6b6b6b;whiteSpace=wrap;" value="Бонусы: Одна. Пустой бланк тоже сдаётся и даёт новую задачу той же стоимости" vertex="1">
