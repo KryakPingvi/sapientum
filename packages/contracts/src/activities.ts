@@ -1,4 +1,4 @@
-export const ACTIVITY_TYPES = ['bonuses', 'domino', 'crosses'] as const;
+export const ACTIVITY_TYPES = ['bonuses', 'domino', 'crosses', 'labyrinth'] as const;
 export type ActivityType = (typeof ACTIVITY_TYPES)[number];
 export const ACTIVITY_STATUSES = ['draft', 'planned', 'running', 'finished'] as const;
 export type ActivityStatus = (typeof ACTIVITY_STATUSES)[number];

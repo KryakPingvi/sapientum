@@ -37,6 +37,7 @@ const migrations = [
   '008-activity-status.sql',
   '011-review-queue.sql',
   '012-activity-finish-bonuses.sql',
+  '015-labyrinth.sql',
 ].map((name) => readFileSync(new URL(`../../migrations/${name}`, import.meta.url), 'utf8'));
 const users = ['admin', 'org', 'j1', 'j2', 'j3', 'j4', 'author'];
 const accounts = { exists: async (id: string) => users.includes(id) };

@@ -66,7 +66,7 @@ export class Activity {
   }): Activity {
     for (const id of [input.id, input.tournamentId, input.actorId]) requireActivityId(id);
     const type = ACTIVITY_TYPES.find((value) => value === input.type);
-    if (!type) throw new ActivityError('INVALID_INPUT', 'type must be bonuses, domino or crosses.');
+    if (!type) throw new ActivityError('INVALID_INPUT', 'type must be bonuses, domino, crosses or labyrinth.');
     return new Activity({
       id: input.id,
       tournamentId: input.tournamentId,

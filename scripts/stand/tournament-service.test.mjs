@@ -20,7 +20,7 @@ async function admin(sql) {
   }
 }
 
-test('two tournament replicas starting together on an empty database both come up with one open demo tournament, one committee and running Bonuses, Domino and Crosses with filled tasks', async (t) => {
+test('two tournament replicas starting together on an empty database both come up with one open demo tournament, one committee and running Bonuses, Domino, Crosses and Labyrinth with filled tasks', async (t) => {
   const schema = `stand_${randomUUID().replaceAll('-', '')}`;
   await admin(`CREATE SCHEMA ${schema}`);
   const replicas = [1, 2].map(
@@ -65,7 +65,8 @@ test('two tournament replicas starting together on an empty database both come u
     transitions: 3,
     members: 'author:author jury:jury organizer:administrator,organizer rep:representative',
     teams: 'game-team-1:confirmed game-team-2:confirmed game-team-3:confirmed',
-    activities: 'game-bonuses:bonuses:running:24:2 game-crosses:crosses:running:25:2 game-domino:domino:running:28:2',
+    activities:
+      'game-bonuses:bonuses:running:24:2 game-crosses:crosses:running:25:2 game-domino:domino:running:28:2 game-labyrinth:labyrinth:running:25:2',
   });
   const check = await replicas[0].transaction((sql) =>
     sql.query(
@@ -78,7 +79,7 @@ test('two tournament replicas starting together on an empty database both come u
     {
       status: 'started',
       activities:
-        'check-game-bonuses:bonuses:running:24:2 check-game-crosses:crosses:running:25:2 check-game-domino:domino:running:28:2',
+        'check-game-bonuses:bonuses:running:24:2 check-game-crosses:crosses:running:25:2 check-game-domino:domino:running:28:2 check-game-labyrinth:labyrinth:running:25:2',
       teams: 3,
     },
   ]);
@@ -96,7 +97,7 @@ test('two tournament replicas starting together on an empty database both come u
   assert.deepEqual(run.rows, [
     {
       activities:
-        'check-run-0123abcd-bonuses:bonuses:running:24:2 check-run-0123abcd-crosses:crosses:running:25:2 check-run-0123abcd-domino:domino:running:28:2',
+        'check-run-0123abcd-bonuses:bonuses:running:24:2 check-run-0123abcd-crosses:crosses:running:25:2 check-run-0123abcd-domino:domino:running:28:2 check-run-0123abcd-labyrinth:labyrinth:running:25:2',
       teams: 3,
     },
   ]);
@@ -170,7 +171,7 @@ test('a stand starts over a game the organizer has finished and leaves an existi
     before.map(({ id, status, activities, teams }) => [id, status, activities, teams]),
     [
       ['check-game', 'started', 0, 3],
-      ['game', 'finished', 3, 3],
+      ['game', 'finished', 4, 3],
     ],
   );
   await createTournamentService(database, identity, sheets);

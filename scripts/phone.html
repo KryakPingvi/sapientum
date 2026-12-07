@@ -584,7 +584,7 @@
     }
     function describe(type, blankCode, taskCode) {
       if (type === 'domino') return `Доминошка ${taskCode} · ${attemptLabel(blankCode).toLowerCase()}`;
-      if (type === 'crosses') return `Клетка ${taskCode}`;
+      if (type === 'crosses' || type === 'labyrinth') return `Клетка ${taskCode}`;
       return `Бланк ${bonusText(blankCode)} · задача ${taskCode}`;
     }
     function pick(name, value, text, label = text) {
@@ -621,10 +621,13 @@
       if (activity.type === 'domino') {
         $('attempts').replaceChildren(...activity.blankCodes.map((code) => pick('attempt', code, attemptLabel(code))));
         $('tile').replaceChildren(...activity.taskCodes.map((code) => new Option(code, code)));
-      } else if (activity.type === 'crosses') {
+      } else if (activity.type === 'crosses' || activity.type === 'labyrinth') {
         const codes = activity.taskCodes;
-        const rows = [...new Set(codes.map((code) => code[0]))];
-        const columns = [...new Set(codes.map((code) => code.slice(1)))];
+        const letters = [...new Set(codes.map((code) => code[0]))];
+        const numbers = [...new Set(codes.map((code) => code.slice(1)))];
+        const lettersOnTop = activity.type === 'labyrinth';
+        const [rows, columns] = lettersOnTop ? [numbers, letters] : [letters, numbers];
+        const code = (row, column) => (lettersOnTop ? column + row : row + column);
         const axis = (text) => {
           const element = document.createElement('span');
           element.className = 'axis';
@@ -636,7 +639,9 @@
           ...columns.map(axis),
           ...rows.flatMap((row) => [
             axis(row),
-            ...columns.map((column) => pick('cell', row + column, row + column, 'Клетка ' + row + column)),
+            ...columns.map((column) =>
+              pick('cell', code(row, column), code(row, column), 'Клетка ' + code(row, column)),
+            ),
           ]),
         );
       } else {
@@ -711,7 +716,7 @@
     }
     function showMode() {
       const activity = activities.get($('activity').value);
-      mode = activity?.type ?? 'bonuses';
+      mode = activity?.type === 'labyrinth' ? 'crosses' : (activity?.type ?? 'bonuses');
       for (const name of ['bonuses', 'domino', 'crosses']) {
         $('mode-' + name).hidden = name !== mode;
         $('mode-' + name).disabled = name !== mode;

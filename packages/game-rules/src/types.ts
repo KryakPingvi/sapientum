@@ -28,6 +28,7 @@ export interface TaskScore {
 
 export interface Score {
   readonly tasks: readonly TaskScore[];
+  readonly extra?: number;
   readonly total: number;
 }
 
@@ -46,6 +47,7 @@ export interface GameRules {
   blankCodes(config: GameConfig): readonly string[];
   accept(previous: readonly Sheet[], next: SheetDraft): Acceptance;
   score(config: GameConfig, sheets: readonly Sheet[]): readonly TaskScore[];
+  extra?(sheets: readonly Sheet[]): number;
 }
 
 export const accepted: Acceptance = { ok: true };

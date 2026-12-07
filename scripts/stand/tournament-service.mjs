@@ -129,7 +129,12 @@ function activitiesModule(database, runtime) {
   }));
   return {
     store,
-    migrations: ['007-activities.sql', '008-activity-status.sql', '012-activity-finish-bonuses.sql'],
+    migrations: [
+      '007-activities.sql',
+      '008-activity-status.sql',
+      '012-activity-finish-bonuses.sql',
+      '015-labyrinth.sql',
+    ],
     routes: [[/^\/tournaments\/[^/]+\/activities(?:\/|$)/, createActivityRoutes(new ActivityService(store, runtime))]],
   };
 }
@@ -184,6 +189,7 @@ const DEMO_ACTIVITIES = [
   ['bonuses', 'Бонусы'],
   ['domino', 'Домино'],
   ['crosses', 'Крестики-нолики'],
+  ['labyrinth', 'Лабиринт'],
 ];
 
 function bonusDigitSum(code) {

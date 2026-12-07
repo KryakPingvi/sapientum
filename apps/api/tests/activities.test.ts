@@ -34,6 +34,7 @@ const migrations = [
   '007-activities.sql',
   '008-activity-status.sql',
   '012-activity-finish-bonuses.sql',
+  '015-labyrinth.sql',
 ].map((name) => readFileSync(new URL(`../../migrations/${name}`, import.meta.url), 'utf8'));
 const tournamentActivities = (sql: SqlClient) => ({ activities: new PostgresTournamentActivities(sql) });
 const runtime = { newId: randomUUID, now: () => new Date().toISOString() };
@@ -159,6 +160,8 @@ test('organizer creates an activity with exactly the task codes of its type', as
   assert.equal(crosses.tasks.length, 25);
   assert.deepEqual(codes(crosses.tasks).slice(0, 6), ['A1', 'A2', 'A3', 'A4', 'A5', 'B1']);
   assert.equal(codes(crosses.tasks).at(-1), 'E5');
+  const labyrinth = await create('labyrinth');
+  assert.deepEqual(codes(labyrinth.tasks), codes(crosses.tasks));
   const restarted = other();
   assert.deepEqual(
     await restarted.getWithTasks({ actorId: 'organizer', tournamentId: T1, activityId: domino.id }),
@@ -193,7 +196,7 @@ test('only an organizer of an existing, unfinished tournament creates activities
     body: { name: 'Поздно', type: 'bonuses' },
   });
   assert.deepEqual([finished.status, (finished.body as { code: string }).code], [409, 'TOURNAMENT_FINISHED']);
-  for (const type of ['labyrinth', undefined, 1, 'Bonuses']) {
+  for (const type of ['maze', undefined, 1, 'Bonuses']) {
     await assert.rejects(service.create({ ...input, actorId: 'organizer', type }), isError('INVALID_INPUT'));
   }
   for (const name of [undefined, '', '   ', 'x'.repeat(201), 'a\0b', 5]) {
@@ -600,7 +603,7 @@ test('HTTP adapter maps validation and domain errors and rethrows infrastructure
   const base = `/tournaments/${T1}/activities`;
   const author = { userId: 'author' };
   const organizer = { userId: 'organizer' };
-  for (const body of [undefined, null, [], 'text', 42, {}, { name: 'X', type: 'labyrinth' }]) {
+  for (const body of [undefined, null, [], 'text', 42, {}, { name: 'X', type: 'maze' }]) {
     assert.equal((await routes({ method: 'POST', url: base, principal: organizer, body })).status, 400);
   }
   const { id } = (

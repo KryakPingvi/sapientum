@@ -18,6 +18,7 @@
 | [11-bonuses-results.md](11-bonuses-results.md)     | #15 Начисление и итоги: Бонусы                 |     | `packages/game-rules`, `apps/api/src/modules/results`             |
 | [12-domino.md](12-domino.md)                       | #16 Начисление: Домино                         |     | `packages/game-rules/src/domino`                                  |
 | [13-crosses.md](13-crosses.md)                     | #17 Начисление: Крестики-нолики                |     | `packages/game-rules/src/crosses`                                 |
+| [14-labyrinth.md](14-labyrinth.md)                 | #31 Начисление: Лабиринт                       |     | `packages/game-rules/src/labyrinth`                               |
 
 ## Формат записи
 

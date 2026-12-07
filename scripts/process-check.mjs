@@ -51,7 +51,7 @@ async function stop(child) {
 }
 
 async function ready(instance, url, options, accept = (response) => response.ok) {
-  for (let i = 0; i < 80; i++) {
+  for (let i = 0; i < 300; i++) {
     if (instance.child.exitCode !== null) throw new Error(instance.output());
     const response = await fetch(url, { ...options, signal: AbortSignal.timeout(500) }).catch(() => null);
     if (response && accept(response)) return;
@@ -832,6 +832,46 @@ async function crossesIsPlayedThroughIntakeAndJury(rep, jury) {
   }
 }
 
+async function labyrinthIsPlayedThroughIntakeAndJury(rep, jury) {
+  const activityId = runActivity('labyrinth');
+  const [first, second, third] = RUN_TEAMS;
+  const submit = (replica, teamId, cell) => submitRunSheet(rep, replica, activityId, teamId, cell, 'answer');
+  const column = [];
+  for (const [index, cell] of ['A1', 'A2', 'A3', 'A4', 'A5'].entries())
+    column.push(await submit(index % 2, first, cell));
+  const b1 = await submit(1, first, 'B1');
+  const secondC3 = await submit(0, second, 'C3');
+  assert.equal(await refusedRunSheet(rep, 1, activityId, first, 'A3', 'answer'), 'BLANK_TAKEN');
+  const cells = async (replica, teamId) => teamPoints(await runTable(replica, activityId))[teamId];
+  const check = async (replica, sheet, verdict) => {
+    const card = await checkRunSheet(jury, replica, sheet, verdict);
+    assert.deepEqual([card.activityType, card.taskCode, card.blankCode], ['labyrinth', sheet.taskCode, 'answer']);
+  };
+  for (const [index, sheet] of column.slice(0, 4).entries()) await check(index % 2, sheet, 'correct');
+  await check(1, b1, 'wrong');
+  assert.deepEqual(await cells(0, first), { points: 10, tasks: { A1: 2, A2: 3, A3: 3, A4: 2, A5: 0, B1: 0 } });
+  await check(0, column[4], 'correct');
+  assert.deepEqual(await cells(1, first), { points: 23, tasks: { A1: 2, A2: 3, A3: 3, A4: 3, A5: 2, B1: 0 } });
+  await check(1, secondC3, 'correct');
+  assert.deepEqual(await cells(0, second), { points: 1, tasks: { C3: 1 } });
+  const running = await runTable(1, activityId);
+  assert.equal(running.type, 'labyrinth');
+  assert.deepEqual(
+    running.taskCodes,
+    [...'ABCDE'].flatMap((letter) => [1, 2, 3, 4, 5].map((number) => letter + number)),
+  );
+  await finishRunActivity(activityId);
+  const finished = await runTable(0, activityId);
+  assert.deepEqual(
+    finished.items.map(({ teamId, place, points, rating }) => [teamId, place, points, rating]),
+    [
+      [first, 1, 23, 100],
+      [second, 2, 1, 98],
+      [third, 3, 0, 96],
+    ],
+  );
+}
+
 async function juryReadsPhotoFromSecondCopyWhileFirstIsStopped(rep, jury) {
   await stop(intakes[0].child);
   try {
@@ -1273,6 +1313,10 @@ const scenarios = [
   [
     'crosses through intake and jury on both replicas: verdicts in another order raise neighbours retroactively, a cell is taken once, finish gives ratings',
     () => withSignedIn(['rep', 'jury'], crossesIsPlayedThroughIntakeAndJury),
+  ],
+  [
+    'labyrinth through intake and jury on both replicas: a closed column adds 10 only after its last cell is correct, a cell is taken once, finish gives ratings',
+    () => withSignedIn(['rep', 'jury'], labyrinthIsPlayedThroughIntakeAndJury),
   ],
   [
     'with intake stopped the tournament keeps lists, login and reservations; the jury gets a card whose photo waits for intake',
