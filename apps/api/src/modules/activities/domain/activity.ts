@@ -2,9 +2,9 @@ import {
   ACTIVITY_STATUSES,
   ACTIVITY_TYPES,
   type ActivityStatus,
-  type ActivityType,
   type PublicActivityDto,
 } from '@sapientum/contracts/activities';
+import { taskCodes } from '@sapientum/game-rules';
 import { ActivityError } from './activity-error.js';
 
 export interface ActivityState extends PublicActivityDto {
@@ -12,14 +12,6 @@ export interface ActivityState extends PublicActivityDto {
   readonly createdAt: string;
   readonly createdBy: string;
 }
-
-const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, index) => from + index);
-
-const TASK_CODES: Readonly<Record<ActivityType, readonly string[]>> = Object.freeze({
-  bonuses: Object.freeze(range(3, 5).flatMap((cost) => range(1, 8).map((number) => `${cost}-${number}`))),
-  domino: Object.freeze(range(0, 6).flatMap((high) => range(0, high).map((low) => `${high}-${low}`))),
-  crosses: Object.freeze(['A', 'B', 'C', 'D', 'E'].flatMap((row) => range(1, 5).map((column) => `${row}${column}`))),
-});
 
 const TRANSITIONS: Readonly<Record<ActivityStatus, readonly ActivityStatus[]>> = Object.freeze({
   draft: ['planned'],
@@ -114,7 +106,7 @@ export class Activity {
   }
 
   taskCodes(): readonly string[] {
-    return TASK_CODES[this.state.type];
+    return taskCodes(this.state.type);
   }
 
   requireTaskCode(value: unknown): string {
