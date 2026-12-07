@@ -396,14 +396,25 @@ test('authentication wrapper accepts the local service and the remote identity a
       new RemoteSessionAuthenticator(async () => response).authenticate(grant.accessToken),
       (error: unknown) => error instanceof IdentityUnavailableError && error.code === 'SERVICE_UNAVAILABLE',
     );
+});
+
+test('identity failure keeps public reads open with a token and answers 503 only where a session is needed', async () => {
+  let calls = 0;
   const offline = new RemoteSessionAuthenticator(async () => {
+    calls++;
     throw new IdentityUnavailableError('timeout');
   });
-  const handler = async () => ({ status: 200, body: null });
-  assert.deepEqual(
-    await withSessionAuthentication(offline, handler)({ method: 'GET', url: '/', accessToken: grant.accessToken }),
-    { status: 503, body: { code: 'SERVICE_UNAVAILABLE' } },
-  );
+  const route = withSessionAuthentication(offline, async (request) => {
+    if (request.method === 'GET') return { status: 200, body: { viewer: request.principal } };
+    if (!request.principal) return { status: 401, body: { code: 'UNAUTHENTICATED' } };
+    return { status: 201, body: null };
+  });
+  const ask = (method: string, accessToken: string) => route({ method, url: `/tournaments/${T1}/teams`, accessToken });
+  assert.deepEqual(await ask('GET', 'token'), { status: 200, body: { viewer: null } });
+  assert.deepEqual(await ask('GET', ''), { status: 200, body: { viewer: null } });
+  assert.deepEqual(await ask('POST', 'token'), { status: 503, body: { code: 'SERVICE_UNAVAILABLE' } });
+  assert.deepEqual(await ask('POST', ''), { status: 401, body: { code: 'UNAUTHENTICATED' } });
+  assert.equal(calls, 2);
 });
 
 const request: SessionHttpRequest = {
