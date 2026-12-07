@@ -152,7 +152,7 @@
 
 **Реализация.** `scripts/dev-service.mjs`, `scripts/stand/*.mjs`, `scripts/process-check.mjs`.
 
-**Проверка.** Сценарии `npm run dev:process-check`: `stand starts identity and two tournament replicas`, `identity rejects calls without the service key`, `organizer signs in through a replica`, `one-connection pools do not deadlock on the account directory`, `UTF-8 body sent byte by byte is stored exactly`, `login attempts are limited per account and in parallel`, `role revocation waits for an admitted confirmation`, `identity failure gives 503, restart keeps sessions`, `logout on one replica closes the session on the other`, `tournament database holds no identity tables`, `load through one and two replicas, then three sessions of one account`.
+**Проверка.** Сценарии `npm run dev:process-check`: `stand starts identity, two tournament replicas and two intake copies`, `identity rejects calls without the service key`, `organizer signs in through a replica`, `one-connection pools do not deadlock on the account directory`, `UTF-8 body sent byte by byte is stored exactly`, `login attempts are limited per account and in parallel`, `role revocation waits for an admitted confirmation`, `identity failure gives 503, restart keeps sessions`, `logout on one replica closes the session on the other`, `tournament database holds no identity tables`, `load through one and two replicas, then three sessions of one account`.
 
 ## 11. Отказ идентификации не закрывает публичное чтение
 

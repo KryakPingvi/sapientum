@@ -1,0 +1,526 @@
+<!doctype html>
+<html lang="ru">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Сдача бланка</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      max-width: 480px;
+      margin: 0 auto;
+      padding: 16px 12px 48px;
+      font: 18px/1.4 system-ui;
+      color: #18202b;
+      background: #f4f6f8;
+    }
+    h1 {
+      font-size: 24px;
+      margin: 4px 4px 12px;
+    }
+    h2 {
+      font-size: 20px;
+      margin: 0 0 12px;
+    }
+    section {
+      background: white;
+      padding: 16px;
+      border: 1px solid #dae0e8;
+      border-radius: 12px;
+      margin: 12px 0;
+    }
+    label {
+      display: block;
+      margin: 0 0 14px;
+      font-weight: 600;
+    }
+    input,
+    select,
+    button {
+      display: block;
+      width: 100%;
+      min-height: 52px;
+      margin-top: 6px;
+      padding: 10px 12px;
+      font: inherit;
+      font-weight: 400;
+      color: inherit;
+      border: 1px solid #a9b4c2;
+      border-radius: 10px;
+      background: white;
+    }
+    button {
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button.primary {
+      border: none;
+      background: #1f5fbf;
+      color: white;
+    }
+    button.secondary {
+      background: #eef2f7;
+    }
+    button:disabled {
+      opacity: 0.55;
+    }
+    input:focus-visible,
+    select:focus-visible,
+    button:focus-visible,
+    .camera:focus-within {
+      outline: 3px solid #f0a020;
+      outline-offset: 2px;
+    }
+    .camera {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 64px;
+      margin: 0 0 14px;
+      border: 2px dashed #1f5fbf;
+      border-radius: 10px;
+      color: #1f5fbf;
+      text-align: center;
+      cursor: pointer;
+      position: relative;
+    }
+    .camera input {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      min-height: 0;
+      opacity: 0;
+    }
+    .preview {
+      display: flex;
+      gap: 12px;
+      align-items: center;
+      margin: 0 0 14px;
+      font-size: 16px;
+      color: #526070;
+    }
+    .preview img {
+      width: 96px;
+      height: 96px;
+      object-fit: cover;
+      border-radius: 8px;
+      border: 1px solid #dae0e8;
+    }
+    .message {
+      margin: 12px 0 0;
+      padding: 12px;
+      border-radius: 10px;
+      background: #eef2f7;
+    }
+    .message.error {
+      background: #fde8e8;
+      color: #8a1c1c;
+    }
+    .message.ok {
+      background: #e3f4e8;
+      color: #155c2c;
+    }
+    .message:empty {
+      display: none;
+    }
+    .who {
+      margin: 0 4px;
+      color: #526070;
+      font-size: 16px;
+      overflow-wrap: anywhere;
+    }
+    ul {
+      list-style: none;
+      margin: 0 0 12px;
+      padding: 0;
+    }
+    li {
+      padding: 10px 0;
+      border-top: 1px solid #e4e8ee;
+      overflow-wrap: anywhere;
+    }
+    li:first-child {
+      border-top: none;
+    }
+    .codes {
+      font-weight: 600;
+    }
+    .meta {
+      font-size: 15px;
+      color: #526070;
+    }
+    .state {
+      font-size: 16px;
+    }
+    .state.submitted {
+      color: #155c2c;
+    }
+    .state.rejected {
+      color: #8a1c1c;
+    }
+    [hidden] {
+      display: none !important;
+    }
+  </style>
+  <h1>Сдача бланка</h1>
+  <section id="login-section">
+    <h2>Вход</h2>
+    <form id="login">
+      <label>Логин <input id="login-name" autocomplete="username" autocapitalize="none" required /></label>
+      <label>Пароль <input id="login-password" type="password" autocomplete="current-password" required /></label>
+      <button class="primary">Войти</button>
+    </form>
+    <p class="message" id="login-message" role="status"></p>
+  </section>
+  <div id="work" hidden>
+    <p class="who" id="who"></p>
+    <section>
+      <h2>Новый бланк</h2>
+      <form id="sheet">
+        <label
+          >Активность
+          <select id="activity" required></select>
+        </label>
+        <label
+          >Команда
+          <select id="team" required></select>
+        </label>
+        <label
+          >Код бланка <input id="blank" autocomplete="off" autocapitalize="characters" spellcheck="false" required
+        /></label>
+        <label
+          >Код задачи <input id="task" autocomplete="off" autocapitalize="characters" spellcheck="false" required
+        /></label>
+        <label class="camera"
+          ><span id="camera-text">Сфотографировать бланк</span
+          ><input id="photo" type="file" accept="image/jpeg,image/*" capture="environment"
+        /></label>
+        <div class="preview" id="preview" hidden>
+          <img id="preview-image" alt="Снимок бланка" />
+          <span id="preview-text"></span>
+        </div>
+        <button class="primary" id="send">Отправить</button>
+      </form>
+      <p class="message" id="sheet-message" role="status"></p>
+    </section>
+    <section>
+      <h2>Мои бланки</h2>
+      <ul id="sheets"></ul>
+      <button class="secondary" id="reload">Обновить</button>
+      <p class="message" id="list-message" role="status"></p>
+    </section>
+  </div>
+  <script>
+    const MAX_SIDE = 1600;
+    const MAX_BYTES = 3 * 1024 * 1024;
+    const CONNECT_MS = 10_000;
+    const SLOWEST_BYTES_PER_MS = 50;
+    const QUALITIES = [0.8, 0.6];
+    const params = new URLSearchParams(location.search);
+    const tournamentId = params.get('tournament') || 'game';
+    const TEXT = {
+      offline: 'Нет сети. Проверьте связь и повторите.',
+      server: 'Сервер не ответил. Повторите чуть позже.',
+      unknown: 'Не получилось. Повторите или позовите организатора.',
+      UNAUTHENTICATED: 'Вход истёк. Войдите заново.',
+      CSRF_REJECTED: 'Страница устарела. Обновите её.',
+      FORBIDDEN: 'У вас нет права сдавать бланки в этом турнире.',
+      INVALID_INPUT: 'Проверьте коды бланка и задачи.',
+      TOURNAMENT_NOT_STARTED: 'Турнир не идёт: бланки сейчас не принимаются.',
+      ACTIVITY_NOT_RUNNING: 'Активность не идёт. Выберите другую.',
+      TEAM_NOT_ELIGIBLE: 'Команда не подтверждена или заблокирована.',
+      BLANK_TAKEN: 'Бланк уже сдан или его сейчас снимает другой телефон.',
+      RULES_REJECTED: 'Правила игры не принимают этот бланк. Проверьте код задачи.',
+      SHEET_LIMIT_REACHED: 'У команды слишком много бланков в этой активности.',
+      SHEET_NOT_FOUND: 'Бланк не найден. Отправьте ещё раз.',
+      INVALID_TICKET: 'Время на съёмку вышло. Нажмите «Отправить» ещё раз.',
+      TOO_LARGE: 'Фото больше 3 МБ. Снимите бланк ещё раз.',
+      NOT_JPEG: 'Это не фото JPEG. Снимите бланк камерой.',
+      INTAKE_BUSY: 'Сервер фото сейчас занят. Нажмите «Отправить» ещё раз через пару секунд.',
+      SESSION_LIMIT: 'С этого аккаунта слишком много входов. Закройте старые сессии.',
+      SERVICE_UNAVAILABLE: 'Сервер входа недоступен. Повторите чуть позже.',
+    };
+    const STATES = {
+      'awaiting-photo': (sheet) =>
+        sent.has(sheet.id) ? 'Фото отправлено, ждёт подтверждения' : `Ждёт фото до ${time(sheet.expiresAt)}`,
+      submitted: (sheet) => `Сдан в ${time(sheet.submittedAt)}`,
+      rejected: (sheet) =>
+        ({
+          'reservation-expired': 'Не сдан: время на съёмку вышло',
+          'team-not-eligible': 'Отклонён: команда не допущена',
+          'upload-outside-reservation': 'Отклонён: фото пришло после срока',
+        })[sheet.rejectReason] ?? 'Отклонён',
+    };
+    const $ = (id) => document.getElementById(id);
+    const sent = new Set();
+    const activities = new Map();
+    const teams = new Map();
+    let csrf = '';
+    let token = '';
+    let intakeUrls = [];
+    let photo = null;
+    let pending = null;
+
+    class Problem extends Error {
+      constructor(message, code = '') {
+        super(message);
+        this.code = code;
+      }
+    }
+
+    function say(id, text, kind = '') {
+      $(id).textContent = text;
+      $(id).className = 'message' + (kind ? ' ' + kind : '');
+    }
+    function time(iso) {
+      return iso ? new Date(iso).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }) : '';
+    }
+    function problem(status, code) {
+      if (TEXT[code]) return new Problem(TEXT[code], code);
+      return new Problem(status >= 500 ? TEXT.server : TEXT.unknown);
+    }
+    async function send(url, init) {
+      try {
+        return await fetch(url, init);
+      } catch {
+        throw new Problem(TEXT.offline);
+      }
+    }
+    async function upload(sheet) {
+      let failure = new Problem(TEXT.offline);
+      for (const [index, url] of intakeUrls.entries()) {
+        try {
+          const response = await send(`${url}/sheets/${encodeURIComponent(sheet.sheet.id)}/photo`, {
+            method: 'PUT',
+            headers: { Authorization: 'Bearer ' + sheet.ticket, 'Content-Type': 'image/jpeg' },
+            body: photo.blob,
+            signal: AbortSignal.timeout(CONNECT_MS + Math.ceil(photo.blob.size / SLOWEST_BYTES_PER_MS)),
+          });
+          if (response.status < 500) {
+            if (index > 0) intakeUrls = [...intakeUrls.slice(index), ...intakeUrls.slice(0, index)];
+            return response;
+          }
+          failure = problem(response.status, (await response.json().catch(() => null))?.code);
+        } catch (error) {
+          failure = error;
+        }
+      }
+      throw failure;
+    }
+    async function call(path, method = 'GET', body, retry = true) {
+      const headers = { 'X-CSRF-Token': csrf };
+      if (token) headers.Authorization = 'Bearer ' + token;
+      if (body !== undefined) headers['Content-Type'] = 'application/json';
+      const response = await send(path, {
+        method,
+        headers,
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      });
+      if (response.status === 401 && retry && token) {
+        await refresh();
+        return call(path, method, body, false);
+      }
+      const data = await response.json().catch(() => null);
+      if (!response.ok) throw problem(response.status, data?.code);
+      return data;
+    }
+    async function refresh() {
+      const response = await send('/auth/refresh', { method: 'POST', headers: { 'X-CSRF-Token': csrf } });
+      const data = await response.json().catch(() => null);
+      if (!response.ok) {
+        token = '';
+        $('work').hidden = true;
+        $('login-section').hidden = false;
+        throw new Problem(TEXT.UNAUTHENTICATED);
+      }
+      token = data.accessToken;
+    }
+    async function all(path) {
+      const items = [];
+      let after = null;
+      do {
+        const page = await call(path + '&limit=100' + (after ? '&after=' + encodeURIComponent(after) : ''));
+        items.push(...page.items);
+        after = page.nextCursor;
+      } while (after);
+      return items;
+    }
+    function fill(select, items, saved, empty) {
+      select.replaceChildren();
+      for (const item of items) select.add(new Option(item.name, item.id, false, item.id === saved));
+      if (!items.length) select.add(new Option(empty, ''));
+    }
+    async function loadChoices() {
+      const tid = encodeURIComponent(tournamentId);
+      const [activityItems, teamItems] = await Promise.all([
+        all(`/tournaments/${tid}/activities?`),
+        all(`/tournaments/${tid}/teams?status=confirmed`),
+      ]);
+      activities.clear();
+      teams.clear();
+      for (const item of activityItems) activities.set(item.id, item.name);
+      for (const item of teamItems) teams.set(item.id, item.name);
+      const running = activityItems.filter((item) => item.status === 'running');
+      fill($('activity'), running, localStorage.getItem('phone.activity'), 'Сейчас ни одна активность не идёт');
+      fill($('team'), teamItems, localStorage.getItem('phone.team'), 'Подтверждённых команд нет');
+    }
+    async function loadSheets() {
+      const list = await call(`/tournaments/${encodeURIComponent(tournamentId)}/sheets/mine?limit=20`);
+      $('sheets').replaceChildren();
+      for (const sheet of list.items) {
+        const item = document.createElement('li');
+        const codes = document.createElement('div');
+        codes.className = 'codes';
+        codes.textContent = `Бланк ${sheet.blankCode} · задача ${sheet.taskCode}`;
+        const meta = document.createElement('div');
+        meta.className = 'meta';
+        meta.textContent = `${teams.get(sheet.teamId) ?? 'Команда'} · ${activities.get(sheet.activityId) ?? 'Активность'}`;
+        const state = document.createElement('div');
+        state.className = 'state ' + sheet.state;
+        state.textContent = STATES[sheet.state](sheet);
+        item.append(codes, meta, state);
+        $('sheets').append(item);
+      }
+      if (!list.items.length) $('sheets').textContent = 'Вы ещё не сдавали бланки.';
+    }
+    async function shrink(file) {
+      const url = URL.createObjectURL(file);
+      try {
+        const image = new Image();
+        image.src = url;
+        try {
+          await image.decode();
+        } catch {
+          throw new Problem('Не получилось открыть фото. Снимите бланк камерой ещё раз.');
+        }
+        const scale = Math.min(1, MAX_SIDE / Math.max(image.naturalWidth, image.naturalHeight));
+        const width = Math.round(image.naturalWidth * scale);
+        const height = Math.round(image.naturalHeight * scale);
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const context = canvas.getContext('2d');
+        context.imageSmoothingQuality = 'high';
+        context.drawImage(image, 0, 0, width, height);
+        for (const quality of QUALITIES) {
+          const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', quality));
+          if (blob && blob.size <= MAX_BYTES) return { blob, width, height, original: file.size };
+        }
+        throw new Problem(TEXT.TOO_LARGE);
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    }
+    function clearPhoto() {
+      if (photo) URL.revokeObjectURL($('preview-image').src);
+      photo = null;
+      $('photo').value = '';
+      $('preview').hidden = true;
+      $('camera-text').textContent = 'Сфотографировать бланк';
+    }
+    function sheetKey() {
+      return [$('activity').value, $('team').value, $('blank').value.trim(), $('task').value.trim()].join('\n');
+    }
+    function guard(button, messageId, action) {
+      return async (event) => {
+        event?.preventDefault();
+        if (button) button.disabled = true;
+        say(messageId, '');
+        try {
+          await action();
+        } catch (error) {
+          say(messageId, error instanceof Problem ? error.message : TEXT.unknown, 'error');
+          if (!(error instanceof Problem)) console.error(error);
+        } finally {
+          if (button) button.disabled = false;
+        }
+      };
+    }
+    $('login').onsubmit = guard($('login').querySelector('button'), 'login-message', async () => {
+      const response = await send('/auth/login', {
+        method: 'POST',
+        headers: { 'X-CSRF-Token': csrf, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          login: $('login-name').value.trim(),
+          password: $('login-password').value,
+          deviceLabel: 'Телефон представителя',
+        }),
+      });
+      const data = await response.json().catch(() => null);
+      if (response.status === 401) throw new Problem('Неверный логин или пароль.');
+      if (!response.ok) throw problem(response.status, data?.code);
+      token = data.accessToken;
+      $('login-password').value = '';
+      $('who').textContent = 'Вы вошли как ' + $('login-name').value.trim();
+      $('login-section').hidden = true;
+      $('work').hidden = false;
+      await loadChoices();
+      await loadSheets();
+    });
+    $('photo').onchange = guard(null, 'sheet-message', async () => {
+      const file = $('photo').files[0];
+      if (!file) return;
+      $('camera-text').textContent = 'Готовим фото…';
+      try {
+        const shrunk = await shrink(file);
+        if (photo) URL.revokeObjectURL($('preview-image').src);
+        photo = shrunk;
+        $('preview-image').src = URL.createObjectURL(shrunk.blob);
+        $('preview-text').textContent = `${shrunk.width}×${shrunk.height}, ${Math.round(shrunk.blob.size / 1024)} КБ`;
+        $('preview').hidden = false;
+        $('camera-text').textContent = 'Переснять';
+      } catch (error) {
+        clearPhoto();
+        throw error;
+      }
+    });
+    for (const id of ['activity', 'team']) {
+      $(id).onchange = () => localStorage.setItem('phone.' + id, $(id).value);
+    }
+    $('sheet').onsubmit = guard($('send'), 'sheet-message', async () => {
+      if (!$('activity').value) throw new Problem('Выберите идущую активность.');
+      if (!$('team').value) throw new Problem('Выберите команду.');
+      if (!photo) throw new Problem('Сначала сфотографируйте бланк.');
+      const key = sheetKey();
+      if (pending?.key !== key) {
+        say('sheet-message', 'Бронируем бланк…');
+        const granted = await call(
+          `/tournaments/${encodeURIComponent(tournamentId)}/activities/${encodeURIComponent($('activity').value)}/sheets`,
+          'POST',
+          { teamId: $('team').value, blankCode: $('blank').value.trim(), taskCode: $('task').value.trim() },
+        ).catch(async (error) => {
+          if (error.code === 'ACTIVITY_NOT_RUNNING') await loadChoices().catch(() => {});
+          throw error;
+        });
+        pending = { key, ...granted };
+      }
+      say('sheet-message', 'Отправляем фото…');
+      const response = await upload(pending);
+      const data = await response.json().catch(() => null);
+      if (!response.ok) {
+        if (response.status === 401 || response.status === 404) pending = null;
+        throw problem(response.status, data?.code);
+      }
+      sent.add(pending.sheet.id);
+      const done = `Бланк ${pending.sheet.blankCode} отправлен.`;
+      pending = null;
+      $('blank').value = '';
+      $('task').value = '';
+      clearPhoto();
+      say('sheet-message', done, 'ok');
+      await loadSheets().catch(() => {});
+    });
+    $('reload').onclick = guard($('reload'), 'list-message', async () => {
+      await loadChoices();
+      await loadSheets();
+    });
+    guard(null, 'login-message', async () => {
+      const response = await send('/dev/context');
+      const data = await response.json().catch(() => null);
+      if (!response.ok) throw problem(response.status, data?.code);
+      csrf = data.csrf;
+      intakeUrls = data.intakeUrls ?? [];
+    })();
+  </script>
+</html>

@@ -27,6 +27,10 @@
     "./reviews": {
       "types": "./dist/reviews.d.ts",
       "import": "./dist/reviews.js"
+    },
+    "./sheets": {
+      "types": "./dist/sheets.d.ts",
+      "import": "./dist/sheets.js"
     }
   },
   "scripts": {

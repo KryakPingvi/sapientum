@@ -9,7 +9,7 @@ import {
   createSessionRoutes,
 } from '../../apps/api/dist/src/modules/auth/index.js';
 
-const DEMO_ACCOUNTS = ['organizer', 'leader', 'jury', 'author'];
+const DEMO_ACCOUNTS = ['organizer', 'leader', 'jury', 'author', 'rep'];
 
 async function seedDemoAccounts(database) {
   await database.migrate(
