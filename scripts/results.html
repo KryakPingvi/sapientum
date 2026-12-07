@@ -358,6 +358,7 @@
       ></label>
       <p class="hint">Очки в клетках с учётом соседей. Пустая клетка: бланк не сдан.</p>
       <div class="grid" id="grid"></div>
+      <p class="hint" id="lines" hidden></p>
     </div>
   </section>
   <section id="totals" role="tabpanel" aria-labelledby="tab-totals" hidden>
@@ -374,7 +375,8 @@
     for (const link of document.querySelectorAll('a[data-page]'))
       link.href = link.dataset.page + '?tournament=' + encodeURIComponent(tournamentId);
     const STATUS = { draft: 'черновик', planned: 'запланирована', running: 'идёт', finished: 'завершена' };
-    const TYPE = { bonuses: 'Бонусы', domino: 'Домино', crosses: 'Крестики-нолики' };
+    const TYPE = { bonuses: 'Бонусы', domino: 'Домино', crosses: 'Крестики-нолики', labyrinth: 'Лабиринт' };
+    const BOARD = { crosses: { lettersOnTop: false }, labyrinth: { lettersOnTop: true } };
     let activities = [];
     let current = null;
 
@@ -468,7 +470,7 @@
           const value = scores.get(code);
           cell(row, value === undefined ? '' : points(value), value === undefined ? 'num task empty' : 'num task');
         }
-        if (page.type === 'crosses') {
+        if (BOARD[page.type]) {
           row.classList.add('selectable');
           row.addEventListener('click', () => selectTeam(standing.teamId));
         }
@@ -481,7 +483,7 @@
     }
 
     function renderCrosses(page) {
-      $('crosses').hidden = page.type !== 'crosses' || page.items.length === 0;
+      $('crosses').hidden = !BOARD[page.type] || page.items.length === 0;
       if ($('crosses').hidden) return;
       const select = $('crosses-team');
       const chosen = select.value || new URLSearchParams(location.search).get('team');
@@ -495,8 +497,11 @@
     function drawGrid() {
       const standing = current.items.find((item) => item.teamId === $('crosses-team').value) || current.items[0];
       const scores = new Map(standing.tasks.map((task) => [task.taskCode, task.points]));
-      const rows = [...new Set(current.taskCodes.map((code) => code[0]))];
-      const columns = [...new Set(current.taskCodes.map((code) => code.slice(1)))];
+      const letters = [...new Set(current.taskCodes.map((code) => code[0]))];
+      const numbers = [...new Set(current.taskCodes.map((code) => code.slice(1)))];
+      const { lettersOnTop } = BOARD[current.type];
+      const [rows, columns] = lettersOnTop ? [numbers, letters] : [letters, numbers];
+      const code = (row, column) => (lettersOnTop ? column + row : row + column);
       const grid = $('grid');
       grid.replaceChildren();
       const label = (text) => {
@@ -510,19 +515,22 @@
       for (const row of rows) {
         label(row);
         for (const column of columns) {
-          const value = scores.get(row + column);
+          const value = scores.get(code(row, column));
           const element = document.createElement('div');
           element.className = 'cell' + (value === undefined ? '' : value > 0 ? ' scored' : ' zero');
           element.textContent = value === undefined ? '' : points(value);
-          element.title = row + column;
+          element.title = code(row, column);
           grid.append(element);
         }
       }
+      const lines = standing.points - standing.tasks.reduce((total, task) => total + task.points, 0);
+      $('lines').hidden = current.type !== 'labyrinth';
+      $('lines').textContent = 'За закрытые ряды и столбцы: ' + (lines > 0 ? '+' + points(lines) : '0') + '.';
       for (const tr of $('table').tBodies[0].rows) tr.classList.toggle('selected', tr.dataset.team === standing.teamId);
     }
 
     function selectTeam(teamId) {
-      if (current.type !== 'crosses') return;
+      if (!BOARD[current.type]) return;
       $('crosses-team').value = teamId;
       drawGrid();
       const grid = $('crosses').getBoundingClientRect();

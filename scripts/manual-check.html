@@ -142,6 +142,7 @@
           <option value="bonuses">Бонусы</option>
           <option value="domino">Домино</option>
           <option value="crosses">Крестики</option>
+          <option value="labyrinth">Лабиринт</option>
         </select></label
       ><button>Создать активность</button>
     </form>
@@ -388,7 +389,7 @@
       }
     }
     $('load-staff').onclick = run(staffList);
-    const ACTIVITY_TYPES = { bonuses: 'Бонусы', domino: 'Домино', crosses: 'Крестики' };
+    const ACTIVITY_TYPES = { bonuses: 'Бонусы', domino: 'Домино', crosses: 'Крестики', labyrinth: 'Лабиринт' };
     const ACTIVITY_STATUSES = { draft: 'Черновик', planned: 'Запланирована', running: 'Идёт', finished: 'Завершена' };
     const ACTIVITY_TRANSITIONS = {
       draft: [['planned', 'Запланировать']],

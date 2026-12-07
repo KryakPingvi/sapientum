@@ -511,7 +511,7 @@
           ['Доминошка', taskCode],
           ['Попытка', blankCode.replace(/^attempt-/, '')],
         ];
-      if (type === 'crosses') return [['Клетка', taskCode]];
+      if (type === 'crosses' || type === 'labyrinth') return [['Клетка', taskCode]];
       return [
         ['Задача', taskCode],
         ['Бланк', blankCode],

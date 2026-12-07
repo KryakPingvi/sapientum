@@ -1,6 +1,7 @@
 import { bonuses } from './bonuses/bonuses.js';
 import { crosses } from './crosses/crosses.js';
 import { domino } from './domino/domino.js';
+import { labyrinth } from './labyrinth/labyrinth.js';
 import {
   rejected,
   type Acceptance,
@@ -33,10 +34,10 @@ export {
 } from './rating/rating.js';
 export { DOMINO_ORDER } from './domino/domino.js';
 
-export const GAME_TYPES = ['bonuses', 'domino', 'crosses'] as const;
+export const GAME_TYPES = ['bonuses', 'domino', 'crosses', 'labyrinth'] as const;
 export type GameType = (typeof GAME_TYPES)[number];
 
-const games: Record<GameType, GameRules> = { bonuses, domino, crosses };
+const games: Record<GameType, GameRules> = { bonuses, domino, crosses, labyrinth };
 
 export function taskCodes(game: GameType): readonly string[] {
   return games[game].taskCodes();
@@ -74,7 +75,10 @@ export function score(game: GameType, config: GameConfig, sheets: readonly Sheet
         rank(a) - rank(b),
     );
   const scored = rules.score(config, canonical);
-  return { tasks: scored, total: scored.reduce((total, task) => total + task.points, 0) };
+  const sum = scored.reduce((total, task) => total + task.points, 0);
+  if (!rules.extra) return { tasks: scored, total: sum };
+  const extra = rules.extra(canonical);
+  return { tasks: scored, extra, total: sum + extra };
 }
 
 function compareText(a: string, b: string): number {
