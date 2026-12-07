@@ -125,7 +125,7 @@
 | Ошибка                                             | Когда                                                                                   | Ответ обёртки        |
 | -------------------------------------------------- | --------------------------------------------------------------------------------------- | -------------------- |
 | `SessionError` с кодом `UNAUTHENTICATED`           | неверный или просроченный JWT, закрытая сессия, недоступный аккаунт                     | 401                  |
-| `IdentityUnavailableError` (`SERVICE_UNAVAILABLE`) | сервис идентификации не ответил, ответил ошибкой или ответом без `userId` и `sessionId` | 503                  |
+| `IdentityUnavailableError` (`SERVICE_UNAVAILABLE`) | сервис идентификации не ответил, ответил ошибкой или ответом без `userId` и `sessionId` | см. раздел 11        |
 | любая другая                                       | дефект или отказ хранилища                                                              | пробрасывается хосту |
 
 `IdentityUnavailableError` объявлена рядом с интерфейсом, а не в доменной `SessionError`: `SessionService` её не бросает. Реализации различаются при отказе БД: локальная пробрасывает ошибку пула или таймаута как есть, и хост отвечает 500; сетевая получает от процесса идентификации этот 500 и превращает его в 503. Для браузера итог одинаковый: защищённое действие на реплике турнира получает 503. Перевод ошибок пула в 503 внутри `SessionService` потребовал бы различать коды ошибок PostgreSQL, этого кода сейчас нет.
@@ -138,7 +138,7 @@
 
 **Реализация.** `apps/api/src/modules/auth/http/with-session-authentication.ts`, `apps/api/src/modules/auth/infrastructure/remote-session-authenticator.ts`, `scripts/stand/identity-client.mjs`.
 
-**Проверка.** `authentication wrapper accepts the local service and the remote identity adapter through one narrow contract` (обе реализации, 401, 503 при недоступной идентификации, отказ на неполный ответ). Проброс отказа хранилища у локальной реализации: `session HTTP rejects invalid routes, methods, input and CSRF, and preserves server failures`.
+**Проверка.** `authentication wrapper accepts the local service and the remote identity adapter through one narrow contract` (обе реализации, 401, отказ на неполный ответ). Проброс отказа хранилища у локальной реализации: `session HTTP rejects invalid routes, methods, input and CSRF, and preserves server failures`.
 
 ## 10. Стенд: сборка сервисов отдельно от протоколов
 
@@ -148,8 +148,24 @@
 
 **Обоснование.** Изменение протокола идентификации больше не задевает маршруты турнира, а новый модуль турнира добавляется одной записью в список. Порты и адрес БД берутся из записи сервиса. Третий сервис добавляется записью в эту таблицу, своей парой файлов сборки и обработчика, контейнером БД в `infra/compose.dev.yaml` и запуском в `scripts/dev-server.mjs`.
 
-**Последствия.** Межпроцессная проверка разбита на именованные сценарии-функции. Общий запуск процессов остался, при падении в выводе стоит `not ok - <имя сценария>`. Сохранены все прежние проверки, включая ошибочные исходы: 403 без ключа сервиса, 401 и 429 при входе, 503 при остановке идентификации, 401 после logout на другой реплике.
+**Последствия.** Межпроцессная проверка разбита на именованные сценарии-функции. Общий запуск процессов остался, при падении в выводе стоит `not ok - <имя сценария>`. Сохранены все прежние проверки, включая ошибочные исходы: 403 без ключа сервиса, 401 и 429 при входе, 503 на защищённый запрос при остановке идентификации, 401 после logout на другой реплике.
 
 **Реализация.** `scripts/dev-service.mjs`, `scripts/stand/*.mjs`, `scripts/process-check.mjs`.
 
 **Проверка.** Сценарии `npm run dev:process-check`: `stand starts identity, two tournament replicas and two intake copies`, `identity rejects calls without the service key`, `organizer signs in through a replica`, `one-connection pools do not deadlock on the account directory`, `UTF-8 body sent byte by byte is stored exactly`, `login attempts are limited per account and in parallel`, `role revocation waits for an admitted confirmation`, `identity failure gives 503, restart keeps sessions`, `logout on one replica closes the session on the other`, `tournament database holds no identity tables`, `load through one and two replicas, then three sessions of one account`.
+
+## 11. Отказ идентификации не закрывает публичное чтение
+
+**Контекст.** Ревью PR #19: при остановленной идентификации `GET /tournaments/demo/teams` без токена отвечал 200, а с действующим токеном 503. Демостраница отправляет токен и в публичных запросах, поэтому вошедший человек терял публичный список команд, который видит любой гость.
+
+**Решение.** Если `authenticate` бросает `IdentityUnavailableError`, обёртка выполняет запрос без principal, как гостевой. Публичная операция отвечает тем же, что гостю. Операция, которой нужен вход, отвечает 401, и обёртка заменяет этот ответ на 503 `SERVICE_UNAVAILABLE`: вход не проверен из-за отказа, а не отклонён. Неверный или просроченный токен по-прежнему даёт 401 на любой операции, чтобы страница обновила ключ.
+
+**Обоснование.** Какие операции публичны, знает модуль, а не обёртка. Все маршруты модулей отвечают 401 на запрос без principal до любого действия, поэтому обёртке не нужен отдельный список публичных путей, а новый модуль получает то же поведение без настройки.
+
+**Альтернативы.** Список публичных путей в обёртке повторял бы знание модулей и расходился бы с ними при изменениях. Ленивая проверка входа по запросу обработчика меняла бы интерфейс всех модулей ради того же результата.
+
+**Последствия.** При отказе идентификации публичное чтение с токеном идёт на один вызов дольше: обёртка ждёт ответа или таймаута клиента. Если публичная страница показывает вошедшему больше, чем гостю, на время отказа она показывает гостевой вид.
+
+**Реализация.** `apps/api/src/modules/auth/http/with-session-authentication.ts`, `scripts/process-check.mjs`.
+
+**Проверка.** `identity failure keeps public reads open with a token and answers 503 only where a session is needed`. Сценарий `npm run dev:process-check` `identity failure gives 503, restart keeps sessions`: публичный список отвечает 200 с токеном и без него, защищённые запросы идентификации и оргкомитета отвечают 503.
