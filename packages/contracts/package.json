@@ -23,6 +23,10 @@
     "./activities": {
       "types": "./dist/activities.d.ts",
       "import": "./dist/activities.js"
+    },
+    "./reviews": {
+      "types": "./dist/reviews.d.ts",
+      "import": "./dist/reviews.js"
     }
   },
   "scripts": {
