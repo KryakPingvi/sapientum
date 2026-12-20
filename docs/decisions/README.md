@@ -21,6 +21,7 @@
 | [14-labyrinth.md](14-labyrinth.md)                 | #31 Начисление: Лабиринт                       |     | `packages/game-rules/src/labyrinth`                               |
 | [15-task-bank.md](15-task-bank.md)                 | #6 Банк задач и JSON                           |     | `apps/api/src/modules/activities`                                 |
 | [16-print-tasks.md](16-print-tasks.md)             | #7 Печать заданий                              |     | `apps/api/src/modules/printing`                                   |
+| [17-print-blanks.md](17-print-blanks.md)           | #8 Печать бланков                              |     | `apps/api/src/modules/printing`                                   |
 | [18-tournament-ui.md](18-tournament-ui.md)         | Рабочие места турнира                          |     | `scripts/ui`, `scripts/stand`                                     |
 
 ## Формат записи

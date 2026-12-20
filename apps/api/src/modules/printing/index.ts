@@ -1,5 +1,5 @@
 export { PrintService } from './application/print-service.js';
-export type { PrintTransaction, PrintingActivities, PrintJob, Printer } from './application/ports.js';
+export type { PrintTransaction, PrintingActivities, PrintActivity, PrintJob, Printer } from './application/ports.js';
 export { PrintError } from './domain/print-error.js';
 export { PostgresPrintStore } from './infrastructure/postgres-print-store.js';
 export { BrowserPrinter } from './infrastructure/browser-printer.js';

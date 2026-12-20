@@ -20,9 +20,11 @@ const ERROR_STATUS = {
   NOT_FOUND: 404,
   ACTIVITY_NOT_PRINTABLE: 409,
   TASKS_INCOMPLETE: 409,
+  TEAM_NOT_ELIGIBLE: 409,
+  NO_PLAYING_TEAMS: 409,
 } as const;
 
-const PATH = /^\/tournaments\/([^/]+)\/activities\/([^/]+)\/print\/tasks$/;
+const PATH = /^\/tournaments\/([^/]+)\/activities\/([^/]+)\/print\/(tasks|blanks)$/;
 
 function field(body: unknown, key: string): unknown {
   if (
@@ -48,7 +50,10 @@ export function createPrintRoutes(service: PrintService<PrintDocument>) {
         tournamentId: decodeURIComponent(match[1]!),
         activityId: decodeURIComponent(match[2]!),
       };
-      const body = await service.tasks({ ...target, copies: field(request.body, 'copies') });
+      const body =
+        match[3] === 'tasks'
+          ? await service.tasks({ ...target, copies: field(request.body, 'copies') })
+          : await service.blanks({ ...target, teamId: field(request.body, 'teamId') });
       return { status: 200, body };
     } catch (error) {
       if (error instanceof PrintError)

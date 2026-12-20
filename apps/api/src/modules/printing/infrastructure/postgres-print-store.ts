@@ -1,6 +1,7 @@
 import type { PostgresDatabase } from '../../../infrastructure/postgres.js';
 import { PostgresPrintActivities } from '../../activities/index.js';
 import { requirePostgresStaffPermission } from '../../staff/index.js';
+import { readPostgresPrintTeams } from '../../teams/index.js';
 import type { PrintContext, PrintTransaction } from '../application/ports.js';
 
 export class PostgresPrintStore implements PrintTransaction {
@@ -10,6 +11,9 @@ export class PostgresPrintStore implements PrintTransaction {
     return this.database.transaction((sql) =>
       operation({
         activities: new PostgresPrintActivities(sql),
+        teams: (tournamentId, teamId) => readPostgresPrintTeams(sql, tournamentId, teamId),
+        requireOrganizer: (tournamentId, actorId) =>
+          requirePostgresStaffPermission(sql, tournamentId, actorId, 'tournament.manage'),
         requireAuthor: (tournamentId, actorId) =>
           requirePostgresStaffPermission(sql, tournamentId, actorId, 'tasks.manage'),
       }),

@@ -203,7 +203,7 @@ function printingModule(database) {
   const service = new PrintService(new PostgresPrintStore(database), new BrowserPrinter());
   return {
     migrations: [],
-    routes: [[/^\/tournaments\/[^/]+\/activities\/[^/]+\/print\/tasks$/, createPrintRoutes(service)]],
+    routes: [[/^\/tournaments\/[^/]+\/activities\/[^/]+\/print\/(?:tasks|blanks)$/, createPrintRoutes(service)]],
   };
 }
 

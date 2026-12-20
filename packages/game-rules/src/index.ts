@@ -32,7 +32,7 @@ export {
   type TournamentEntry,
   type TournamentPlace,
 } from './rating/rating.js';
-export { DOMINO_ORDER } from './domino/domino.js';
+export { DOMINO_ORDER, dominoAttempts } from './domino/domino.js';
 
 export const GAME_TYPES = ['bonuses', 'domino', 'crosses', 'labyrinth'] as const;
 export type GameType = (typeof GAME_TYPES)[number];

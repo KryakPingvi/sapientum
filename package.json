@@ -32,6 +32,7 @@
     "typescript": "^7.0.2"
   },
   "dependencies": {
-    "jsqr": "1.4.0"
+    "jsqr": "1.4.0",
+    "qrcode-generator": "2.0.4"
   }
 }
