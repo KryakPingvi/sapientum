@@ -12,6 +12,22 @@ export async function postgresTeamCanPlay(sql: SqlClient, tournamentId: string, 
   return blocks.rowCount === 0;
 }
 
+const PLAYING_TEAMS = `SELECT t.id, t.name, t.organization FROM teams t
+     WHERE t.tournament_id = $1 AND t.status = 'confirmed'
+     AND NOT EXISTS (SELECT 1 FROM team_blocks b WHERE b.team_id = t.id AND b.unblocked_at IS NULL)`;
+
+export async function readPostgresPrintTeams(
+  sql: SqlClient,
+  tournamentId: string,
+  teamId: string | null,
+): Promise<readonly PlayingTeamDto[]> {
+  const { rows } = await sql.query<PlayingTeamDto>(
+    `${PLAYING_TEAMS} AND ($2::text IS NULL OR t.id = $2) ORDER BY t.id`,
+    [tournamentId, teamId],
+  );
+  return rows;
+}
+
 export async function listPostgresPlayingTeams(
   sql: SqlClient,
   tournamentId: string,
@@ -22,10 +38,7 @@ export async function listPostgresPlayingTeams(
     throw new TeamError('INVALID_INPUT', 'limit must be an integer from 1 to 1000.');
   }
   const { rows } = await sql.query<PlayingTeamDto>(
-    `SELECT t.id, t.name, t.organization FROM teams t
-     WHERE t.tournament_id = $1 AND t.status = 'confirmed' AND ($2::text IS NULL OR t.id > $2)
-     AND NOT EXISTS (SELECT 1 FROM team_blocks b WHERE b.team_id = t.id AND b.unblocked_at IS NULL)
-     ORDER BY t.id LIMIT $3`,
+    `${PLAYING_TEAMS} AND ($2::text IS NULL OR t.id > $2) ORDER BY t.id LIMIT $3`,
     [tournamentId, after, limit],
   );
   return rows;

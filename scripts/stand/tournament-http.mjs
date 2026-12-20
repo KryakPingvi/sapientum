@@ -32,6 +32,7 @@ export async function createTournamentHandler(tournament, identity, port, { inta
     ['/results', new URL('index.html', ui)],
     ['/phone', new URL('../phone.html', import.meta.url)],
     ['/jury', new URL('../jury.html', import.meta.url)],
+    ['/ui/qrcode.js', new URL('../../node_modules/qrcode-generator/dist/qrcode.mjs', import.meta.url)],
     ['/ui/jsqr.js', new URL('../../node_modules/jsqr/dist/jsQR.js', import.meta.url)],
   ]);
   for (const file of files) {

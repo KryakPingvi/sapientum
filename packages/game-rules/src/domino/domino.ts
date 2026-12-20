@@ -4,6 +4,10 @@ const DOUBLE_BLANK = '0-0';
 const DOUBLE_BLANK_POINTS = 10;
 const ATTEMPT_BLANKS = Object.freeze(['attempt-1', 'attempt-2']);
 
+export function dominoAttempts(taskCode: string): readonly string[] {
+  return taskCode === DOUBLE_BLANK ? ATTEMPT_BLANKS.slice(0, 1) : ATTEMPT_BLANKS;
+}
+
 export const DOMINO_ORDER: readonly string[] = Object.freeze([
   DOUBLE_BLANK,
   ...[6, 5, 4, 3, 2, 1].flatMap((high) => Array.from({ length: high + 1 }, (_, index) => `${high}-${high - index}`)),
@@ -17,9 +21,10 @@ export const domino: GameRules = {
   accept(previous, next) {
     const attempts = previous.filter((sheet) => sheet.taskCode === next.taskCode);
     if (attempts.some((sheet) => sheet.verdict === 'correct')) return rejected('task_already_solved');
-    if (attempts.length >= (next.taskCode === DOUBLE_BLANK ? 1 : 2)) return rejected('no_attempts_left');
+    const blanks = dominoAttempts(next.taskCode);
+    if (attempts.length >= blanks.length) return rejected('no_attempts_left');
     if (attempts.length > 0 && previous.at(-1)?.taskCode === next.taskCode) return rejected('consecutive_attempt');
-    if (next.blankCode !== ATTEMPT_BLANKS[attempts.length]) return rejected('wrong_attempt_blank');
+    if (next.blankCode !== blanks[attempts.length]) return rejected('wrong_attempt_blank');
     return accepted;
   },
 

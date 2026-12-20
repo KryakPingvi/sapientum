@@ -1,6 +1,12 @@
 export class PrintError extends Error {
   constructor(
-    readonly code: 'INVALID_INPUT' | 'NOT_FOUND' | 'ACTIVITY_NOT_PRINTABLE' | 'TASKS_INCOMPLETE',
+    readonly code:
+      | 'INVALID_INPUT'
+      | 'NOT_FOUND'
+      | 'ACTIVITY_NOT_PRINTABLE'
+      | 'TASKS_INCOMPLETE'
+      | 'TEAM_NOT_ELIGIBLE'
+      | 'NO_PLAYING_TEAMS',
     message: string,
   ) {
     super(message);

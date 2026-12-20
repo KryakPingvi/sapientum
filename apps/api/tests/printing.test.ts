@@ -16,6 +16,7 @@ import { AppointFirstAdministrator, PostgresStaffStore, StaffService } from '../
 import { readPostgresTournamentStatus, readPostgresTournamentVisible } from '../src/modules/tournaments/index.js';
 import { testSchema } from './database.js';
 import { seedPlay, sheetMigrations } from './playing-world.js';
+import { cut } from './print-sheets.js';
 
 const tournamentId = 'print';
 const actorId = 'organizer';
@@ -50,18 +51,6 @@ async function fixture(t: TestContext) {
     runtime,
   );
   return { store, activities, routes };
-}
-
-function cut<Card>({ pages }: PrintDocument<Card>, perPage: number): Card[] {
-  assert.ok(pages.every((page) => page.length === perPage));
-  const result: Card[] = [];
-  for (let slot = 0; slot < perPage; slot++) {
-    for (const page of pages) {
-      const card = page[slot]!;
-      if (card !== null) result.push(card);
-    }
-  }
-  return result;
 }
 
 test('cutting the stack gives complete task sets in game order without answers, only while planned or running', async (t) => {
