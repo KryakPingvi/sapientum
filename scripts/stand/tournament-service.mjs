@@ -52,6 +52,12 @@ import {
   createResultsRoutes,
   postgresTeamScoring,
 } from '../../apps/api/dist/src/modules/results/index.js';
+import {
+  BrowserPrinter,
+  PostgresPrintStore,
+  PrintService,
+  createPrintRoutes,
+} from '../../apps/api/dist/src/modules/printing/index.js';
 
 export const SHEET_ISSUER = 'sapientum-tournament';
 export const GAMES = [
@@ -193,6 +199,14 @@ function reviewsModule(database, runtime, sheets) {
   };
 }
 
+function printingModule(database) {
+  const service = new PrintService(new PostgresPrintStore(database), new BrowserPrinter());
+  return {
+    migrations: [],
+    routes: [[/^\/tournaments\/[^/]+\/activities\/[^/]+\/print\/tasks$/, createPrintRoutes(service)]],
+  };
+}
+
 function resultsModule(database) {
   return {
     migrations: ['013-results.sql'],
@@ -309,6 +323,7 @@ export async function createTournamentService(database, identity, sheets, games 
     tournaments,
     teams,
     sheetsModule(database, sheets),
+    printingModule(database),
     resultsModule(database),
     activities,
     reviewsModule(database, runtime, sheets),

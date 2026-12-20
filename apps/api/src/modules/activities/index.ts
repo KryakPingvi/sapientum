@@ -14,6 +14,7 @@ export {
 } from './infrastructure/postgres-activity-store.js';
 export type { ActivityDependencyFactory } from './infrastructure/postgres-activity-store.js';
 export { PostgresActivityIntake } from './infrastructure/postgres-activity-intake.js';
+export { PostgresPrintActivities } from './infrastructure/postgres-print-activity.js';
 export { PostgresTournamentActivities } from './infrastructure/postgres-tournament-activities.js';
 export { createActivityRoutes } from './http/activity-routes.js';
 export type { ActivityHttpRequest, ActivityHttpResponse } from './http/activity-routes.js';
