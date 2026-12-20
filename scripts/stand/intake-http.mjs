@@ -3,20 +3,11 @@ import { failureStatus, sendJson, sendFailure } from './http.mjs';
 export const MAX_UPLOADS_IN_FLIGHT = 8;
 export const LINGER_MS = 5000;
 
-function countedBody(request, received) {
-  return {
-    [Symbol.asyncIterator]() {
-      const chunks = request[Symbol.asyncIterator]();
-      return {
-        next: async () => {
-          const step = await chunks.next();
-          if (!step.done) received.bytes += step.value.byteLength;
-          return step;
-        },
-        return: async () => ({ done: true, value: undefined }),
-      };
-    },
-  };
+async function* countedBody(request, received) {
+  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+    received.bytes += chunk.byteLength;
+    yield chunk;
+  }
 }
 
 function allowOrigin(request, response, pageOrigins) {

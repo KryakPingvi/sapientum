@@ -120,6 +120,35 @@ test('an upload over 3 MB is answered 413 after reading just past the limit and 
   assert.equal(repository.photos.get('sheet-2').bytes.length, LIMIT);
 });
 
+test('a refused upload is drained so the same connection can carry the next photo', async (t) => {
+  capturedWarnings(t);
+  const port = await serve(t, async ({ body, url }) => {
+    let bytes = 0;
+    for await (const chunk of body) {
+      bytes += chunk.length;
+      if (url === '/first') return { status: 413, body: { code: 'TOO_LARGE' } };
+    }
+    return { status: 201, body: { bytes } };
+  });
+  const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
+  t.after(() => agent.destroy());
+  const upload = (path, size) =>
+    new Promise((resolve, reject) => {
+      const request = http.request({ host: '127.0.0.1', port, agent, method: 'PUT', path }, (response) => {
+        let data = '';
+        response.on('data', (chunk) => (data += chunk));
+        response.on('error', reject);
+        response.on('end', () =>
+          resolve({ status: response.statusCode, reused: request.reusedSocket, body: JSON.parse(data) }),
+        );
+      });
+      request.on('error', reject);
+      request.end(jpeg(size));
+    });
+  assert.equal((await upload('/first', 128 * 1024)).status, 413);
+  assert.deepEqual(await upload('/second', 1024), { status: 201, reused: true, body: { bytes: 1024 } });
+});
+
 test('a missing or foreign ticket gets 401 before a single body byte is read', async (t) => {
   const warnings = capturedWarnings(t);
   const { repository, routes } = realRoutes();
