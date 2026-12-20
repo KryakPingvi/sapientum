@@ -1053,7 +1053,8 @@ async function delayedPhotosAroundFinish(rep, author, shiftMs) {
     await restartIntakes(clock);
     const settled = (sheet) => sheet?.state !== 'awaiting-photo';
     const counted = await sheetState(0, rep, before.sheet.id, settled, 30000, RUN);
-    assert.deepEqual([counted.state, counted.submittedAt], ['submitted', uploadedAt.toISOString()]);
+    const submittedAt = new Date(Math.max(uploadedAt.getTime(), Date.parse(before.sheet.reservedAt)));
+    assert.deepEqual([counted.state, counted.submittedAt], ['submitted', submittedAt.toISOString()]);
     const refused = await sheetState(1, rep, after.sheet.id, settled, 30000, RUN);
     assert.deepEqual([refused.state, refused.rejectReason], ['rejected', 'activity-finished']);
   } finally {
