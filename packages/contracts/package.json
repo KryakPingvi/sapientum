@@ -4,6 +4,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./printing": {
+      "types": "./dist/printing.d.ts",
+      "import": "./dist/printing.js"
+    },
     "./sessions": {
       "types": "./dist/sessions.d.ts",
       "import": "./dist/sessions.js"

@@ -1,0 +1,122 @@
+.prep-sheets {
+  position: relative;
+  margin-inline: auto;
+  width: min(210mm, 100%);
+  aspect-ratio: 210 / 296.5;
+  overflow: clip;
+  background: white;
+  outline: 1px solid var(--line);
+}
+
+.prep-sheet {
+  display: grid;
+  position: absolute;
+  inset: 0 auto auto 0;
+  visibility: hidden;
+  transform-origin: top left;
+  transform: scale(var(--sheet-scale, 1));
+  width: 210mm;
+  height: 296.5mm;
+  padding: 10mm;
+  box-sizing: border-box;
+  background: white;
+  color: black;
+  font:
+    10pt/1.2 Arial,
+    sans-serif;
+  overflow-wrap: anywhere;
+  text-size-adjust: none;
+  -webkit-text-size-adjust: none;
+  grid-template-columns: repeat(2, 95mm);
+  grid-template-rows: repeat(2, 138.25mm);
+}
+
+.print-current {
+  visibility: visible;
+}
+
+.print-cell {
+  position: relative;
+  padding: 4mm;
+  outline: 0.15mm dashed #747474;
+  outline-offset: -0.075mm;
+}
+
+.print-task {
+  position: absolute;
+  inset: 6mm;
+  font-size: 12.5pt;
+  line-height: 1.35;
+}
+
+.print-task > strong {
+  display: block;
+  font-size: 1.3em;
+  margin: 2mm 0 4mm;
+  border-bottom: 0.25mm solid black;
+  padding-bottom: 3mm;
+}
+
+.print-statement {
+  white-space: pre-wrap;
+}
+
+.print-compact {
+  line-height: 1.1;
+}
+
+.print-compact b,
+.print-compact strong {
+  margin-block: 0.5mm;
+  line-height: 1.1;
+  font-size: 1.05em;
+}
+
+.print-task.print-compact {
+  inset: 4mm;
+}
+
+.print-task.print-compact strong {
+  padding-bottom: 1mm;
+  margin-bottom: 2mm;
+}
+
+@page prepSheet {
+  size: A4 portrait;
+  margin: 0;
+}
+
+@media print {
+  html:has(.prep),
+  body:has(.prep),
+  body *:has(.prep-sheets),
+  .prep-sheets {
+    display: block;
+    position: static;
+    background: white;
+    margin: 0;
+    padding: 0;
+    width: auto;
+    height: auto;
+    max-width: none;
+    aspect-ratio: auto;
+    container-type: normal;
+    overflow: visible;
+    outline: none;
+    page: prepSheet;
+  }
+  body:has(.prep) > :not(:has(.prep-sheets), .prep-sheets),
+  body :has(> * .prep-sheets, > .prep-sheets) > :not(:has(.prep-sheets), .prep-sheets) {
+    display: none !important;
+  }
+  .prep-sheet {
+    visibility: visible;
+    position: relative;
+    transform: none;
+    break-inside: avoid;
+    break-after: page;
+  }
+  .prep-sheet:last-child {
+    break-after: auto;
+  }
+}

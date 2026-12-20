@@ -1,4 +1,5 @@
 import { api, escape, gameMark, gameNames, gameStatuses, icon } from './common.js';
+import { printOptions, preparePrint } from './print.js';
 
 const errors = {
   INVALID_INPUT: 'Проверьте значения полей и попробуйте ещё раз.',
@@ -15,6 +16,7 @@ const errors = {
   TASKS_INCOMPLETE: 'Заполните все задачи и ответы.',
   INVALID_TRANSITION: 'Статус игры изменился. Обновите задачи.',
   NOT_DRAFT: 'Игра больше не в черновике. Обновите задачи.',
+  ACTIVITY_NOT_PRINTABLE: 'Печатать можно только во время игры или после её планирования, до завершения.',
 };
 
 const encode = encodeURIComponent;
@@ -389,6 +391,7 @@ export async function preparation(root, ctx) {
     const path = `${collection}/${encode(id)}`;
     const count = tasks.filter(filled).length;
     const editable = author && status === 'draft';
+    const printable = author && ['planned', 'running'].includes(status);
     const canStart = organizer && status === 'planned' && ctx.tournament.status === 'started';
     const row = games.find((game) => game.id === id);
     row.status = status;
@@ -415,6 +418,13 @@ export async function preparation(root, ctx) {
           bonuses
             ? `<div class="spread prep-rule"><div><strong>Карточки бонусов</strong><p class="note">${bonuses.map((b) => `${bonusName(b)} (${b.count} шт.)`).join(' · ')}</p></div>
           ${editable ? '<button class="link" data-act="bonuses">Настроить бонусы</button>' : ''}</div>`
+            : ''
+        }
+        ${
+          printable
+            ? `<div class="actions prep-rule">
+          ${author ? '<button class="plain" data-act="printTasks">Печать заданий</button>' : ''}
+        </div>`
             : ''
         }
       </div>${feedback}
@@ -553,7 +563,7 @@ export async function preparation(root, ctx) {
     async function transition(to) {
       const descriptions = {
         planned: 'После планирования задачи и бонусы можно менять только при возврате в черновик.',
-        draft: 'Составитель сможет изменить задачи и карточки бонусов.',
+        draft: 'Если задачи или бонусы изменятся, задания нужно будет напечатать заново.',
         running: 'Начнётся приём бланков. Вернуть игру в черновик уже нельзя.',
         finished: 'Приём новых бланков закроется. Возобновить игру нельзя.',
       };
@@ -574,6 +584,12 @@ export async function preparation(root, ctx) {
         },
       );
     }
+    async function print(kind) {
+      const fields = await printOptions();
+      modal('Печать заданий', fields, 'Подготовить листы', async (data, _, progress) => {
+        await preparePrint(area, path, kind, data, progress);
+      });
+    }
     const actions = {
       back: () => list(id),
       reload: async () => detail(await api(path + '/tasks'), 'Задачи обновлены'),
@@ -582,6 +598,7 @@ export async function preparation(root, ctx) {
       bank,
       swap,
       bonuses: configure,
+      printTasks: () => print('tasks'),
     };
     for (const button of main.querySelectorAll('[data-act]')) {
       const key = button.dataset.act;
