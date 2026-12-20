@@ -55,6 +55,7 @@ const migrations = [
   '013-results.sql',
   '014-sheet-activity-finished.sql',
   '016-sheet-photo-conflict.sql',
+  '017-task-bank.sql',
 ].map((name) => readFileSync(new URL(`../../migrations/${name}`, import.meta.url), 'utf8'));
 const tournamentActivities = (sql: SqlClient) => ({ activities: new PostgresTournamentActivities(sql) });
 const runtime = { newId: randomUUID, now: () => new Date().toISOString() };
@@ -69,6 +70,7 @@ const scoring: ReviewDependencyFactory = (sql) => ({
   scoring: postgresTeamScoring(sql),
 });
 const activityDependencies: ActivityDependencyFactory = (sql) => ({
+  bank: { list: async () => [] },
   tournaments: {
     status: (id) => readPostgresTournamentStatus(sql, id),
     visible: (id, viewerId) => readPostgresTournamentVisible(sql, id, viewerId),

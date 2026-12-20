@@ -52,6 +52,27 @@ export interface WriteTaskRequest {
   expectedVersion: number;
 }
 
+export interface BankTaskDto {
+  readonly id: string;
+  readonly statement: string;
+  readonly answer: string;
+}
+
+export interface AvailableBankTasksDto {
+  readonly items: readonly BankTaskDto[];
+}
+
+export interface ImportTasksRequest {
+  items: readonly { code: string; bankTaskId: string; expectedVersion: number }[];
+}
+
+export interface ActivityTasksExportDto {
+  readonly activityId: string;
+  readonly name: string;
+  readonly type: ActivityType;
+  readonly tasks: readonly Pick<ActivityTaskDto, 'code' | 'statement' | 'answer'>[];
+}
+
 export interface SwapTasksRequest {
   first: string;
   second: string;

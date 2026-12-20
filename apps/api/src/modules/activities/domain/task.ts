@@ -1,6 +1,32 @@
 import type { ActivityTaskDto } from '@sapientum/contracts/activities';
 import { ActivityError } from './activity-error.js';
-import { activityText } from './activity.js';
+import { type Activity, activityText, requireActivityId } from './activity.js';
+
+export interface TaskCell extends ActivityTaskDto {
+  readonly bankTaskId: string | null;
+}
+
+export function importSelection(activity: Activity, items: unknown) {
+  if (!Array.isArray(items) || items.length === 0 || items.length > activity.taskCodes().length) {
+    throw new ActivityError('INVALID_INPUT', 'Select between one task and the number of cells in this activity.');
+  }
+  const cells = new Set<string>();
+  const ids = new Set<string>();
+  return items.map((item: unknown) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      throw new ActivityError('INVALID_INPUT', 'Each selection must be an object.');
+    }
+    const { code, bankTaskId, expectedVersion } = item as Record<string, unknown>;
+    const cell = activity.requireTaskCode(code);
+    requireActivityId(bankTaskId);
+    if (cells.has(cell) || ids.has(bankTaskId)) {
+      throw new ActivityError('INVALID_INPUT', 'Each cell and each bank task may be selected only once.');
+    }
+    cells.add(cell);
+    ids.add(bankTaskId);
+    return { code: cell, bankTaskId, expectedVersion };
+  });
+}
 
 function requireVersion(task: ActivityTaskDto, expected: unknown): void {
   if (typeof expected !== 'number' || !Number.isSafeInteger(expected) || expected < 1) {
@@ -20,14 +46,14 @@ export function writeTask(
 }
 
 export function swapTasks(
-  first: ActivityTaskDto,
-  second: ActivityTaskDto,
+  first: TaskCell,
+  second: TaskCell,
   versions: { first: unknown; second: unknown },
-): readonly [ActivityTaskDto, ActivityTaskDto] {
+): readonly [TaskCell, TaskCell] {
   requireVersion(first, versions.first);
   requireVersion(second, versions.second);
   return [
-    Object.freeze({ code: first.code, statement: second.statement, answer: second.answer, version: first.version + 1 }),
-    Object.freeze({ code: second.code, statement: first.statement, answer: first.answer, version: second.version + 1 }),
+    Object.freeze({ ...second, code: first.code, version: first.version + 1 }),
+    Object.freeze({ ...first, code: second.code, version: second.version + 1 }),
   ];
 }

@@ -9,6 +9,8 @@ const errors = {
   TOURNAMENT_FINISHED: 'Турнир завершён. Создать игру уже нельзя.',
   TOURNAMENT_NOT_STARTED: 'Запустить игру можно только во время турнира.',
   VERSION_CONFLICT: 'Другой составитель изменил задачу. Обновите задачи и сверьте изменения.',
+  BANK_TASK_IN_USE: 'Одну из задач уже использовали. Ничего не добавлено. Откройте банк заново.',
+  BANK_TASK_NOT_FOUND: 'Задача больше не доступна. Откройте банк заново.',
   TASK_NOT_FOUND: 'Ячейка не найдена. Обновите задачи.',
   TASKS_INCOMPLETE: 'Заполните все задачи и ответы.',
   INVALID_TRANSITION: 'Статус игры изменился. Обновите задачи.',
@@ -30,6 +32,15 @@ const amount = (n, one, few, many) => n + ' ' + { one, few, many }[plural.select
 
 function problem(userMessage) {
   throw Object.assign(new Error(userMessage), { userMessage });
+}
+
+function download(data) {
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `Задачи ${data.name.slice(0, 100).replace(/[<>:"/\\|?*]/g, '_')}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 30000);
 }
 
 async function finishMessage(base, id) {
@@ -92,6 +103,75 @@ function readBonuses(form) {
   if (new Set(bonuses.map(bonusName)).size !== bonuses.length)
     problem('Бонусы повторяются. Оставьте для каждого вида одну строку и укажите число карточек.');
   return bonuses;
+}
+
+function chooseTasks(form, items, tasks) {
+  const query = form.querySelector('[type=search]');
+  const choices = form.querySelector('.prep-choices');
+  const submit = form.querySelector('[type=submit]');
+  const fill = form.querySelector('[data-fill]');
+  const clear = form.querySelector('[data-clear]');
+  const none = form.querySelector('[data-none]');
+  const empty = tasks.filter((task) => !filled(task)).map((task) => task.code);
+  const options = tasks
+    .map(
+      (task) => `<option value="${escape(task.code)}">${escape(task.code)}${filled(task) ? ' · замена' : ''}</option>`,
+    )
+    .join('');
+  choices.innerHTML = items
+    .map(
+      (item, index) => `<div class="prep-choice">
+    <div id="prep-bank-${index}"><p>${escape(item.statement)}</p><p class="note">Ответ · ${escape(item.answer)}</p></div>
+    <select aria-label="Ячейка для задачи ${index + 1}" aria-describedby="prep-bank-${index}" name="code"><option value="">В ячейку</option>${options}</select>
+    </div>`,
+    )
+    .join('');
+  const selects = [...choices.querySelectorAll('select')];
+  query.onkeydown = (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      selects.find((select) => !select.parentElement.hidden)?.focus();
+    }
+  };
+  function update() {
+    const codes = new Set(selects.map((select) => select.value).filter(Boolean));
+    const selected = form.querySelector('[type=checkbox]').checked;
+    const search = query.value.toLowerCase().trim();
+    let matches = 0;
+    for (const [i, select] of selects.entries()) {
+      const row = select.parentElement;
+      const item = items[i];
+      row.hidden = (selected && !select.value) || !`${item.statement} ${item.answer}`.toLowerCase().includes(search);
+      if (!row.hidden) matches++;
+      row.classList.toggle('prep-selected', Boolean(select.value));
+      for (const option of select.options) {
+        const taken = option.value !== select.value && codes.has(option.value);
+        if (option.disabled !== taken) option.disabled = taken;
+      }
+    }
+    none.hidden = matches > 0;
+    submit.disabled = clear.disabled = !codes.size;
+    submit.textContent = codes.size ? `Импортировать (${codes.size})` : 'Импортировать';
+    fill.disabled =
+      !empty.some((code) => !codes.has(code)) ||
+      !selects.some((select) => !select.parentElement.hidden && !select.value);
+  }
+  fill.onclick = () => {
+    const remaining = empty.filter((code) => !selects.some((select) => select.value === code));
+    for (const select of selects) {
+      if (!remaining.length) break;
+      if (!select.value && !select.parentElement.hidden) select.value = remaining.shift();
+    }
+    update();
+  };
+  clear.onclick = () => {
+    selects.forEach((select) => (select.value = ''));
+    form.querySelector('[type=checkbox]').checked = false;
+    update();
+  };
+  query.oninput = update;
+  form.onchange = update;
+  update();
 }
 
 export async function preparation(root, ctx) {
@@ -341,7 +421,13 @@ export async function preparation(root, ctx) {
       <div class="pane">
         <div class="sect"><h3>Задачи · ${count} из ${tasks.length}</h3>
           <div class="actions">
-            ${editable ? `<button class="plain" data-act="swap">Поменять местами</button>` : ''}
+            ${author ? '<button class="link" data-act="export">Скачать JSON с ответами</button>' : ''}
+            ${
+              editable
+                ? `<button class="plain" data-act="swap">Поменять местами</button>
+              <button class="${count === tasks.length ? 'plain' : 'primary'}" data-act="bank">Банк задач</button>`
+                : ''
+            }
           </div>
         </div>
         <div class="prep-tasks">${tasks
@@ -430,6 +516,40 @@ export async function preparation(root, ctx) {
       };
       form.oninput = () => (form.dataset.edited = 'true');
     }
+    async function bank() {
+      const { items } = await api(path + '/bank');
+      if (!items.length)
+        return modal('Банк задач', '<p>Все задачи банка уже использованы. Заполните ячейки вручную.</p>');
+      const form = modal(
+        'Банк задач',
+        `
+        <p class="note">Укажите ячейку у каждой нужной задачи или заполните свободные ячейки из списка. Проверьте выбор перед импортом.</p>
+        <label>Поиск по задаче или ответу<input type="search"></label>
+        <div class="actions">
+          <button type="button" class="plain" data-fill>Заполнить пустые</button>
+          <button type="button" class="link" data-clear>Сбросить выбор</button>
+          <label class="prep-checked"><input type="checkbox">Только выбранные</label>
+        </div>
+        <div class="prep-choices"></div>
+        <p class="note" data-none hidden>Задачи не найдены. Измените условия поиска.</p>`,
+        'Импортировать',
+        async (data) => {
+          const selected = [];
+          const replaced = [];
+          for (const [i, code] of data.getAll('code').entries()) {
+            if (!code) continue;
+            const task = tasks.find((task) => task.code === code);
+            if (filled(task)) replaced.push(task.code);
+            selected.push({ code, bankTaskId: items[i].id, expectedVersion: task.version });
+          }
+          if (!selected.length) problem('Выберите ячейки для импорта.');
+          if (replaced.length && !confirm(`Заменить задачи и ответы в ячейках ${replaced.join(', ')}?`)) return false;
+          const next = await api(path + '/import', 'POST', { items: selected });
+          detail(next, `Импорт завершён · ${amount(selected.length, 'задача', 'задачи', 'задач')}`);
+        },
+      );
+      if (form) chooseTasks(form, items, tasks);
+    }
     async function transition(to) {
       const descriptions = {
         planned: 'После планирования задачи и бонусы можно менять только при возврате в черновик.',
@@ -458,6 +578,8 @@ export async function preparation(root, ctx) {
       back: () => list(id),
       reload: async () => detail(await api(path + '/tasks'), 'Задачи обновлены'),
       journal: () => journal(path),
+      export: async () => download(await api(path + '/export')),
+      bank,
       swap,
       bonuses: configure,
     };

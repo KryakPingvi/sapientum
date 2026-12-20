@@ -19,6 +19,8 @@ const ERROR_STATUS = {
   TOURNAMENT_NOT_FOUND: 404,
   NOT_FOUND: 404,
   TASK_NOT_FOUND: 404,
+  BANK_TASK_NOT_FOUND: 404,
+  BANK_TASK_IN_USE: 409,
   VERSION_CONFLICT: 409,
   TOURNAMENT_FINISHED: 409,
   NOT_DRAFT: 409,
@@ -28,7 +30,7 @@ const ERROR_STATUS = {
 } as const;
 
 const PATH =
-  /^\/tournaments\/([^/]+)\/activities(?:\/([^/]+)(?:\/(tasks|swap|status|journal|bonuses)(?:\/([^/]+))?)?)?$/;
+  /^\/tournaments\/([^/]+)\/activities(?:\/([^/]+)(?:\/(tasks|swap|status|journal|bonuses|bank|import|export)(?:\/([^/]+))?)?)?$/;
 
 interface Route {
   tournamentId: string;
@@ -85,6 +87,15 @@ async function staffAction(
     return { status: 201, body: await service.create({ actorId, tournamentId, name, type }) };
   }
   const target = { actorId, tournamentId, activityId };
+  if (section === 'bank' && request.method === 'GET') {
+    return { status: 200, body: await service.availableTasks(target) };
+  }
+  if (section === 'import' && request.method === 'POST') {
+    return { status: 200, body: await service.importTasks({ ...target, items: fields(request.body).items }) };
+  }
+  if (section === 'export' && request.method === 'GET') {
+    return { status: 200, body: await service.exportTasks(target) };
+  }
   if (section === 'tasks' && code === undefined && request.method === 'GET') {
     return { status: 200, body: await service.getWithTasks(target) };
   }

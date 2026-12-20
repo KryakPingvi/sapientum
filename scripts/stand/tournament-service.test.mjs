@@ -114,6 +114,44 @@ test('two tournament replicas starting together on an empty database both come u
   assert.equal(again.internal('/internal/other'), null);
 });
 
+test('one replica imports from the stand bank and another exports the saved tasks', async (t) => {
+  const schema = `stand_${randomUUID().replaceAll('-', '')}`;
+  await admin(`CREATE SCHEMA ${schema}`);
+  const replicas = [1, 2].map(
+    () => new PostgresDatabase({ connectionString: url, options: `-c search_path=${schema}` }),
+  );
+  t.after(async () => {
+    await Promise.all(replicas.map((database) => database.close()));
+    await admin(`DROP SCHEMA ${schema} CASCADE`);
+  });
+  const identity = {
+    accounts: { exists: async (id) => ['organizer', 'jury', 'author'].includes(id) },
+    authenticator: { authenticate: async (userId) => ({ userId }) },
+  };
+  const sheets = { sheetKey: randomBytes(32), intakeServiceKey: 'i'.repeat(40) };
+  const request = (service, accessToken, url, body) =>
+    service.find(url)({ method: body ? 'POST' : 'GET', url, accessToken, body });
+  const writer = await createTournamentService(replicas[0], identity, sheets, []);
+  const path = '/tournaments/demo/activities';
+  const created = await request(writer, 'organizer', path, { type: 'domino', name: 'Домино' });
+  assert.equal(created.status, 201);
+  const target = `${path}/${created.body.id}`;
+  const bank = await request(writer, 'author', `${target}/bank`);
+  assert.equal(bank.status, 200);
+  const [task] = bank.body.items;
+  const saved = await request(writer, 'author', `${target}/import`, {
+    items: [{ code: '6-6', bankTaskId: task.id, expectedVersion: 1 }],
+  });
+  assert.equal(saved.status, 200);
+  const reader = await createTournamentService(replicas[1], identity, sheets, []);
+  assert.equal((await request(reader, 'organizer', `${target}/export`)).status, 403);
+  const exported = await request(reader, 'author', `${target}/export`);
+  assert.equal(exported.status, 200);
+  assert.deepEqual(exported.body.tasks[1], { code: '6-6', statement: task.statement, answer: task.answer });
+  const available = await request(reader, 'author', `${target}/bank`);
+  assert.deepEqual(available.body.items, bank.body.items.slice(1));
+});
+
 test('a second start does not run an applied migration again', async (t) => {
   const schema = `stand_${randomUUID().replaceAll('-', '')}`;
   await admin(`CREATE SCHEMA ${schema}`);

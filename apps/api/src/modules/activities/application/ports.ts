@@ -1,6 +1,16 @@
-import type { ActivityStatus, ActivityTaskDto, ActivityTransitionDto } from '@sapientum/contracts/activities';
+import type {
+  ActivityStatus,
+  ActivityTaskDto,
+  ActivityTransitionDto,
+  BankTaskDto,
+} from '@sapientum/contracts/activities';
 import type { TournamentStatus } from '@sapientum/contracts/tournaments';
 import type { Activity } from '../domain/activity.js';
+import type { TaskCell } from '../domain/task.js';
+
+export interface TaskBank {
+  list(): Promise<readonly BankTaskDto[]>;
+}
 
 export type ActivityLock = 'none' | 'share' | 'update';
 
@@ -9,8 +19,10 @@ export interface ActivityRepository {
   find(tournamentId: string, activityId: string, lock: ActivityLock): Promise<Activity | null>;
   list(tournamentId: string, limit: number, after: string | null): Promise<readonly Activity[]>;
   tasks(activityId: string): Promise<readonly ActivityTaskDto[]>;
-  lockTasks(activityId: string, codes: readonly string[]): Promise<readonly ActivityTaskDto[]>;
-  updateTasks(activityId: string, tasks: readonly ActivityTaskDto[]): Promise<void>;
+  lockTasks(activityId: string, codes: readonly string[]): Promise<readonly TaskCell[]>;
+  updateTasks(activityId: string, tasks: readonly TaskCell[]): Promise<void>;
+  lockBankTasks(ids: readonly string[]): Promise<void>;
+  usedBankTasks(ids: readonly string[]): Promise<ReadonlySet<string>>;
   updateBonuses(activity: Activity): Promise<void>;
   countIncompleteTasks(activityId: string): Promise<number>;
   updateStatus(activity: Activity, from: ActivityStatus): Promise<void>;
@@ -34,6 +46,7 @@ export interface ActivityTournamentDirectory {
 
 export interface ActivityContext {
   activities: ActivityRepository;
+  bank: TaskBank;
   journal: ActivityJournal;
   tournaments: ActivityTournamentDirectory;
   requireOrganizer(tournamentId: string, actorId: string): Promise<void>;

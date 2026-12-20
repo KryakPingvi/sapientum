@@ -13,6 +13,7 @@ import {
   PostgresActivityStore,
   PostgresTournamentActivities,
   createActivityRoutes,
+  demoTaskBank,
   type ActivityDependencyFactory,
   type ActivityTransaction,
 } from '../src/modules/activities/index.js';
@@ -35,6 +36,7 @@ const migrations = [
   '008-activity-status.sql',
   '012-activity-finish-bonuses.sql',
   '015-labyrinth.sql',
+  '017-task-bank.sql',
 ].map((name) => readFileSync(new URL(`../../migrations/${name}`, import.meta.url), 'utf8'));
 const tournamentActivities = (sql: SqlClient) => ({ activities: new PostgresTournamentActivities(sql) });
 const runtime = { newId: randomUUID, now: () => new Date().toISOString() };
@@ -64,6 +66,7 @@ async function fixture(t: TestContext) {
   await tournaments.set(T1, 'registration-opened');
   await tournaments.set(T2, 'registration-opened');
   const dependencies: ActivityDependencyFactory = (sql) => ({
+    bank: demoTaskBank,
     tournaments: {
       status: (id) => readPostgresTournamentStatus(sql, id),
       visible: (id, viewerId) => readPostgresTournamentVisible(sql, id, viewerId),
@@ -480,14 +483,225 @@ test('opposite swaps of the same two tasks never deadlock: one wins, the other g
   }
 });
 
+test('only an author of this tournament can browse the bank, import a selection and export tasks', async (t) => {
+  const { create, service } = await fixture(t);
+  const activity = await create('crosses');
+  const routes = createActivityRoutes(service);
+  const path = `/tournaments/${T1}/activities/${activity.id}`;
+  const [first, second] = await demoTaskBank.list();
+  const items = [
+    { code: 'A2', bankTaskId: first!.id, expectedVersion: 1, answer: 'forged' },
+    { code: 'A1', bankTaskId: second!.id, expectedVersion: 1 },
+  ];
+  const call = (section: string, userId: string | null, base = path) =>
+    routes({
+      method: section === 'import' ? 'POST' : 'GET',
+      url: `${base}/${section}`,
+      principal: userId ? { userId } : null,
+      body: { items, actorId: 'author' },
+    });
+  for (const section of ['bank', 'import', 'export']) {
+    assert.equal((await call(section, null)).status, 401);
+    for (const user of ['organizer', 'jury', 'representative', 'outsider']) {
+      assert.equal((await call(section, user)).status, 403);
+    }
+    assert.equal((await call(section, 'outsider', path.replace(T1, T2))).status, 404);
+  }
+  assert.deepEqual(await call('bank', 'author'), { status: 200, body: { items: await demoTaskBank.list() } });
+  const saved = await call('import', 'author');
+  const target = { actorId: 'author', tournamentId: T1, activityId: activity.id };
+  assert.deepEqual(saved, { status: 200, body: await service.getWithTasks(target) });
+  assert.deepEqual(await call('export', 'author'), {
+    status: 200,
+    body: {
+      activityId: activity.id,
+      name: activity.name,
+      type: activity.type,
+      tasks: [
+        { code: 'A1', statement: second!.statement, answer: second!.answer },
+        { code: 'A2', statement: first!.statement, answer: first!.answer },
+        ...activity.tasks.slice(2).map(({ code }) => ({ code, statement: null, answer: null })),
+      ],
+    },
+  });
+  for (const section of ['bank', 'import', 'export']) {
+    const method = section === 'import' ? 'GET' : 'POST';
+    assert.equal((await routes({ method, url: `${path}/${section}`, principal: { userId: 'author' } })).status, 405);
+  }
+});
+
+test('the stand bank fills all four games without repeating tasks and frozen games still export', async (t) => {
+  const { create, service, other } = await fixture(t);
+  const bank = await demoTaskBank.list();
+  assert.equal(new Set(bank.map(({ id }) => id)).size, bank.length);
+  assert.equal(new Set(bank.map(({ statement }) => statement)).size, bank.length);
+  let used = 0;
+  for (const type of ['domino', 'bonuses', 'labyrinth', 'crosses']) {
+    const activity = await create(type);
+    const target = { actorId: 'author', tournamentId: T1, activityId: activity.id };
+    const { items: available } = await service.availableTasks(target);
+    assert.deepEqual(available, bank.slice(used));
+    const items = activity.tasks.map(({ code, version }, index) => ({
+      code,
+      bankTaskId: available[index]!.id,
+      expectedVersion: version,
+    }));
+    const result = await service.importTasks({ ...target, items });
+    assert.ok(
+      result.tasks.every(
+        ({ statement, answer, version }, index) =>
+          statement === available[index]!.statement && answer === available[index]!.answer && version === 2,
+      ),
+    );
+    used += items.length;
+    await service.changeStatus({ ...target, status: 'planned' });
+    await assert.rejects(service.importTasks({ ...target, items }), isError('NOT_DRAFT'));
+    assert.deepEqual(
+      (await other().exportTasks(target)).tasks,
+      result.tasks.map(({ code, statement, answer }) => ({ code, statement, answer })),
+    );
+  }
+});
+
+test('one invalid, stale or used selection leaves every cell and bank task untouched', async (t) => {
+  const { create, service, other, database, dependencies } = await fixture(t);
+  const activity = await create('labyrinth');
+  const target = { actorId: 'author', tournamentId: T1, activityId: activity.id };
+  const tasks = await demoTaskBank.list();
+  const first = { code: 'A1', bankTaskId: tasks[0]!.id, expectedVersion: 1 };
+  const second = { code: 'A2', bankTaskId: tasks[1]!.id, expectedVersion: 1 };
+  for (const items of [
+    null,
+    {},
+    [],
+    [null],
+    ['A1'],
+    [[]],
+    [{}],
+    Array(26).fill(first),
+    [first, second, first],
+    [first, { ...second, code: 'A1' }],
+    [first, { ...second, bankTaskId: first.bankTaskId }],
+    [first, { ...second, expectedVersion: 0 }],
+    [first, { ...second, bankTaskId: '\0' }],
+  ]) {
+    await assert.rejects(service.importTasks({ ...target, items }), isError('INVALID_INPUT'));
+  }
+  const broken = new ActivityService(
+    new PostgresActivityStore(database, (sql) => ({
+      ...dependencies(sql),
+      bank: { list: async () => [tasks[0]!, { ...tasks[1]!, answer: '' }] },
+    })),
+    runtime,
+  );
+  await assert.rejects(broken.importTasks({ ...target, items: [first, second] }), isError('INVALID_INPUT'));
+  await assert.rejects(
+    service.importTasks({ ...target, items: [first, { ...second, code: 'X1' }] }),
+    isError('TASK_NOT_FOUND'),
+  );
+  await assert.rejects(
+    service.importTasks({ ...target, items: [first, { ...second, bankTaskId: 'unknown' }] }),
+    isError('BANK_TASK_NOT_FOUND'),
+  );
+  assert.deepEqual(await other().getWithTasks(target), activity);
+  await service.writeTask({ ...target, code: 'A2', expectedVersion: 1, ...content });
+  const before = await service.getWithTasks(target);
+  await assert.rejects(service.importTasks({ ...target, items: [first, second] }), isError('VERSION_CONFLICT'));
+  assert.deepEqual(await other().getWithTasks(target), before);
+  assert.deepEqual((await service.availableTasks(target)).items, tasks);
+  const saved = await service.importTasks({ ...target, items: [{ ...second, expectedVersion: 2 }] });
+  for (const code of ['A2', 'A3']) {
+    const expectedVersion = code === 'A2' ? 3 : 1;
+    await assert.rejects(
+      service.importTasks({ ...target, items: [first, { ...second, code, expectedVersion }] }),
+      isError('BANK_TASK_IN_USE'),
+    );
+  }
+  assert.deepEqual(await other().getWithTasks(target), saved);
+  const another = await create('labyrinth');
+  await assert.rejects(
+    service.importTasks({ ...target, activityId: another.id, items: [first, second] }),
+    isError('BANK_TASK_IN_USE'),
+  );
+  assert.deepEqual(await other().getWithTasks({ ...target, activityId: another.id }), another);
+  assert.deepEqual(
+    (await service.availableTasks(target)).items,
+    tasks.filter(({ id }) => id !== second.bankTaskId),
+  );
+});
+
+test('a swap moves the bank reference and a manual edit or a replacement frees only its own task', async (t) => {
+  const { create, service, other, database } = await fixture(t);
+  const game = await create('domino');
+  const target = { actorId: 'author', tournamentId: T1, activityId: game.id };
+  const elsewhere = { actorId: 'outsider', tournamentId: T2, activityId: (await create('crosses', T2)).id };
+  const tasks = await demoTaskBank.list();
+  const first = { code: '6-6', bankTaskId: tasks[0]!.id, expectedVersion: 1 };
+  const second = { code: '6-5', bankTaskId: tasks[1]!.id, expectedVersion: 1 };
+  await service.importTasks({ ...target, items: [first, second] });
+  await assert.rejects(
+    database.transaction((sql) =>
+      sql.query("UPDATE activity_tasks SET bank_task_id = $1 WHERE activity_id = $2 AND code = '6-5'", [
+        first.bankTaskId,
+        game.id,
+      ]),
+    ),
+    { code: '23505' },
+  );
+  const swapped = await service.swapTasks({
+    ...target,
+    first: first.code,
+    second: second.code,
+    firstVersion: 2,
+    secondVersion: 2,
+  });
+  assert.deepEqual(swapped[0], {
+    code: first.code,
+    statement: tasks[1]!.statement,
+    answer: tasks[1]!.answer,
+    version: 3,
+  });
+  assert.deepEqual((await other().availableTasks(elsewhere)).items, tasks.slice(2));
+  await service.writeTask({ ...target, code: first.code, expectedVersion: 3, ...content });
+  assert.deepEqual((await other().availableTasks(elsewhere)).items, tasks.slice(1));
+  await service.importTasks({ ...target, items: [{ ...second, expectedVersion: 3 }] });
+  assert.deepEqual(
+    (await other().availableTasks(elsewhere)).items,
+    tasks.filter(({ id }) => id !== second.bankTaskId),
+  );
+  await service.importTasks({ ...elsewhere, items: [{ ...first, code: 'A1' }] });
+  assert.deepEqual((await other().availableTasks(target)).items, tasks.slice(2));
+});
+
+test('concurrent imports of the same bank tasks in reverse order across tournaments have one winner', async (t) => {
+  const { create, service, other } = await fixture(t);
+  const left = await create('crosses');
+  const right = await create('labyrinth', T2);
+  const a = { actorId: 'author', tournamentId: T1, activityId: left.id };
+  const b = { actorId: 'outsider', tournamentId: T2, activityId: right.id };
+  const bank = await demoTaskBank.list();
+  const items = (indices: number[]) =>
+    indices.map((index, i) => ({ code: `A${i + 1}`, bankTaskId: bank[index]!.id, expectedVersion: 1 }));
+  const results = await Promise.allSettled([
+    service.importTasks({ ...a, items: items([0, 1, 2]) }),
+    other().importTasks({ ...b, items: items([3, 2, 1]) }),
+  ]);
+  assert.equal(results.filter(({ status }) => status === 'fulfilled').length, 1);
+  const failure = results.find((result) => result.status === 'rejected')!;
+  assert.ok(isError('BANK_TASK_IN_USE')(failure.reason));
+  const firstWon = results[0].status === 'fulfilled';
+  assert.deepEqual(await other().getWithTasks(firstWon ? b : a), firstWon ? right : left);
+  assert.deepEqual((await other().availableTasks(a)).items, firstWon ? bank.slice(3) : [bank[0], ...bank.slice(4)]);
+});
+
 test('storage rejects a stale task version and rolls back the whole transaction', async (t) => {
   const { store, service, create } = await fixture(t);
   const activity = await create('bonuses');
   await assert.rejects(
     store.run(async ({ activities }) => {
       await activities.updateTasks(activity.id, [
-        { code: '3-1', ...content, version: 2 },
-        { code: '3-2', ...content, version: 5 },
+        { code: '3-1', ...content, version: 2, bankTaskId: null },
+        { code: '3-2', ...content, version: 5, bankTaskId: null },
       ]);
     }),
     isError('VERSION_CONFLICT'),
@@ -664,6 +878,7 @@ test('the public activity list checks the tournament without the locking status 
   const locking: string[] = [];
   const service = new ActivityService(
     new PostgresActivityStore(database, () => ({
+      bank: demoTaskBank,
       tournaments: {
         status: async (id) => {
           locking.push(id);
@@ -1096,6 +1311,7 @@ test('a tournament finish waits for an admitted activity launch and is refused w
   const launching = `launching-${randomUUID()}`;
   const late = new ActivityService(
     new PostgresActivityStore(open({ application_name: launching }), (sql) => ({
+      bank: demoTaskBank,
       tournaments: {
         status: (id) => readPostgresTournamentStatus(sql, id),
         visible: (id, viewerId) => readPostgresTournamentVisible(sql, id, viewerId),

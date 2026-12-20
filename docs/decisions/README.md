@@ -19,6 +19,7 @@
 | [12-domino.md](12-domino.md)                       | #16 Начисление: Домино                         |     | `packages/game-rules/src/domino`                                  |
 | [13-crosses.md](13-crosses.md)                     | #17 Начисление: Крестики-нолики                |     | `packages/game-rules/src/crosses`                                 |
 | [14-labyrinth.md](14-labyrinth.md)                 | #31 Начисление: Лабиринт                       |     | `packages/game-rules/src/labyrinth`                               |
+| [15-task-bank.md](15-task-bank.md)                 | #6 Банк задач и JSON                           |     | `apps/api/src/modules/activities`                                 |
 | [18-tournament-ui.md](18-tournament-ui.md)         | Рабочие места турнира                          |     | `scripts/ui`, `scripts/stand`                                     |
 
 ## Формат записи
