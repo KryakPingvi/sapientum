@@ -42,6 +42,14 @@ test('two tournament replicas starting together on an empty database both come u
     started.map((result) => (result.status === 'rejected' ? String(result.reason) : 'started')),
     ['started', 'started'],
   );
+  const service = started[0].value;
+  const viewerPath = '/tournaments/demo/viewer';
+  const viewer = service.find(viewerPath);
+  assert.deepEqual((await viewer({ method: 'GET', url: viewerPath })).body, { userId: null, roles: [] });
+  const result = await viewer({ method: 'GET', url: viewerPath, accessToken: 'test' });
+  assert.equal(result.body.userId, 'organizer');
+  assert.deepEqual([...result.body.roles].sort(), ['administrator', 'organizer']);
+  assert.equal((await viewer({ method: 'POST', url: viewerPath })).status, 405);
   const { rows } = await replicas[0].transaction((sql) =>
     sql.query(
       `SELECT (SELECT status FROM tournaments WHERE id = 'demo') AS status,

@@ -104,7 +104,24 @@ function staffModule(database, accounts, runtime) {
         .add({ tournamentId: 'demo', actorId: 'organizer', userId: 'author', roles: ['author'] })
         .catch(raceLostOn('DUPLICATE_MEMBER'));
     },
-    routes: [[/^\/tournaments\/[^/]+\/staff(?:\/|$)/, createStaffRoutes(staff)]],
+    routes: [
+      [/^\/tournaments\/[^/]+\/staff(?:\/|$)/, createStaffRoutes(staff)],
+      [
+        /^\/tournaments\/[^/]+\/viewer$/,
+        async ({ method, url, principal }) => {
+          if (method !== 'GET') return { status: 405, body: { code: 'METHOD_NOT_ALLOWED' } };
+          if (!principal) return { status: 200, body: { userId: null, roles: [] } };
+          const id = new URL(url, 'http://localhost').pathname.split('/')[2];
+          const member = await store.run(async ({ members }) =>
+            (await members.findByUser(id, principal.userId))?.snapshot(),
+          );
+          return {
+            status: 200,
+            body: { userId: principal.userId, roles: member?.status === 'active' ? member.roles : [] },
+          };
+        },
+      ],
+    ],
   };
 }
 

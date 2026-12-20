@@ -1,0 +1,231 @@
+.phone {
+  max-width: 1080px;
+}
+.phone .title {
+  gap: 6px;
+  padding: clamp(22px, 4vw, 36px) 0;
+}
+#work {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  align-items: start;
+  gap: 22px;
+}
+.phone fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.phone legend {
+  padding: 0;
+  margin-bottom: 8px;
+  font-weight: 600;
+}
+.phone .pair,
+.segments {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.phone .camera {
+  display: flex;
+  position: relative;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 18px 12px;
+  min-height: 76px;
+  text-align: center;
+  background: var(--selected);
+  color: var(--accent);
+  border: 1px dashed var(--accent);
+  border-radius: 12px;
+  cursor: pointer;
+  font-size: 1rem;
+  font-weight: 600;
+}
+.camera input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.camera:focus-within,
+.pick:has(:focus-visible) span {
+  outline: 3px solid var(--accent);
+  outline-offset: 3px;
+}
+.preview {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+.preview img {
+  width: 26%;
+  max-height: 142px;
+  object-fit: contain;
+  background: var(--page);
+  border-radius: 6px;
+}
+.preview div {
+  flex: 1;
+}
+#scan {
+  font-size: 0.9375rem;
+}
+#hint {
+  margin-top: -6px;
+}
+.board {
+  display: grid;
+  grid-template-columns: 1.1em repeat(5, minmax(0, 1fr));
+  gap: 5px;
+  text-align: center;
+}
+.axis {
+  color: var(--sub);
+  align-self: center;
+  font-size: 0.875rem;
+}
+.phone .pick {
+  display: block;
+  position: relative;
+  cursor: pointer;
+}
+.phone .pick input {
+  position: absolute;
+  opacity: 0;
+  width: 100%;
+  height: 100%;
+  inset: 0;
+  margin: 0;
+  cursor: pointer;
+}
+.pick span {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  border: 1px solid var(--field);
+  border-radius: 8px;
+  min-height: 48px;
+  height: 100%;
+  padding: 5px 1px;
+}
+.pick small {
+  font-size: 0.8125rem;
+  text-align: center;
+  line-height: 1.1;
+}
+.pick small:empty {
+  display: none;
+}
+.pick input:checked + span {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: white;
+}
+.pick input:disabled + span {
+  background: var(--page);
+  color: var(--soft);
+  border-color: var(--line);
+}
+.pick input:disabled {
+  cursor: default;
+}
+.pick input:disabled + span b {
+  text-decoration: line-through;
+}
+.phone .toggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  cursor: pointer;
+}
+#sheets {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  color: var(--sub);
+  display: grid;
+  gap: 12px;
+}
+#sheets li {
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  display: grid;
+  gap: 4px;
+}
+#sheets .codes {
+  color: var(--ink);
+  font-weight: 600;
+}
+#sheets .meta {
+  font-size: 0.875rem;
+}
+.phone .message:empty {
+  display: none;
+}
+.phone .submitted,
+.phone .ok {
+  color: var(--green);
+}
+.phone .rejected {
+  color: var(--danger);
+}
+.phone select {
+  font-size: 1rem;
+  text-overflow: ellipsis;
+}
+.phone button,
+.phone .primary {
+  font-size: 1rem;
+}
+#send {
+  min-height: 48px;
+}
+@media (max-width: 810px) {
+  #work {
+    grid-template-columns: 1fr;
+  }
+  .phone {
+    max-width: 600px;
+  }
+}
+@media (max-width: 540px) {
+  .phone {
+    width: calc(100% - 24px);
+  }
+  .phone .pair {
+    grid-template-columns: 1fr;
+  }
+  .phone .panel {
+    padding: 16px;
+  }
+  .phone .board {
+    gap: 4px;
+  }
+  .board .pick small {
+    font-size: 0.75rem;
+  }
+  .phone .title {
+    padding-inline: 6px;
+  }
+  .phone .preview {
+    gap: 10px;
+  }
+  .phone .camera {
+    padding-inline: 8px;
+  }
+}
+@media (hover: hover) {
+  .pick:hover input:not(:disabled, :checked) + span {
+    background: var(--hover);
+  }
+  .phone .camera:hover {
+    background: var(--hover);
+  }
+}
