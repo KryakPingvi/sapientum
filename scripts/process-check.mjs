@@ -1014,13 +1014,19 @@ async function photoSavedInTimeReachesJuryAfterAnotherRepresentativeTakesTheBlan
   await judge(1, jury, filter, card, 'correct', RUN);
 }
 
-async function finishCutoffUsesUploadTimeAndSkewedIntakeClockIsRefused(rep, author) {
+async function delayedPhotosAroundFinish(rep, author, shiftMs) {
   const activityId = await runningGameActivity(author, null, RUN);
   const before = await reserve(0, rep, activityId, RUN_TEAMS[0], 0, RUN);
   const after = await reserve(1, rep, activityId, RUN_TEAMS[1], 1, RUN);
-  await restartIntakes({ DEMO_INTAKE_DELIVERY: 'off' });
+  const clock = { DEMO_INTAKE_CLOCK_SHIFT_MS: String(shiftMs) };
+  await restartIntakes({ ...clock, DEMO_INTAKE_DELIVERY: 'off' });
   try {
     assert.equal((await upload(0, before, jpeg(2048))).status, 201);
+    const [{ uploaded_at: uploadedAt }] = await intakeRows(
+      'SELECT uploaded_at FROM intake_photos WHERE sheet_id = $1',
+      [before.sheet.id],
+    );
+    if (shiftMs > 0) await delay(shiftMs + 1);
     const finished = await call(
       1,
       `${RUN}/activities/${activityId}/status`,
@@ -1029,15 +1035,34 @@ async function finishCutoffUsesUploadTimeAndSkewedIntakeClockIsRefused(rep, auth
       stand.adminToken,
     );
     assert.equal(finished.status, 200, JSON.stringify(finished.body));
+    if (shiftMs < 0) await delay(-shiftMs + 1);
     assert.equal((await upload(1, after, jpeg(2048))).status, 201);
+    const [{ uploaded_at: lateAt }] = await intakeRows('SELECT uploaded_at FROM intake_photos WHERE sheet_id = $1', [
+      after.sheet.id,
+    ]);
+    const {
+      rows: [finish],
+    } = await withTournamentClient((client) =>
+      client.query("SELECT at FROM activity_journal WHERE activity_id = $1 AND to_status = 'finished'", [activityId]),
+    );
+    assert.ok(uploadedAt < finish.at && finish.at < lateAt);
+    const pending = await intakeRows('SELECT attempts FROM intake_outbox WHERE sheet_id = ANY($1)', [
+      [before.sheet.id, after.sheet.id],
+    ]);
+    assert.deepEqual(pending, [{ attempts: 0 }, { attempts: 0 }]);
+    await restartIntakes(clock);
+    const settled = (sheet) => sheet?.state !== 'awaiting-photo';
+    const counted = await sheetState(0, rep, before.sheet.id, settled, 30000, RUN);
+    assert.deepEqual([counted.state, counted.submittedAt], ['submitted', uploadedAt.toISOString()]);
+    const refused = await sheetState(1, rep, after.sheet.id, settled, 30000, RUN);
+    assert.deepEqual([refused.state, refused.rejectReason], ['rejected', 'activity-finished']);
   } finally {
     await restartIntakes();
   }
-  const settled = (sheet) => sheet?.state !== 'awaiting-photo';
-  const counted = await sheetState(0, rep, before.sheet.id, settled, 30000, RUN);
-  assert.equal(counted.state, 'submitted');
-  const refused = await sheetState(1, rep, after.sheet.id, settled, 30000, RUN);
-  assert.deepEqual([refused.state, refused.rejectReason], ['rejected', 'activity-finished']);
+}
+
+async function finishCutoffUsesUploadTimeAndSkewedIntakeClockIsRefused(rep, author) {
+  for (const shiftMs of [-250, 250]) await delayedPhotosAroundFinish(rep, author, shiftMs);
   const running = await runningGameActivity(author, null, RUN);
   const skewed = await reserve(0, rep, running, RUN_TEAMS[2], 2, RUN);
   await stop(intakes[1].child);
