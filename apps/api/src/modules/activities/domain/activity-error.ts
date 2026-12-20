@@ -4,6 +4,8 @@ export type ActivityErrorCode =
   | 'TOURNAMENT_FINISHED'
   | 'NOT_FOUND'
   | 'TASK_NOT_FOUND'
+  | 'BANK_TASK_NOT_FOUND'
+  | 'BANK_TASK_IN_USE'
   | 'VERSION_CONFLICT'
   | 'NOT_DRAFT'
   | 'INVALID_TRANSITION'

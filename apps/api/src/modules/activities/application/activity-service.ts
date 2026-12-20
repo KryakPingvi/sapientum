@@ -2,13 +2,15 @@ import type {
   ActivityDto,
   ActivityJournalPage,
   ActivityTaskDto,
+  ActivityTasksExportDto,
+  AvailableBankTasksDto,
   PublicActivityCardDto,
   PublicActivityDto,
   PublicActivityPage,
 } from '@sapientum/contracts/activities';
 import { ActivityError } from '../domain/activity-error.js';
 import { Activity, STATUS_ACTOR, requireActivityId, requireActivityStatus } from '../domain/activity.js';
-import { swapTasks, writeTask } from '../domain/task.js';
+import { importSelection, swapTasks, writeTask } from '../domain/task.js';
 import type { TournamentStatus } from '@sapientum/contracts/tournaments';
 import type { ActivityContext, ActivityLock, ActivityRuntime, ActivityTransaction } from './ports.js';
 
@@ -84,6 +86,54 @@ export class ActivityService {
     });
   }
 
+  availableTasks(input: ActivityTarget): Promise<AvailableBankTasksDto> {
+    return this.transactions.run(async (context) => {
+      await this.forAuthor(context, input, 'none');
+      const tasks = await context.bank.list();
+      const used = await context.activities.usedBankTasks(tasks.map((task) => task.id));
+      return { items: tasks.filter((task) => !used.has(task.id)) };
+    });
+  }
+
+  importTasks(input: ActivityTarget & { items: unknown }): Promise<ActivityDto> {
+    return this.transactions.run(async (context) => {
+      const activity = await this.editable(context, input);
+      const selected = importSelection(activity, input.items);
+      const bank = new Map((await context.bank.list()).map((task) => [task.id, task]));
+      const cells = await context.activities.lockTasks(
+        input.activityId,
+        selected.map((item) => item.code),
+      );
+      const changes = selected.map(({ code, bankTaskId, expectedVersion }) => {
+        const source = bank.get(bankTaskId);
+        if (!source) throw new ActivityError('BANK_TASK_NOT_FOUND', 'Task does not exist in the bank.');
+        const cell = cells.find((task) => task.code === code)!;
+        return { ...writeTask(cell, { ...source, expectedVersion }), bankTaskId };
+      });
+      const ids = changes.map((task) => task.bankTaskId);
+      await context.activities.lockBankTasks(ids);
+      if ((await context.activities.usedBankTasks(ids)).size > 0) {
+        throw new ActivityError('BANK_TASK_IN_USE', 'A selected bank task is already in use.');
+      }
+      await context.activities.updateTasks(input.activityId, changes);
+      return this.view(context, activity);
+    });
+  }
+
+  exportTasks(input: ActivityTarget): Promise<ActivityTasksExportDto> {
+    return this.transactions.run(async (context) => {
+      const activity = await this.forAuthor(context, input, 'none');
+      const { id, name, type } = activity.snapshot();
+      const tasks = await context.activities.tasks(id);
+      return {
+        activityId: id,
+        name,
+        type,
+        tasks: tasks.map(({ code, statement, answer }) => ({ code, statement, answer })),
+      };
+    });
+  }
+
   writeTask(
     input: ActivityTarget & { code: unknown; statement: unknown; answer: unknown; expectedVersion: unknown },
   ): Promise<ActivityTaskDto> {
@@ -92,7 +142,7 @@ export class ActivityService {
       const code = activity.requireTaskCode(input.code);
       const [task] = await context.activities.lockTasks(input.activityId, [code]);
       const written = writeTask(task!, input);
-      await context.activities.updateTasks(input.activityId, [written]);
+      await context.activities.updateTasks(input.activityId, [{ ...written, bankTaskId: null }]);
       return written;
     });
   }
@@ -112,7 +162,7 @@ export class ActivityService {
         second: input.secondVersion,
       });
       await context.activities.updateTasks(input.activityId, swapped);
-      return swapped;
+      return swapped.map(({ code, statement, answer, version }) => ({ code, statement, answer, version }));
     });
   }
 
@@ -160,10 +210,14 @@ export class ActivityService {
     });
   }
 
-  private async editable(context: ActivityContext, input: ActivityTarget): Promise<Activity> {
+  private async forAuthor(context: ActivityContext, input: ActivityTarget, lock: ActivityLock): Promise<Activity> {
     this.requireTarget(input);
     await context.requireAuthor(input.tournamentId, input.actorId);
-    const activity = await this.find(context, input.tournamentId, input.activityId, 'share');
+    return this.find(context, input.tournamentId, input.activityId, lock);
+  }
+
+  private async editable(context: ActivityContext, input: ActivityTarget): Promise<Activity> {
+    const activity = await this.forAuthor(context, input, 'share');
     activity.requireDraft();
     return activity;
   }

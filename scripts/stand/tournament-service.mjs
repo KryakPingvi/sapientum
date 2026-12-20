@@ -28,6 +28,7 @@ import {
   PostgresActivityReviewTasks,
   PostgresActivityStore,
   createActivityRoutes,
+  demoTaskBank,
 } from '../../apps/api/dist/src/modules/activities/index.js';
 import {
   JoseUploadTickets,
@@ -139,6 +140,7 @@ function teamsModule(database, accounts, runtime) {
 
 function activitiesModule(database, runtime) {
   const store = new PostgresActivityStore(database, (sql) => ({
+    bank: demoTaskBank,
     tournaments: {
       status: (tournamentId) => readPostgresTournamentStatus(sql, tournamentId),
       visible: (tournamentId, viewerId) => readPostgresTournamentVisible(sql, tournamentId, viewerId),
@@ -151,6 +153,7 @@ function activitiesModule(database, runtime) {
       '008-activity-status.sql',
       '012-activity-finish-bonuses.sql',
       '015-labyrinth.sql',
+      '017-task-bank.sql',
     ],
     routes: [[/^\/tournaments\/[^/]+\/activities(?:\/|$)/, createActivityRoutes(new ActivityService(store, runtime))]],
   };

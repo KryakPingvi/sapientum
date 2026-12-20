@@ -16,7 +16,9 @@ import type {
   ActivityRepository,
   ActivityTournamentDirectory,
   ActivityTransaction,
+  TaskBank,
 } from '../application/ports.js';
+import type { TaskCell } from '../domain/task.js';
 import { Activity } from '../domain/activity.js';
 import { ActivityError } from '../domain/activity-error.js';
 
@@ -91,21 +93,38 @@ class PostgresActivityRepository implements ActivityRepository {
     return rows;
   }
 
-  async lockTasks(activityId: string, codes: readonly string[]): Promise<readonly ActivityTaskDto[]> {
-    const { rows } = await this.sql.query<ActivityTaskDto>(
-      `SELECT ${TASK_COLUMNS} FROM activity_tasks WHERE activity_id = $1 AND code = ANY($2::text[])
+  async lockTasks(activityId: string, codes: readonly string[]): Promise<readonly TaskCell[]> {
+    const { rows } = await this.sql.query<TaskCell>(
+      `SELECT ${TASK_COLUMNS}, bank_task_id AS "bankTaskId" FROM activity_tasks WHERE activity_id = $1 AND code = ANY($2::text[])
        ORDER BY code FOR NO KEY UPDATE`,
       [activityId, codes],
     );
     return rows;
   }
 
-  async updateTasks(activityId: string, tasks: readonly ActivityTaskDto[]): Promise<void> {
+  async lockBankTasks(ids: readonly string[]): Promise<void> {
+    await this.sql.query(
+      `SELECT pg_advisory_xact_lock(hashtext('task-bank'), key)
+       FROM (SELECT DISTINCT hashtext(id) AS key FROM unnest($1::text[]) AS ids(id)) AS keys
+       ORDER BY key`,
+      [ids],
+    );
+  }
+
+  async usedBankTasks(ids: readonly string[]): Promise<ReadonlySet<string>> {
+    const { rows } = await this.sql.query<{ bank_task_id: string }>(
+      'SELECT bank_task_id FROM activity_tasks WHERE bank_task_id = ANY($1::text[])',
+      [ids],
+    );
+    return new Set(rows.map((row) => row.bank_task_id));
+  }
+
+  async updateTasks(activityId: string, tasks: readonly TaskCell[]): Promise<void> {
     for (const task of tasks) {
       const result = await this.sql.query(
-        `UPDATE activity_tasks SET statement = $1, answer = $2, version = $3
+        `UPDATE activity_tasks SET statement = $1, answer = $2, version = $3, bank_task_id = $6
          WHERE activity_id = $4 AND code = $5 AND version = $3 - 1`,
-        [task.statement, task.answer, task.version, activityId, task.code],
+        [task.statement, task.answer, task.version, activityId, task.code, task.bankTaskId],
       );
       if (result.rowCount !== 1) throw new ActivityError('VERSION_CONFLICT', `Task ${task.code} has changed.`);
     }
@@ -178,7 +197,10 @@ async function requireTaskReader(sql: SqlClient, tournamentId: string, userId: s
   }
 }
 
-export type ActivityDependencyFactory = (sql: SqlClient) => { tournaments: ActivityTournamentDirectory };
+export type ActivityDependencyFactory = (sql: SqlClient) => {
+  tournaments: ActivityTournamentDirectory;
+  bank: TaskBank;
+};
 
 export class PostgresActivityStore implements ActivityTransaction {
   constructor(

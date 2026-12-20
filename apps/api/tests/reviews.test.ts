@@ -38,6 +38,7 @@ const migrations = [
   '011-review-queue.sql',
   '012-activity-finish-bonuses.sql',
   '015-labyrinth.sql',
+  '017-task-bank.sql',
 ].map((name) => readFileSync(new URL(`../../migrations/${name}`, import.meta.url), 'utf8'));
 const users = ['admin', 'org', 'j1', 'j2', 'j3', 'j4', 'author'];
 const accounts = { exists: async (id: string) => users.includes(id) };
@@ -847,6 +848,7 @@ test('the card takes the statement, answer, activity name and type from the acti
   );
   const activities = new ActivityService(
     new PostgresActivityStore(database, (sql) => ({
+      bank: { list: async () => [] },
       tournaments: {
         status: (id) => readPostgresTournamentStatus(sql, id),
         visible: (id, viewerId) => readPostgresTournamentVisible(sql, id, viewerId),
