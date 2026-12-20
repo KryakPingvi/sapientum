@@ -1,0 +1,215 @@
+.management [role='alert']:empty,
+.management [role='status']:empty,
+.management [data-duplicate]:empty,
+.mg-columns:not(:has(> section)) {
+  display: none;
+}
+
+.management [data-duplicate] {
+  margin-top: -8px;
+}
+
+.management [aria-invalid='true'] {
+  border-color: var(--danger);
+}
+
+.management [data-list]:focus {
+  outline: none;
+}
+
+.management [data-registration]:not(.mg-registration) > .spread > h2 {
+  font-size: 1.75rem;
+}
+
+.management [data-registration] .plain:not(:hover) {
+  background: var(--surface);
+}
+
+.mg-registration {
+  width: min(100%, 38rem);
+  margin-inline: auto;
+}
+
+.mg-columns {
+  display: grid;
+  align-items: start;
+  gap: 24px;
+}
+
+.mg-columns > .pane {
+  container-type: inline-size;
+}
+
+.mg-columns [role='status']:not(:empty) {
+  margin: 0 var(--pad) 16px;
+}
+
+.mg-columns .sect {
+  padding-block: 12px;
+}
+
+.mg-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 16px;
+  padding: 4px var(--pad) 20px;
+}
+
+.mg-filters label {
+  flex: 1 1 14rem;
+}
+
+.mg-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 16px;
+  margin-inline: var(--pad);
+  padding-block: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.mg-row > div {
+  flex: 1 1 9rem;
+}
+
+.mg-row button {
+  flex: none;
+  max-width: 100%;
+}
+
+.mg-row strong {
+  font-size: 1rem;
+}
+
+.mg-team {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+
+.mg-pending {
+  color: var(--ink);
+}
+
+.management small {
+  display: block;
+  margin-top: 2px;
+  font-weight: 400;
+}
+
+.mg-empty,
+.mg-pages,
+.management details {
+  padding: 16px var(--pad);
+  color: var(--sub);
+  font-size: 0.875rem;
+  border-top: 1px solid var(--line);
+}
+
+.mg-pages span {
+  margin-right: auto;
+}
+
+.management details {
+  padding: 4px 0;
+}
+
+.management summary {
+  padding: 12px var(--pad);
+  font-weight: 550;
+  color: var(--accent);
+}
+
+.mg-dialog {
+  border: 0;
+  background: var(--surface);
+  color: var(--ink);
+  border-radius: var(--round);
+  padding: var(--pad);
+  width: min(30rem, 100% - 24px);
+  max-height: calc(100dvh - 32px);
+  max-width: none;
+  overscroll-behavior: contain;
+  scroll-padding: 12px;
+}
+
+.mg-dialog::backdrop {
+  background: rgb(19 29 50 / 38%);
+}
+
+.mg-dialog fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.mg-dialog legend {
+  font-weight: 600;
+  padding: 0 0 8px;
+}
+
+.mg-dialog .actions {
+  justify-content: flex-end;
+}
+
+.management .mg-option {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  min-height: 44px;
+  padding-block: 6px;
+  color: var(--ink);
+  font-size: 1rem;
+  cursor: pointer;
+}
+
+.mg-dialog .mg-exclude {
+  color: var(--danger);
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+
+.management [role='alert'] .link {
+  display: flex;
+}
+
+.management [aria-busy='true'] button {
+  cursor: progress;
+}
+
+@media (min-width: 1000px) {
+  .mg-duo {
+    grid-template-columns: 1.22fr 1fr;
+  }
+}
+
+@container (max-width: 21rem) {
+  .mg-row > div {
+    flex-basis: 100%;
+  }
+}
+
+@container (max-width: 26rem) {
+  .mg-row .emblem {
+    display: none;
+  }
+}
+
+@media (max-width: 540px) {
+  .management [data-registration]:not(.mg-registration) > .spread > h2 {
+    font-size: 1.25rem;
+  }
+  .mg-dialog .actions > button,
+  .management [data-registration] > .spread .actions,
+  .management [data-registration] > .spread .actions > button,
+  .mg-registration form button[type='submit'] {
+    width: 100%;
+    justify-content: center;
+  }
+  .mg-dialog .actions {
+    gap: 8px;
+  }
+}

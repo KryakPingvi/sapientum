@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { readJson } from '../dev-security.mjs';
 import { sendJson, sendFailure } from './http.mjs';
 
@@ -25,28 +25,34 @@ async function proxyAuth(identity, request, response, base) {
 export async function createTournamentHandler(tournament, identity, port, { intakeUrls }) {
   const origin = `http://127.0.0.1:${port}`;
   const csrf = randomBytes(32).toString('hex');
-  const pages = new Map(
-    await Promise.all(
-      [
-        ['/', 'manual-check.html'],
-        ['/phone', 'phone.html'],
-        ['/jury', 'jury.html'],
-        ['/results', 'results.html'],
-      ].map(async ([path, file]) => [path, await readFile(new URL('../' + file, import.meta.url))]),
-    ),
-  );
+  const ui = new URL('../ui/', import.meta.url);
+  const files = await readdir(ui, { withFileTypes: true });
+  const pages = new Map([
+    ['/', new URL('index.html', ui)],
+    ['/results', new URL('index.html', ui)],
+    ['/phone', new URL('../phone.html', import.meta.url)],
+    ['/jury', new URL('../jury.html', import.meta.url)],
+    ['/ui/jsqr.js', new URL('../../node_modules/jsqr/dist/jsQR.js', import.meta.url)],
+  ]);
+  for (const file of files) {
+    if (file.isFile() && /^[a-z0-9-]+\.(css|js|svg)$/.test(file.name))
+      pages.set('/ui/' + file.name, new URL(file.name, ui));
+  }
+  const types = { js: 'text/javascript', css: 'text/css', svg: 'image/svg+xml' };
   return async (request, response) => {
     try {
       if (request.headers.host !== `127.0.0.1:${port}`) return sendJson(response, 403, { code: 'INVALID_HOST' });
       const path = new URL(request.url, origin).pathname;
       const method = request.method;
       if (method === 'GET' && pages.has(path)) {
+        const data = await readFile(pages.get(path));
+        const type = types[path.split('.').pop()] ?? 'text/html';
         response.writeHead(200, {
-          'Content-Type': 'text/html; charset=utf-8',
+          'Content-Type': type + '; charset=utf-8',
           'Cache-Control': 'no-store',
           'X-Content-Type-Options': 'nosniff',
         });
-        return response.end(pages.get(path));
+        return response.end(data);
       }
       if (method === 'GET' && path === '/dev/context') return sendJson(response, 200, { csrf, intakeUrls });
       const internal = path.startsWith('/internal/') ? tournament.internal(path) : null;

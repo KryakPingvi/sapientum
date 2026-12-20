@@ -1,0 +1,375 @@
+main.content {
+  padding-top: 24px;
+  grid-template-columns: minmax(0, 1fr);
+}
+main h1 {
+  font-size: 1.75rem;
+  margin-top: 4px;
+}
+main nav.actions {
+  gap: 8px 20px;
+}
+#login {
+  margin-top: 20px;
+}
+#views {
+  border-bottom: 1px solid var(--line);
+}
+#toggle[aria-expanded='true'] {
+  background: var(--selected);
+  color: var(--accent);
+  border-color: currentColor;
+}
+#filter {
+  grid-template-columns: 1fr 1fr 1fr auto;
+}
+#filter > p {
+  grid-column: 1 / -1;
+  max-width: none;
+}
+#apply {
+  min-height: 46px;
+}
+.picker {
+  position: relative;
+  color: var(--sub);
+  font-size: 0.875rem;
+  font-weight: 550;
+}
+#teams-summary {
+  margin-top: 6px;
+  min-height: 46px;
+  padding: 10px 12px;
+  font-size: 1rem;
+  font-weight: 400;
+  color: var(--ink);
+  border: 1px solid var(--field);
+  border-radius: 8px;
+  background: var(--surface);
+}
+#teams {
+  position: absolute;
+  z-index: 10;
+  inset: calc(100% + 4px) 0 auto;
+  background: var(--surface);
+  color: var(--sub);
+  padding: 8px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  box-shadow: 0 8px 24px rgb(19 29 50 / 12%);
+  overflow: auto;
+  max-height: min(45dvh, 360px);
+}
+#teams label {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 6px;
+  color: var(--ink);
+  font-size: 1rem;
+  font-weight: 400;
+  gap: 12px;
+  cursor: pointer;
+}
+#review,
+#summary,
+#card {
+  display: grid;
+  gap: 20px;
+}
+#review {
+  grid-template-columns: minmax(0, 1fr);
+}
+#card {
+  grid-template-columns: 1.15fr 1fr;
+  min-height: clamp(440px, calc(100dvh - 232px), 780px);
+  outline: none;
+}
+.photo,
+.task,
+.decision {
+  display: flex;
+  flex-direction: column;
+}
+.photo {
+  padding: 12px;
+  gap: 8px;
+}
+.photo .spread {
+  padding-inline: 12px;
+}
+#frame {
+  position: relative;
+  border-radius: 8px;
+  background: var(--page);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  flex: 1;
+  justify-content: center;
+  align-items: center;
+  text-align: center;
+  padding: 16px;
+}
+#photo {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  border-radius: inherit;
+}
+.task {
+  gap: 20px;
+}
+.task .spread {
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--line);
+}
+.task .identity {
+  align-items: flex-start;
+}
+.task h3 {
+  color: var(--sub);
+  font-size: 0.875rem;
+  font-weight: 550;
+  margin-bottom: 8px;
+}
+.task h3 small {
+  margin-left: 8px;
+  font-weight: 400;
+}
+#codes {
+  margin-top: 4px;
+}
+#timer {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--sub);
+  font-size: 0.9rem;
+  font-weight: 550;
+}
+#timer.error {
+  color: var(--danger);
+}
+#mark {
+  flex: none;
+  display: flex;
+}
+.answer {
+  background: var(--page);
+  padding: 16px;
+  border-radius: 8px;
+}
+#statement,
+#answer {
+  white-space: pre-wrap;
+  overflow: auto;
+  font-size: 1.0625rem;
+  line-height: 1.5;
+  max-height: max(5em, 22dvh);
+}
+#answer {
+  max-height: max(4em, 15dvh);
+  font-weight: 600;
+}
+#balance {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 16px;
+}
+#balance strong {
+  color: var(--ink);
+}
+.decision {
+  margin-top: auto;
+  gap: 12px;
+}
+.verdicts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.verdicts button {
+  flex-direction: column;
+  gap: 2px;
+  color: var(--green);
+  background: #e3f5ef;
+  border: 1px solid currentColor;
+  border-radius: 9px;
+  font-weight: 600;
+  font-size: 1.125rem;
+  padding: 12px 8px;
+}
+.verdicts small {
+  color: inherit;
+  font-weight: 400;
+}
+#wrong {
+  background: #fff3f4;
+  color: var(--danger);
+}
+#summary {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+}
+#summary > section:first-child {
+  grid-column: 1/-1;
+}
+#summary section > p {
+  padding: 0 var(--pad) 16px;
+  max-width: none;
+}
+#summary .list {
+  margin: 0 var(--pad) 16px;
+  max-height: max(360px, 60dvh);
+  overflow: auto;
+}
+.summary-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  border-top: 1px solid var(--line);
+  padding-block: 12px;
+}
+.summary-row .names {
+  flex: 1 1 11rem;
+}
+.summary-row .identity {
+  flex: 1 1 15rem;
+}
+.summary-row p {
+  width: 100%;
+}
+.summary-row dl {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+  width: min(100%, 24rem);
+  text-align: right;
+}
+.summary-row dt {
+  color: var(--soft);
+  font-size: 0.875rem;
+}
+.summary-row dd {
+  margin: 0;
+  font-weight: 600;
+  font-size: 1.0625rem;
+}
+.list :focus-visible {
+  outline-offset: -3px;
+}
+#confirm {
+  color: var(--ink);
+  width: min(28rem, calc(100% - 32px));
+}
+#confirm::backdrop {
+  background: rgb(19 29 50 / 36%);
+}
+#confirm .actions {
+  justify-content: flex-end;
+}
+@media (hover: hover) and (pointer: fine) {
+  #teams label:hover {
+    background: var(--hover);
+  }
+  #correct:enabled:hover {
+    background: #cff0e4;
+  }
+  #wrong:enabled:hover {
+    background: #ffe5e8;
+  }
+}
+@media (max-width: 62rem) {
+  #filter {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+@media (max-width: 50rem) {
+  #summary,
+  #card {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+  }
+  #frame {
+    flex: none;
+    height: clamp(220px, 65vw, 480px);
+  }
+  #statement,
+  #answer {
+    font-size: 1rem;
+  }
+  .task {
+    gap: 16px;
+  }
+  #summary .list {
+    max-height: none;
+  }
+  .summary-row dl {
+    text-align: left;
+  }
+}
+@media (max-width: 36rem) {
+  main.content {
+    padding-top: 16px;
+    gap: 12px;
+  }
+  main nav.actions {
+    width: 100%;
+    gap: 8px 16px;
+  }
+  #toggle {
+    margin-left: auto;
+  }
+  #filter {
+    grid-template-columns: 1fr;
+  }
+  #teams {
+    position: static;
+    margin-top: 8px;
+    box-shadow: none;
+  }
+  .photo {
+    padding: 8px;
+    gap: 4px;
+  }
+  .photo .spread {
+    gap: 0 12px;
+    padding: 4px 8px;
+  }
+  .photo h2 {
+    font-size: 1.125rem;
+  }
+  #balance {
+    gap: 4px 12px;
+  }
+  .verdicts {
+    gap: 8px;
+  }
+  .verdicts button {
+    font-size: 1rem;
+  }
+  #summary .sect {
+    gap: 0 12px;
+  }
+  #views {
+    gap: 0 16px;
+  }
+}
+@container (max-width: 24rem) {
+  .verdicts {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 5.75rem), 1fr));
+  }
+}
+@media (pointer: coarse) {
+  .verdicts small,
+  .task h3 small {
+    display: none;
+  }
+}
