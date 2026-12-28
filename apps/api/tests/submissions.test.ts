@@ -7,19 +7,27 @@ import { AppointFirstAdministrator, PostgresStaffStore, StaffError, StaffService
 import {
   AnswerSheet,
   JoseUploadTickets,
-  MAX_CLOCK_SKEW_MS,
   MAX_TEAM_SHEETS,
   PostgresSubmissionStore,
   RESERVATION_MS,
   SubmissionError,
   SubmissionService,
+  createInternalClockRoute,
   createInternalSheetRoutes,
   createSubmissionRoutes,
 } from '../src/modules/submissions/index.js';
 import type { SubmissionDependencyFactory, SubmissionTransaction } from '../src/modules/submissions/index.js';
 import { JoseIntakeTokens } from '../src/modules/intake/index.js';
 import { testSchema, waitsForLock } from './database.js';
-import { blockTeam, checkSheet, playingDependencies, reviewItems, seedPlay, sheetMigrations } from './playing-world.js';
+import {
+  blockTeam,
+  checkSheet,
+  finishActivity,
+  playingDependencies,
+  reviewItems,
+  seedPlay,
+  sheetMigrations,
+} from './playing-world.js';
 
 const key = randomBytes(32);
 const issuer = 'sapientum-tournament';
@@ -332,7 +340,7 @@ test('a lost ticket response is recovered: the same representative gets a new ti
   await assert.rejects(service.requestTicket({ ...request, actorId: 'rep2' }), isError('BLANK_TAKEN'));
   const otherTask = await service.requestTicket({ ...request, ...bonus(2) });
   assert.notEqual(otherTask.sheet.id, first.sheet.id);
-  await service.photoReady({ sheetId: first.sheet.id, photoId: 'p1', uploadedAt: iso(), sentAt: iso() });
+  await service.photoReady({ sheetId: first.sheet.id, photoId: 'p1', uploadedAt: iso() });
   await assert.rejects(service.requestTicket(request), isError('BLANK_TAKEN'));
   tick(RESERVATION_MS);
   const taken = await service.requestTicket({ ...request, actorId: 'rep2', ...bonus(2) });
@@ -364,7 +372,7 @@ test('an own expired reservation without a photo is extended, so a photo uploade
   const verifier = new JoseIntakeTokens(key, issuer);
   assert.equal(await verifier.verifyUpload(renewed.ticket, new Date(Date.parse(iso()) + 60_000)), first.sheet.id);
   await assert.rejects(service.requestTicket({ ...request, actorId: 'rep2' }), isError('BLANK_TAKEN'));
-  const submitted = await service.photoReady({ sheetId: first.sheet.id, photoId: 'p1', uploadedAt, sentAt: iso() });
+  const submitted = await service.photoReady({ sheetId: first.sheet.id, photoId: 'p1', uploadedAt });
   assert.equal(submitted.state, 'submitted');
   assert.equal(submitted.submittedAt, uploadedAt);
   assert.deepEqual(
@@ -391,12 +399,12 @@ test('an expired unused reservation is released, its late photo is refused and a
       [fresh.sheet.id, 'awaiting-photo'],
     ],
   );
-  const late = await service.photoReady({ sheetId: old.sheet.id, photoId: 'p-old', uploadedAt: iso(), sentAt: iso() });
+  const late = await service.photoReady({ sheetId: old.sheet.id, photoId: 'p-old', uploadedAt: iso() });
   assert.equal(late.state, 'rejected');
   assert.equal(late.rejectReason, 'reservation-expired');
   assert.equal(late.photoId, null);
   assert.equal(
-    (await service.photoReady({ sheetId: fresh.sheet.id, photoId: 'p-new', uploadedAt: iso(), sentAt: iso() })).state,
+    (await service.photoReady({ sheetId: fresh.sheet.id, photoId: 'p-new', uploadedAt: iso() })).state,
     'submitted',
   );
   tick(RESERVATION_MS);
@@ -406,7 +414,6 @@ test('an expired unused reservation is released, its late photo is refused and a
         sheetId: slow.sheet.id,
         photoId: 'p-slow',
         uploadedAt: slow.sheet.reservedAt,
-        sentAt: iso(),
       })
     ).state,
     'submitted',
@@ -421,7 +428,7 @@ test('a photo uploaded in time takes its blank back from a replacement without a
   tick(RESERVATION_MS);
   const fresh = await service.requestTicket({ ...request, actorId: 'rep2' });
   const delivery = { sheetId: old.sheet.id, photoId: 'p-old', uploadedAt: old.sheet.reservedAt };
-  const taken = await service.photoReady({ ...delivery, sentAt: iso() });
+  const taken = await service.photoReady({ ...delivery });
   assert.deepEqual([taken.state, taken.submittedAt, taken.photoId], ['submitted', old.sheet.reservedAt, 'p-old']);
   assert.deepEqual(
     (await sheetRows()).map((row) => [row.id, row.state]),
@@ -436,10 +443,9 @@ test('a photo uploaded in time takes its blank back from a replacement without a
     sheetId: fresh.sheet.id,
     photoId: 'p-new',
     uploadedAt: fresh.sheet.reservedAt,
-    sentAt: iso(),
   });
   assert.deepEqual([replaced.state, replaced.rejectReason, replaced.photoId], ['rejected', 'photo-conflict', null]);
-  assert.deepEqual(await service.photoReady({ ...delivery, sentAt: iso() }), taken);
+  assert.deepEqual(await service.photoReady({ ...delivery }), taken);
   assert.deepEqual(
     (await queued()).map((row) => [row.sheetId, row.photoId]),
     [[old.sheet.id, 'p-old']],
@@ -455,17 +461,16 @@ test('a photo uploaded in time after the replacement was submitted stays on its 
     sheetId: fresh.sheet.id,
     photoId: 'p-new',
     uploadedAt: iso(),
-    sentAt: iso(),
   });
   assert.equal(kept.state, 'submitted');
   const delivery = { sheetId: old.sheet.id, photoId: 'p-old', uploadedAt: old.sheet.reservedAt };
-  const conflict = await service.photoReady({ ...delivery, sentAt: iso() });
+  const conflict = await service.photoReady({ ...delivery });
   assert.deepEqual(
     [conflict.state, conflict.rejectReason, conflict.photoId, conflict.rejectedAt],
     ['rejected', 'photo-conflict', 'p-old', iso()],
   );
   tick();
-  assert.deepEqual(await service.photoReady({ ...delivery, sentAt: iso() }), conflict);
+  assert.deepEqual(await service.photoReady({ ...delivery }), conflict);
   const mine = await service.listMine({ actorId: 'rep', tournamentId: T, limit: null });
   assert.deepEqual([mine.items[0]!.state, mine.items[0]!.rejectReason], ['rejected', 'photo-conflict']);
   assert.deepEqual(
@@ -484,43 +489,18 @@ test('a photo uploaded in time for a released blank still obeys the team block a
     sheetId: old.sheet.id,
     photoId: 'p-old',
     uploadedAt: old.sheet.reservedAt,
-    sentAt: iso(),
   });
   assert.deepEqual([blocked.state, blocked.rejectReason], ['rejected', 'team-not-eligible']);
   const refused = await service.photoReady({
     sheetId: fresh.sheet.id,
     photoId: 'p-new',
     uploadedAt: iso(),
-    sentAt: iso(),
   });
   assert.deepEqual([refused.state, refused.rejectReason], ['rejected', 'team-not-eligible']);
   assert.deepEqual(
     (await sheetRows()).map((row) => row.state),
     ['rejected', 'rejected'],
   );
-});
-
-test('photo ready is refused while the intake clock differs from the tournament clock by more than the allowed skew', async (t) => {
-  const { iso, request, service, runtime, sheetRows } = await fixture(t);
-  const { sheet } = await service.requestTicket(request);
-  const shifted = (ms: number) => new Date(runtime.now().getTime() + ms).toISOString();
-  for (const sentAt of [shifted(MAX_CLOCK_SKEW_MS + 1), shifted(-MAX_CLOCK_SKEW_MS - 1)])
-    await assert.rejects(
-      service.photoReady({ sheetId: sheet.id, photoId: 'p1', uploadedAt: iso(), sentAt }),
-      isError('CLOCK_SKEW'),
-    );
-  assert.deepEqual(
-    (await sheetRows()).map((row) => row.state),
-    ['awaiting-photo'],
-  );
-  for (const [photoId, sentAt] of [
-    ['p1', shifted(MAX_CLOCK_SKEW_MS)],
-    ['p1', shifted(-MAX_CLOCK_SKEW_MS)],
-  ] as const)
-    assert.equal(
-      (await service.photoReady({ sheetId: sheet.id, photoId, uploadedAt: iso(), sentAt })).state,
-      'submitted',
-    );
 });
 
 test('a sheet is submitted at its upload time, never before its reservation, and a late upload is refused', async (t) => {
@@ -531,7 +511,6 @@ test('a sheet is submitted at its upload time, never before its reservation, and
     sheetId: late.sheet.id,
     photoId: 'p-late',
     uploadedAt: '2026-12-03T10:04:00.000Z',
-    sentAt: iso(),
   });
   assert.equal(submitted.state, 'submitted');
   assert.equal(submitted.submittedAt, '2026-12-03T10:04:00.000Z');
@@ -541,7 +520,6 @@ test('a sheet is submitted at its upload time, never before its reservation, and
     sheetId: early.sheet.id,
     photoId: 'p-early',
     uploadedAt: new Date(Date.parse(early.sheet.reservedAt) - 5000).toISOString(),
-    sentAt: iso(),
   });
   assert.equal(skewed.state, 'submitted');
   assert.equal(skewed.submittedAt, early.sheet.reservedAt);
@@ -551,7 +529,6 @@ test('a sheet is submitted at its upload time, never before its reservation, and
     sheetId: after.sheet.id,
     photoId: 'p-after',
     uploadedAt: after.sheet.expiresAt,
-    sentAt: iso(),
   });
   assert.equal(refused.state, 'rejected');
   assert.equal(refused.rejectReason, 'upload-outside-reservation');
@@ -565,7 +542,7 @@ test('game rules see the activity game, the default bonus set and the live sheet
   const expired = await service.requestTicket(request);
   tick(RESERVATION_MS);
   const first = await service.requestTicket({ ...request, ...bonus(2) });
-  await service.photoReady({ sheetId: first.sheet.id, photoId: 'p1', uploadedAt: iso(), sentAt: iso() });
+  await service.photoReady({ sheetId: first.sheet.id, photoId: 'p1', uploadedAt: iso() });
   tick();
   const retaken = await service.requestTicket({ ...request, actorId: 'rep2' });
   assert.notEqual(retaken.sheet.id, expired.sheet.id);
@@ -593,7 +570,6 @@ test('game rules see jury verdicts of the team sheets, so a solved domino tile t
       sheetId: sheet.id,
       photoId: `p-${teamId}-${taskCode}`,
       uploadedAt: iso(),
-      sentAt: iso(),
     });
     tick();
     return sheet.id;
@@ -633,21 +609,18 @@ test('photo ready submits the sheet and queues it for review in the same transac
   const { sheet } = await service.requestTicket(request);
   world.queueFailure = new Error('review queue unavailable');
   await assert.rejects(
-    service.photoReady({ sheetId: sheet.id, photoId: 'p1', uploadedAt: iso(), sentAt: iso() }),
+    service.photoReady({ sheetId: sheet.id, photoId: 'p1', uploadedAt: iso() }),
     /review queue unavailable/,
   );
   assert.deepEqual(await queued(), []);
   assert.equal((await sheetRows())[0]!.state, 'awaiting-photo');
   world.queueFailure = null;
   tick();
-  const submitted = await service.photoReady({ sheetId: sheet.id, photoId: 'p1', uploadedAt: iso(), sentAt: iso() });
+  const submitted = await service.photoReady({ sheetId: sheet.id, photoId: 'p1', uploadedAt: iso() });
   assert.equal(submitted.state, 'submitted');
   assert.equal(submitted.photoId, 'p1');
   assert.equal(submitted.submittedAt, '2026-12-03T10:00:01.000Z');
-  assert.deepEqual(
-    await service.photoReady({ sheetId: sheet.id, photoId: 'p1', uploadedAt: iso(), sentAt: iso() }),
-    submitted,
-  );
+  assert.deepEqual(await service.photoReady({ sheetId: sheet.id, photoId: 'p1', uploadedAt: iso() }), submitted);
   const rows = await queued();
   assert.equal(rows.length, 1);
   assert.deepEqual(rows[0], {
@@ -661,11 +634,11 @@ test('photo ready submits the sheet and queues it for review in the same transac
     submittedAt: '2026-12-03T10:00:01.000Z',
   });
   await assert.rejects(
-    service.photoReady({ sheetId: sheet.id, photoId: 'p2', uploadedAt: iso(), sentAt: iso() }),
+    service.photoReady({ sheetId: sheet.id, photoId: 'p2', uploadedAt: iso() }),
     isError('PHOTO_CONFLICT'),
   );
   await assert.rejects(
-    service.photoReady({ sheetId: 'missing', photoId: 'p1', uploadedAt: iso(), sentAt: iso() }),
+    service.photoReady({ sheetId: 'missing', photoId: 'p1', uploadedAt: iso() }),
     isError('SHEET_NOT_FOUND'),
   );
   tick(2 * RESERVATION_MS);
@@ -684,9 +657,7 @@ test('concurrent repeated photo ready calls from intake copies queue the sheet o
     await allInside.promise;
   };
   const results = await Promise.all(
-    Array.from({ length: copies }, () =>
-      another().photoReady({ sheetId: sheet.id, photoId: 'p1', uploadedAt: iso(), sentAt: iso() }),
-    ),
+    Array.from({ length: copies }, () => another().photoReady({ sheetId: sheet.id, photoId: 'p1', uploadedAt: iso() })),
   );
   assert.ok(results.every((result) => result.state === 'submitted' && result.photoId === 'p1'));
   assert.equal(inside, copies);
@@ -709,11 +680,11 @@ test('a team blocked in the middle of a submission gets the sheet rejected inste
   const [reserved] = await reservation;
   assert.ok(reserved?.status === 'fulfilled');
   const sheetId = reserved.value.sheet.id;
-  const rejected = await service.photoReady({ sheetId, photoId: 'p1', uploadedAt: iso(), sentAt: iso() });
+  const rejected = await service.photoReady({ sheetId, photoId: 'p1', uploadedAt: iso() });
   assert.equal(rejected.state, 'rejected');
   assert.equal(rejected.rejectReason, 'team-not-eligible');
   assert.equal(rejected.photoId, 'p1');
-  assert.deepEqual(await service.photoReady({ sheetId, photoId: 'p1', uploadedAt: iso(), sentAt: iso() }), rejected);
+  assert.deepEqual(await service.photoReady({ sheetId, photoId: 'p1', uploadedAt: iso() }), rejected);
   assert.deepEqual(await queued(), []);
   const mine = await service.listMine({ actorId: 'rep', tournamentId: T, limit: null });
   assert.equal(mine.items[0]!.state, 'rejected');
@@ -817,6 +788,19 @@ test('representative HTTP trusts only the session principal and maps refusals to
   );
 });
 
+test('internal clock route tells the tournament time only to a caller with the service key', async () => {
+  const now = new Date('2026-12-28T10:00:00.250Z');
+  const clock = createInternalClockRoute(() => now, serviceKey);
+  const request = { method: 'GET', url: '/internal/clock', serviceKey };
+  assert.deepEqual(await clock(request), { status: 200, body: { now: '2026-12-28T10:00:00.250Z' } });
+  assert.equal((await clock({ ...request, method: 'POST' })).status, 405);
+  for (const supplied of [null, 'x'.repeat(40)])
+    assert.deepEqual(await clock({ ...request, serviceKey: supplied }), {
+      status: 403,
+      body: { code: 'SERVICE_AUTH_REQUIRED' },
+    });
+});
+
 test('internal photo ready route requires the service key, is idempotent and refuses rejected sheets', async (t) => {
   const { request, service, database, queued, iso, runtime } = await fixture(t);
   assert.throws(() => createInternalSheetRoutes(service, 'short'), /at least 32/);
@@ -825,7 +809,7 @@ test('internal photo ready route requires the service key, is idempotent and ref
   const base = {
     method: 'POST',
     url: `/internal/sheets/${sheet.id}/photo`,
-    body: { photoId: 'p1', uploadedAt: sheet.reservedAt, sentAt: iso() },
+    body: { photoId: 'p1', uploadedAt: sheet.reservedAt },
     serviceKey,
   };
   for (const supplied of [null, '', 'k'.repeat(39), 'x'.repeat(40)])
@@ -839,8 +823,6 @@ test('internal photo ready route requires the service key, is idempotent and ref
   assert.equal((await internal({ ...base, body: { ...base.body, photoId: 'p2' } })).status, 409);
   const missing = await internal({ ...base, url: '/internal/sheets/missing/photo' });
   assert.equal(missing.status, 409);
-  const skewed = await internal({ ...base, body: { ...base.body, sentAt: '2026-12-03T09:00:00.000Z' } });
-  assert.deepEqual([skewed.status, (skewed.body as { code: string }).code], [503, 'CLOCK_SKEW']);
   assert.equal((missing.body as { code: string }).code, 'SHEET_NOT_FOUND');
   const other = await service.requestTicket({ ...request, teamId: 'team-b' });
   await blockTeam(database, 'team-b');
@@ -930,28 +912,16 @@ test('reservation rejects invalid identifiers and codes before writing anything'
   await assert.rejects(service.listMine({ actorId: 'rep', tournamentId: '', limit: null }), isError('INVALID_INPUT'));
   await assert.rejects(service.listMine({ actorId: '', tournamentId: T, limit: null }), isError('INVALID_INPUT'));
   for (const input of [
-    { sheetId: '', photoId: 'p1', uploadedAt: '2026-12-03T10:00:00.000Z', sentAt: iso() },
-    { sheetId: 's1', photoId: undefined, uploadedAt: '2026-12-03T10:00:00.000Z', sentAt: iso() },
-    { sheetId: 's1', photoId: 'p1', uploadedAt: undefined, sentAt: iso() },
-    { sheetId: 's1', photoId: 'p1', uploadedAt: '2026-12-03T10:00:00.000Z', sentAt: undefined },
-    { sheetId: 's1', photoId: 'p1', uploadedAt: '2026-12-03 10:00:00', sentAt: iso() },
-    { sheetId: 's1', photoId: 'p1', uploadedAt: '2026-13-45T10:00:00Z', sentAt: iso() },
+    { sheetId: '', photoId: 'p1', uploadedAt: '2026-12-03T10:00:00.000Z' },
+    { sheetId: 's1', photoId: undefined, uploadedAt: '2026-12-03T10:00:00.000Z' },
+    { sheetId: 's1', photoId: 'p1', uploadedAt: undefined },
+    { sheetId: 's1', photoId: 'p1', uploadedAt: '2026-12-03 10:00:00' },
+    { sheetId: 's1', photoId: 'p1', uploadedAt: '2026-13-45T10:00:00Z' },
   ])
     await assert.rejects(service.photoReady(input), isError('INVALID_INPUT'));
   assert.deepEqual(await sheetRows(), []);
   assert.equal(world.historyCalls, 0);
 });
-
-async function finishActivity(database: PostgresDatabase, activityId: string, at: Date): Promise<void> {
-  await database.transaction(async (sql) => {
-    await sql.query("UPDATE activities SET status = 'finished' WHERE id = $1", [activityId]);
-    await sql.query(
-      `INSERT INTO activity_journal (activity_id, actor_id, at, from_status, to_status)
-       VALUES ($1, 'admin', $2, 'running', 'finished')`,
-      [activityId, at],
-    );
-  });
-}
 
 test('game rules see the bonus set the author chose for the activity', async (t) => {
   const { database, request, service } = await fixture(t);
@@ -977,14 +947,12 @@ test('after the finish no blank is reserved, a photo taken before it still count
     sheetId: before.sheet.id,
     photoId: 'p1',
     uploadedAt: takenBefore,
-    sentAt: iso(),
   });
   assert.equal(counted.state, 'submitted');
   const refused = await service.photoReady({
     sheetId: after.sheet.id,
     photoId: 'p2',
     uploadedAt: iso(),
-    sentAt: iso(),
   });
   assert.equal(refused.state, 'rejected');
   assert.equal(refused.rejectReason, 'activity-finished');
@@ -992,10 +960,7 @@ test('after the finish no blank is reserved, a photo taken before it still count
     (await queued()).map((sheet) => sheet.sheetId),
     [before.sheet.id],
   );
-  assert.deepEqual(
-    await service.photoReady({ sheetId: after.sheet.id, photoId: 'p2', uploadedAt: iso(), sentAt: iso() }),
-    refused,
-  );
+  assert.deepEqual(await service.photoReady({ sheetId: after.sheet.id, photoId: 'p2', uploadedAt: iso() }), refused);
 });
 
 test('finishing the activity waits for a reservation that holds it, and the next reservation is refused', async (t) => {
@@ -1035,7 +1000,7 @@ test('finishing the activity waits for a photo being accepted, and the accepted 
     queuing.resolve();
     await release.promise;
   };
-  const accepting = service.photoReady({ sheetId: sheet.id, photoId: 'p1', uploadedAt: iso(), sentAt: iso() });
+  const accepting = service.photoReady({ sheetId: sheet.id, photoId: 'p1', uploadedAt: iso() });
   const accepted = Promise.allSettled([accepting]);
   await queuing.promise;
   const finisher = open({ application_name: 'photo-finisher' });

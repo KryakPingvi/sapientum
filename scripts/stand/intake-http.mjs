@@ -27,7 +27,10 @@ function lingerAndClose(request, response, lingerMs) {
   });
 }
 
-export function createIntakeHandler(routes, { pageOrigins, maxUploads = MAX_UPLOADS_IN_FLIGHT, lingerMs = LINGER_MS }) {
+export function createIntakeHandler(
+  routes,
+  { pageOrigins, maxUploads = MAX_UPLOADS_IN_FLIGHT, lingerMs = LINGER_MS, internal },
+) {
   let uploads = 0;
   const closeUnreadUpload = (request, response, status, bytes) => {
     if (request.method !== 'PUT' || request.readableEnded) return;
@@ -49,6 +52,11 @@ export function createIntakeHandler(routes, { pageOrigins, maxUploads = MAX_UPLO
           'Cache-Control': 'no-store',
         });
         return response.end();
+      }
+      if (internal && request.url.startsWith('/internal/')) {
+        const serviceKey = request.headers['x-service-key'] ?? null;
+        const result = await internal({ method: request.method, url: request.url, serviceKey });
+        return sendJson(response, result.status, result.body);
       }
       if (request.method === 'PUT' && uploads >= maxUploads) {
         closeUnreadUpload(request, response, 503, 0);

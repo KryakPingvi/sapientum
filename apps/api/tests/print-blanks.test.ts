@@ -187,7 +187,7 @@ test('all printed Domino attempts and the other games use the manual submission 
     assert.equal(result.status, 201);
     const { sheet } = result.body as UploadTicketResponse;
     const at = new Date(time).toISOString();
-    await service.photoReady({ sheetId: sheet.id, photoId: 'photo-' + game, uploadedAt: at, sentAt: at });
+    await service.photoReady({ sheetId: sheet.id, photoId: 'photo-' + game, uploadedAt: at });
   }
   const queue = await reviewItems(database);
   assert.deepEqual(

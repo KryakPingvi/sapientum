@@ -36,6 +36,7 @@ import {
   PostgresSheetHistory,
   PostgresSubmissionStore,
   SubmissionService,
+  createInternalClockRoute,
   createInternalSheetRoutes,
   createSubmissionRoutes,
 } from '../../apps/api/dist/src/modules/submissions/index.js';
@@ -182,7 +183,10 @@ function sheetsModule(database, sheets) {
     routes: [
       [/^\/tournaments\/[^/]+\/(?:activities\/[^/]+\/sheets|sheets\/mine)$/, createSubmissionRoutes(submissions)],
     ],
-    internal: [[/^\/internal\/sheets\//, createInternalSheetRoutes(submissions, sheets.intakeServiceKey)]],
+    internal: [
+      [/^\/internal\/sheets\//, createInternalSheetRoutes(submissions, sheets.intakeServiceKey)],
+      [/^\/internal\/clock$/, createInternalClockRoute(() => new Date(), sheets.intakeServiceKey)],
+    ],
   };
 }
 

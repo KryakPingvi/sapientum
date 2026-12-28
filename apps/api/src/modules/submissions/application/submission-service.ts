@@ -1,13 +1,7 @@
 import { acceptSheet } from '@sapientum/game-rules';
 import { REVIEW_TEAM_SHEETS_LIMIT } from '@sapientum/contracts/reviews';
 import type { RepresentativeSheetList, UploadTicketResponse } from '@sapientum/contracts/sheets';
-import {
-  AnswerSheet,
-  MAX_CLOCK_SKEW_MS,
-  requireInstant,
-  requireSheetId,
-  type AnswerSheetSnapshot,
-} from '../domain/answer-sheet.js';
+import { AnswerSheet, requireInstant, requireSheetId, type AnswerSheetSnapshot } from '../domain/answer-sheet.js';
 import { SubmissionError } from '../domain/submission-error.js';
 import type { SubmissionRuntime, SubmissionTransaction, UploadTickets } from './ports.js';
 
@@ -65,20 +59,11 @@ export class SubmissionService {
     });
   }
 
-  async photoReady(input: {
-    sheetId: unknown;
-    photoId: unknown;
-    uploadedAt: unknown;
-    sentAt: unknown;
-  }): Promise<AnswerSheetSnapshot> {
+  async photoReady(input: { sheetId: unknown; photoId: unknown; uploadedAt: unknown }): Promise<AnswerSheetSnapshot> {
     const { sheetId, photoId } = input;
     requireSheetId(sheetId, 'sheetId');
     requireSheetId(photoId, 'photoId');
     const uploadedAt = requireInstant(input.uploadedAt, 'uploadedAt');
-    const sentAt = requireInstant(input.sentAt, 'sentAt');
-    if (Math.abs(sentAt.getTime() - this.runtime.now().getTime()) > MAX_CLOCK_SKEW_MS) {
-      throw new SubmissionError('CLOCK_SKEW', `Intake clock differs by more than ${MAX_CLOCK_SKEW_MS} ms.`);
-    }
     return this.transactions.run(async (context) => {
       const found = await context.sheets.find(sheetId);
       if (!found) throw new SubmissionError('SHEET_NOT_FOUND', 'Sheet does not exist.');

@@ -2,7 +2,6 @@ import type { RepresentativeSheetDto, SheetRejectReason, SheetState } from '@sap
 import { SubmissionError } from './submission-error.js';
 
 export const RESERVATION_MS = 10 * 60 * 1000;
-export const MAX_CLOCK_SKEW_MS = 1000;
 
 export interface AnswerSheetSnapshot {
   readonly id: string;

@@ -21,6 +21,7 @@ const ERROR_STATUS = {
   NOT_FOUND: 404,
   TOO_LARGE: 413,
   NOT_JPEG: 415,
+  CLOCK_SKEW: 503,
 } as const;
 
 export async function readLimited(body: AsyncIterable<Uint8Array>, limit: number): Promise<Uint8Array> {
@@ -41,11 +42,14 @@ export function createIntakeRoutes(service: IntakeService) {
       const upload = /^\/sheets\/([^/]+)\/photo$/.exec(url.pathname);
       const photo = /^\/photos\/([^/]+)$/.exec(url.pathname);
       if (upload) {
-        if (request.method !== 'PUT') return { status: 405, body: { code: 'METHOD_NOT_ALLOWED' } };
-        const bearer = /^Bearer (\S+)$/.exec(request.authorization ?? '');
-        const saved = await service.upload({
-          ticket: bearer ? bearer[1]! : null,
+        const target = {
+          ticket: /^Bearer (\S+)$/.exec(request.authorization ?? '')?.[1] ?? null,
           sheetId: decodeURIComponent(upload[1]!),
+        };
+        if (request.method === 'GET') return { status: 200, body: await service.state(target) };
+        if (request.method !== 'PUT') return { status: 405, body: { code: 'METHOD_NOT_ALLOWED' } };
+        const saved = await service.upload({
+          ...target,
           body: () => readLimited(request.body, MAX_SHEET_PHOTO_BYTES),
         });
         const { created, ...body } = saved;
