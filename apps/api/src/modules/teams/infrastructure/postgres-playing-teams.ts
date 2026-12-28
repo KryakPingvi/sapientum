@@ -1,5 +1,6 @@
 import type { PlayingTeamDto, TeamStatus } from '@sapientum/contracts/teams';
 import type { SqlClient } from '../../../infrastructure/postgres.js';
+import type { PrintTeams, PrintTeamSelection } from '../../printing/index.js';
 import { TeamError } from '../domain/team-error.js';
 
 export async function postgresTeamCanPlay(sql: SqlClient, tournamentId: string, teamId: string): Promise<boolean> {
@@ -19,13 +20,20 @@ const PLAYING_TEAMS = `SELECT t.id, t.name, t.organization FROM teams t
 export async function readPostgresPrintTeams(
   sql: SqlClient,
   tournamentId: string,
-  teamId: string | null,
-): Promise<readonly PlayingTeamDto[]> {
-  const { rows } = await sql.query<PlayingTeamDto>(
-    `${PLAYING_TEAMS} AND ($2::text IS NULL OR t.id = $2) ORDER BY t.id`,
-    [tournamentId, teamId],
+  { teamId, after, limit }: PrintTeamSelection,
+): Promise<PrintTeams> {
+  const { rows } = await sql.query<PlayingTeamDto & { place: number; total: number }>(
+    `SELECT * FROM (
+       SELECT p.*, (row_number() OVER (ORDER BY p.id))::int AS place, (count(*) OVER ())::int AS total
+       FROM (${PLAYING_TEAMS} AND ($2::text IS NULL OR t.id = $2)) p
+     ) numbered WHERE $3::text IS NULL OR id > $3 ORDER BY id LIMIT $4`,
+    [tournamentId, teamId, after, limit],
   );
-  return rows;
+  return {
+    items: rows.map(({ id, name, organization }) => ({ id, name, organization })),
+    before: rows.length === 0 ? 0 : rows[0]!.place - 1,
+    total: rows.length === 0 ? 0 : rows[0]!.total,
+  };
 }
 
 export async function listPostgresPlayingTeams(

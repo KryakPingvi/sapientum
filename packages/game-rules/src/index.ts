@@ -7,6 +7,7 @@ import {
   type Acceptance,
   type GameConfig,
   type GameRules,
+  type PrintedBlank,
   type Score,
   type Sheet,
   type SheetDraft,
@@ -16,6 +17,7 @@ export type {
   Acceptance,
   BonusSet,
   GameConfig,
+  PrintedBlank,
   RejectReason,
   Score,
   Sheet,
@@ -32,7 +34,7 @@ export {
   type TournamentEntry,
   type TournamentPlace,
 } from './rating/rating.js';
-export { DOMINO_ORDER, dominoAttempts } from './domino/domino.js';
+export { DOMINO_ORDER } from './domino/domino.js';
 
 export const GAME_TYPES = ['bonuses', 'domino', 'crosses', 'labyrinth'] as const;
 export type GameType = (typeof GAME_TYPES)[number];
@@ -45,6 +47,10 @@ export function taskCodes(game: GameType): readonly string[] {
 
 export function blankCodes(game: GameType, config: GameConfig): readonly string[] {
   return games[game].blankCodes(config);
+}
+
+export function printedBlanks(game: GameType, config: GameConfig): readonly PrintedBlank[] {
+  return games[game].printedBlanks(config);
 }
 
 export function acceptSheet(

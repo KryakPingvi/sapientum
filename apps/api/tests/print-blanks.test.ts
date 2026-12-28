@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test, type TestContext } from 'node:test';
-import type { PrintDocument, PrintedBlankDto } from '@sapientum/contracts/printing';
+import { PRINT_BATCH_SHEETS, type PrintDocument, type PrintedBlankDto } from '@sapientum/contracts/printing';
 import type { UploadTicketResponse } from '@sapientum/contracts/sheets';
-import { taskCodes } from '@sapientum/game-rules';
+import { printedBlanks, taskCodes } from '@sapientum/game-rules';
 import { BrowserPrinter, PostgresPrintStore, PrintService, createPrintRoutes } from '../src/modules/printing/index.js';
 import { AppointFirstAdministrator, PostgresStaffStore, StaffService } from '../src/modules/staff/index.js';
 import {
@@ -11,9 +11,10 @@ import {
   SubmissionService,
   createSubmissionRoutes,
 } from '../src/modules/submissions/index.js';
+import type { PostgresDatabase } from '../src/infrastructure/postgres.js';
 import { testSchema } from './database.js';
 import { blockTeam, playingDependencies, reviewItems, seedPlay, sheetMigrations } from './playing-world.js';
-import { cut } from './print-sheets.js';
+import { cut, everyBatch } from './print-sheets.js';
 
 const tournamentId = 'cup';
 const organizer = { userId: 'organizer' };
@@ -59,7 +60,7 @@ async function fixture(t: TestContext) {
   await members.add({ tournamentId, actorId, userId: 'rep', roles: ['representative'] });
   await members.add({ tournamentId, actorId, userId: 'author', roles: ['author'] });
   const routes = createPrintRoutes(new PrintService(new PostgresPrintStore(database), new BrowserPrinter()));
-  const print = async (id: string, body: { teamId?: string }) => {
+  const print = async (id: string, body: { teamId?: string; after?: string }) => {
     const response = await routes({ ...request, url: path(id), body });
     assert.equal(response.status, 200);
     return response.body as PrintDocument<PrintedBlankDto>;
@@ -79,6 +80,7 @@ test('cutting eight slots per page keeps each eligible team together with unique
     const all = await print(game, {});
     assert.deepEqual(all.activity, { id: game, name: game, type: game, status: 'running' });
     assert.equal(all.pages.length, Math.ceil((2 * count) / 8));
+    assert.deepEqual(all.batch, { from: 1, to: 2, total: 2, next: null });
     const cards = cut(all, 8);
     assert.equal(cards.length, count * 2);
     for (const [index, card] of cards.entries()) {
@@ -135,6 +137,65 @@ test('cutting eight slots per page keeps each eligible team together with unique
   );
 });
 
+async function addTeams(database: PostgresDatabase, count: number) {
+  await database.transaction((sql) =>
+    sql.query(
+      `INSERT INTO teams (id, tournament_id, leader_id, name, organization, leader_name, status, submitted_at,
+         confirmed_at, confirmed_by)
+       SELECT 'load-' || lpad(n::text, 4, '0'), $1, 'leader', 'Команда ' || n, 'Школа', 'Иванов', 'confirmed', now(),
+         now(), 'admin'
+       FROM generate_series(1, $2::int) AS n`,
+      [tournamentId, count],
+    ),
+  );
+}
+
+test('blanks of 50, 200 and 500 teams come in bounded batches that join into one stack in team order', async (t) => {
+  const { database, print } = await fixture(t);
+  await database.transaction((sql) => sql.query("DELETE FROM teams WHERE id IN ('team-1', $1)", [teamId]));
+  for (const count of [50, 200, 500]) {
+    await database.transaction((sql) => sql.query("DELETE FROM teams WHERE id LIKE 'load-%'"));
+    await addTeams(database, count);
+    for (const game of ['bonuses', 'domino', 'crosses'] as const) {
+      const batches = await everyBatch<PrintedBlankDto>((after) => print(game, after === undefined ? {} : { after }));
+      const set = printedBlanks(game, {});
+      const perBatch = Math.floor((PRINT_BATCH_SHEETS * 8) / set.length);
+      assert.equal(batches.length, Math.ceil(count / perBatch));
+      for (const batch of batches) {
+        assert.ok(batch.pages.length <= PRINT_BATCH_SHEETS);
+        assert.ok(JSON.stringify(batch).length < 150_000);
+      }
+      const cards = batches.flatMap((batch) => cut(batch, 8));
+      assert.deepEqual(
+        cards.map((card) => [card.teamId, card.number, card.blankCode, card.taskCode]),
+        Array.from({ length: count }, (_, team) =>
+          set.map(({ blankCode, taskCode }, index) => [
+            `load-${String(team + 1).padStart(4, '0')}`,
+            index + 1,
+            blankCode,
+            taskCode,
+          ]),
+        ).flat(),
+      );
+    }
+  }
+});
+
+test('a team blocked or confirmed between batches neither repeats nor drops the blanks of the others', async (t) => {
+  const { database, print } = await fixture(t);
+  await addTeams(database, 40);
+  const first = await print('domino', {});
+  const last = first.batch.next!;
+  await blockTeam(database, 'load-0002');
+  await blockTeam(database, last);
+  const rest = await everyBatch<PrintedBlankDto>((after) => print('domino', { after: after ?? last }));
+  const teamsOf = (batch: PrintDocument<PrintedBlankDto>) => [...new Set(cut(batch, 8).map((card) => card.teamId))];
+  const printed = [first, ...rest].flatMap(teamsOf);
+  assert.equal(new Set(printed).size, printed.length);
+  assert.equal(printed.length, 42);
+  assert.equal(rest.at(-1)!.batch.to, 40);
+});
+
 test('only an organizer can print blanks, and a bad team selection never falls back to printing everyone', async (t) => {
   const { database, routes } = await fixture(t);
   assert.equal((await routes({ ...request, principal: null })).status, 401);
@@ -143,7 +204,15 @@ test('only an organizer can print blanks, and a bad team selection never falls b
   assert.equal((await routes({ ...request, url: '/tournaments/other/activities/elsewhere/print/blanks' })).status, 403);
   assert.equal((await routes({ ...request, url: path('elsewhere') })).status, 404);
   for (const id of ['draft', 'finished']) assert.equal((await routes({ ...request, url: path(id) })).status, 409);
-  for (const body of [null, { team: teamId }, { teamId: null }, { teamId: 1 }, { teamId: '' }])
+  for (const body of [
+    null,
+    { team: teamId },
+    { teamId: null },
+    { teamId: 1 },
+    { teamId: '' },
+    { after: 1 },
+    { after: '' },
+  ])
     assert.equal((await routes({ ...request, body })).status, 400);
   for (const id of ['waiting', 'blocked', 'foreign', 'missing']) {
     const denied = await routes({ ...request, body: { teamId: id } });

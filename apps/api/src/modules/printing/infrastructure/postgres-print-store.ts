@@ -11,7 +11,7 @@ export class PostgresPrintStore implements PrintTransaction {
     return this.database.transaction((sql) =>
       operation({
         activities: new PostgresPrintActivities(sql),
-        teams: (tournamentId, teamId) => readPostgresPrintTeams(sql, tournamentId, teamId),
+        teams: (tournamentId, selection) => readPostgresPrintTeams(sql, tournamentId, selection),
         requireOrganizer: (tournamentId, actorId) =>
           requirePostgresStaffPermission(sql, tournamentId, actorId, 'tournament.manage'),
         requireAuthor: (tournamentId, actorId) =>

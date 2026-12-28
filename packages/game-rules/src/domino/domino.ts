@@ -4,7 +4,7 @@ const DOUBLE_BLANK = '0-0';
 const DOUBLE_BLANK_POINTS = 10;
 const ATTEMPT_BLANKS = Object.freeze(['attempt-1', 'attempt-2']);
 
-export function dominoAttempts(taskCode: string): readonly string[] {
+function dominoAttempts(taskCode: string): readonly string[] {
   return taskCode === DOUBLE_BLANK ? ATTEMPT_BLANKS.slice(0, 1) : ATTEMPT_BLANKS;
 }
 
@@ -17,6 +17,9 @@ export const domino: GameRules = {
   taskCodes: () => DOMINO_ORDER,
 
   blankCodes: () => ATTEMPT_BLANKS,
+
+  printedBlanks: () =>
+    DOMINO_ORDER.flatMap((taskCode) => dominoAttempts(taskCode).map((blankCode) => ({ blankCode, taskCode }))),
 
   accept(previous, next) {
     const attempts = previous.filter((sheet) => sheet.taskCode === next.taskCode);

@@ -26,16 +26,16 @@ const ERROR_STATUS = {
 
 const PATH = /^\/tournaments\/([^/]+)\/activities\/([^/]+)\/print\/(tasks|blanks)$/;
 
-function field(body: unknown, key: string): unknown {
+function fields(body: unknown, ...allowed: string[]): Record<string, unknown> {
   if (
     typeof body !== 'object' ||
     body === null ||
     Array.isArray(body) ||
-    Object.keys(body).some((name) => name !== key)
+    Object.keys(body).some((name) => !allowed.includes(name))
   ) {
     throw new PrintError('INVALID_INPUT', 'Unexpected print parameters.');
   }
-  return (body as Record<string, unknown>)[key];
+  return body as Record<string, unknown>;
 }
 
 export function createPrintRoutes(service: PrintService<PrintDocument>) {
@@ -52,8 +52,8 @@ export function createPrintRoutes(service: PrintService<PrintDocument>) {
       };
       const body =
         match[3] === 'tasks'
-          ? await service.tasks({ ...target, copies: field(request.body, 'copies') })
-          : await service.blanks({ ...target, teamId: field(request.body, 'teamId') });
+          ? await service.tasks({ copies: undefined, ...fields(request.body, 'copies', 'after'), ...target })
+          : await service.blanks({ ...fields(request.body, 'teamId', 'after'), ...target });
       return { status: 200, body };
     } catch (error) {
       if (error instanceof PrintError)

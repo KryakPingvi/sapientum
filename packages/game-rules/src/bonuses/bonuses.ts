@@ -47,10 +47,9 @@ export function bonusBalance(config: GameConfig, sheets: readonly Sheet[]): Bonu
 export const bonuses: GameRules = {
   taskCodes: () => TASKS,
 
-  blankCodes: (config) =>
-    bonusesOf(config).flatMap((bonus) =>
-      Array.from({ length: bonus.count }, (_, index) => `${bonusLabel(bonus)}/${index + 1}`),
-    ),
+  blankCodes: bonusCards,
+
+  printedBlanks: (config) => bonusCards(config).map((blankCode) => ({ blankCode, taskCode: null })),
 
   accept(previous, next) {
     if (previous.some((sheet) => sheet.taskCode === next.taskCode)) return rejected('task_already_submitted');
@@ -76,6 +75,12 @@ export const bonuses: GameRules = {
     });
   },
 };
+
+function bonusCards(config: GameConfig): string[] {
+  return bonusesOf(config).flatMap((bonus) =>
+    Array.from({ length: bonus.count }, (_, index) => `${bonusLabel(bonus)}/${index + 1}`),
+  );
+}
 
 function bonusesOf(config: GameConfig): readonly BonusSet[] {
   return config.bonuses ?? DEFAULT_BONUSES;
