@@ -213,7 +213,7 @@ function printingModule(database) {
 
 function resultsModule(database) {
   return {
-    migrations: ['013-results.sql'],
+    migrations: ['013-results.sql', '019-results-version.sql'],
     routes: [
       [
         /^\/tournaments\/[^/]+\/(?:results(?:\/|$)|activities\/[^/]+\/results$)/,
@@ -328,9 +328,9 @@ export async function createTournamentService(database, identity, sheets, games 
     teams,
     sheetsModule(database, sheets),
     printingModule(database),
-    resultsModule(database),
     activities,
     reviewsModule(database, runtime, sheets),
+    resultsModule(database),
   ];
   await migrate(
     database,
