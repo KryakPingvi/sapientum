@@ -188,12 +188,18 @@ test('a team blocked or confirmed between batches neither repeats nor drops the 
   const last = first.batch.next!;
   await blockTeam(database, 'load-0002');
   await blockTeam(database, last);
+  await database.transaction((sql) =>
+    sql.query(
+      "UPDATE teams SET status = 'confirmed', confirmed_at = now(), confirmed_by = 'admin' WHERE id = 'waiting'",
+    ),
+  );
   const rest = await everyBatch<PrintedBlankDto>((after) => print('domino', { after: after ?? last }));
   const teamsOf = (batch: PrintDocument<PrintedBlankDto>) => [...new Set(cut(batch, 8).map((card) => card.teamId))];
   const printed = [first, ...rest].flatMap(teamsOf);
   assert.equal(new Set(printed).size, printed.length);
-  assert.equal(printed.length, 42);
-  assert.equal(rest.at(-1)!.batch.to, 40);
+  assert.equal(printed.length, 43);
+  assert.equal(printed.at(-1), 'waiting');
+  assert.equal(rest.at(-1)!.batch.to, 41);
 });
 
 test('only an organizer can print blanks, and a bad team selection never falls back to printing everyone', async (t) => {

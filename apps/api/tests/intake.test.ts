@@ -726,7 +726,7 @@ test('a lasting 403 stops the delivery, keeps the photo, shows the reason and re
   assert.equal((await wrongKey.dispatchOnce()).stalled, 0);
   assert.equal(tournament.answered.length, 1);
 
-  const clocks = { status: () => ({ inSync: true, readings: [] }) };
+  const clocks = new ClockWatch({ read: async () => [] }, now);
   const operator = createInternalDeliveryRoutes(new DeliveryControl(store, now), clocks, serviceKey);
   const ask = (method: string, url: string, key: string | null = serviceKey) =>
     operator({ method, url, serviceKey: key });
@@ -780,7 +780,7 @@ test('a lasting 403 stops the delivery, keeps the photo, shows the reason and re
   });
 });
 
-test('only an answer that a retry cannot change stops the delivery, and a working replica still gets the photo', async (t) => {
+test('only a refusal of every replica stops the delivery, and a working or restarting replica still gets the photo', async (t) => {
   const replica = async (status: number, body = '') => {
     const server = await serve((_request, response) => {
       response.writeHead(status).end(body);
@@ -800,8 +800,13 @@ test('only an answer that a retry cannot change stops the delivery, and a workin
     });
   const forbidden = await replica(403);
   assert.equal(await send(forbidden, await replica(200)), 'accepted');
-  await assert.rejects(send(forbidden, down.url), DeliveryRefused);
-  await assert.rejects(send(down.url, forbidden), DeliveryRefused);
+  await assert.rejects(send(forbidden, await replica(404)), DeliveryRefused);
+  for (const urls of [
+    [forbidden, down.url],
+    [down.url, forbidden],
+    [forbidden, await replica(503), forbidden],
+  ])
+    await assert.rejects(send(...urls), (error) => !(error instanceof DeliveryRefused));
 });
 
 test('the clock check runs apart from deliveries and is not misled by a slow network', async (t) => {

@@ -799,6 +799,13 @@ test('viewers share one build of the table and the totals until the data changes
     service.activityTable({ tournamentId, activityId: 'missing', viewerId: null }),
     isError('NOT_FOUND'),
   );
+  const empty = `empty-${randomUUID()}`;
+  await new TournamentService(new PostgresTournamentStore(database, tournamentActivities), runtime).createDraft({
+    id: empty,
+    name: 'Пустой',
+  });
+  await database.transaction((sql) => sql.query("UPDATE tournaments SET status = 'started' WHERE id = $1", [empty]));
+  assert.deepEqual(await service.tournamentResults({ tournamentId: empty, viewerId: null }), { items: [] });
 });
 
 test('a verdict committed while the table is being built is not hidden by that older snapshot', async (t) => {

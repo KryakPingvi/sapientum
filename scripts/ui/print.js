@@ -155,7 +155,8 @@ function preview(area, kind, first, load) {
   }
   function describeBatch() {
     const { from, to, total } = current.batch;
-    const range = `${kind === 'tasks' ? 'комплекты' : 'команды'} ${from}–${to} из ${total}`;
+    const [one, many] = kind === 'tasks' ? ['комплект', 'комплекты'] : ['команда', 'команды'];
+    const range = `${from === to ? `${one} ${to}` : `${many} ${from}–${to}`} из ${total}`;
     find('batch').textContent = `Партия ${cursors.length} из ${Math.max(batchCount, cursors.length)} · ${range}`;
     find('prev-batch').disabled = cursors.length === 1;
     find('next-batch').disabled = current.batch.next === null;

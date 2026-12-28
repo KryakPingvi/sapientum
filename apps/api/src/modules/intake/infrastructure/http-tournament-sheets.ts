@@ -23,7 +23,7 @@ export class HttpTournamentSheets implements TournamentSheets {
         if (baseUrl !== order[0]) this.order = [baseUrl, ...order.filter((url) => url !== baseUrl)];
         return outcome;
       } catch (error) {
-        if (!(failure instanceof DeliveryRefused)) failure = error;
+        if (failure === undefined || !(error instanceof DeliveryRefused)) failure = error;
       }
     }
     throw failure;

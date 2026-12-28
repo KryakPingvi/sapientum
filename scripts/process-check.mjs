@@ -533,11 +533,17 @@ async function pointsReachTheTableAndTheRatingAfterFinish(rep, jury, author) {
       'submitted',
     );
   }
-  for (const [replica, granted, verdict] of [
-    [0, first, 'correct'],
-    [1, second, 'correct'],
-    [1, extra.body, 'wrong'],
+  const table = async (replica) => {
+    const page = await call(replica, `${GAME}/activities/${activityId}/results`);
+    assert.equal(page.status, 200, JSON.stringify(page.body));
+    return page.body;
+  };
+  for (const [replica, granted, verdict, points] of [
+    [0, first, 'correct', 5],
+    [1, second, 'correct', 6],
+    [1, extra.body, 'wrong', 5],
   ]) {
+    await Promise.all([table(0), table(1)]);
     const filter = { activityId, teamIds: [granted.sheet.teamId], taskCodes: [granted.sheet.taskCode] };
     const card = await cardFor(replica, jury, filter, granted.sheet.id);
     if (granted === first) {
@@ -551,12 +557,12 @@ async function pointsReachTheTableAndTheRatingAfterFinish(rep, jury, author) {
       assert.equal((await call(0, bonuses)).status, 401);
     }
     await judge(replica, jury, filter, card, verdict);
+    for (const shown of await Promise.all([table(0), table(1)])) {
+      const team = shown.items.find((item) => item.teamId === granted.sheet.teamId);
+      assert.equal(team.points, points);
+      assert.ok(team.tasks.some((task) => task.taskCode === granted.sheet.taskCode));
+    }
   }
-  const table = async (replica) => {
-    const page = await call(replica, `${GAME}/activities/${activityId}/results`);
-    assert.equal(page.status, 200, JSON.stringify(page.body));
-    return page.body;
-  };
   const running = await table(1);
   assert.deepEqual(
     running.items.map(({ teamId, points, place }) => ({ teamId, points, place })),
@@ -627,6 +633,7 @@ async function removeRunTournament() {
       ]);
       for (const statement of RUN_CLEANUP) await client.query(statement, [env.DEMO_CHECK_RUN]);
       await client.query('COMMIT');
+      await client.query('DELETE FROM results_versions WHERE tournament_id = $1', [env.DEMO_CHECK_RUN]);
       return rows.map((row) => row.id);
     } catch (error) {
       await client.query('ROLLBACK');

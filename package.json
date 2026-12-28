@@ -12,6 +12,7 @@
     "dev:tournament": "node scripts/dev-service.mjs tournament",
     "dev:process-check": "node scripts/process-check.mjs",
     "dev:load": "node scripts/load-tournament.mjs",
+    "dev:load-results": "node scripts/load-results.mjs",
     "build": "node scripts/clean-build.mjs && npm run build -w @sapientum/contracts --if-present && npm run build -w @sapientum/game-rules --if-present && npm run build -w @sapientum/api --if-present",
     "typecheck": "npm run build -w @sapientum/contracts --if-present && npm run build -w @sapientum/game-rules --if-present && npm run typecheck -w @sapientum/api --if-present",
     "test": "npm run build && node --test apps/api/dist/tests/*.test.js",

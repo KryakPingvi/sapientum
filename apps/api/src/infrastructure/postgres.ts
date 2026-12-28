@@ -29,13 +29,8 @@ export class PostgresDatabase {
     return result;
   }
 
-  async read<T>(operation: (client: SqlClient) => Promise<T>): Promise<T> {
-    const client = await this.pool.connect();
-    try {
-      return await operation(client);
-    } finally {
-      client.release();
-    }
+  read<T>(operation: (client: SqlClient) => Promise<T>): Promise<T> {
+    return operation(this.pool);
   }
 
   close(): Promise<void> {
