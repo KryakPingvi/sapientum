@@ -6,7 +6,7 @@ import { createIdentityHandler } from './stand/identity-http.mjs';
 import { createIdentityClient } from './stand/identity-client.mjs';
 import { GAMES, SHEET_ISSUER, createTournamentService } from './stand/tournament-service.mjs';
 import { createTournamentHandler } from './stand/tournament-http.mjs';
-import { createIntakeService, runOutbox } from './stand/intake-service.mjs';
+import { createIntakeService, runClockWatch, runOutbox } from './stand/intake-service.mjs';
 import { MAX_UPLOADS_IN_FLIGHT, createIntakeHandler } from './stand/intake-http.mjs';
 
 const requireKey = (name) => {
@@ -30,7 +30,7 @@ const games = checkRun ? [...GAMES, [checkRun, 'Прогон межпроцес�
 const services = {
   auth: {
     ports: [3001],
-    database: 'postgres://postgres:postgres@127.0.0.1:55434/sapientum_identity',
+    database: 'postgres://postgres:postgres@127.0.0.1:15434/sapientum_identity',
     start: async (database) => {
       const jwtKey = process.env.DEMO_JWT_KEY_BASE64
         ? Buffer.from(process.env.DEMO_JWT_KEY_BASE64, 'base64')
@@ -45,7 +45,7 @@ const services = {
   },
   tournament: {
     ports: [3000, 3002],
-    database: 'postgres://postgres:postgres@127.0.0.1:55435/sapientum_tournament',
+    database: 'postgres://postgres:postgres@127.0.0.1:15435/sapientum_tournament',
     start: async (database, port) => {
       const identity = createIdentityClient({ origin: identityOrigin, serviceKey: requireKey('DEMO_SERVICE_KEY') });
       const tournament = await createTournamentService(
@@ -62,7 +62,7 @@ const services = {
   },
   intake: {
     ports: [3003, 3004],
-    database: 'postgres://postgres:postgres@127.0.0.1:55436/sapientum_intake',
+    database: 'postgres://postgres:postgres@127.0.0.1:15436/sapientum_intake',
     start: async (database) => {
       const intake = await createIntakeService(database, {
         sheetKey: sheetKey(),
@@ -71,17 +71,21 @@ const services = {
         serviceKey: requireKey('DEMO_INTAKE_SERVICE_KEY'),
         clockShiftMs: Number(process.env.DEMO_INTAKE_CLOCK_SHIFT_MS ?? 0),
       });
-      const outbox = new AbortController();
-      const delivery =
-        process.env.DEMO_INTAKE_DELIVERY === 'off' ? Promise.resolve() : runOutbox(intake.dispatcher, outbox.signal);
+      const background = new AbortController();
+      const loops = [runClockWatch(intake.clocks, background.signal)];
+      if (process.env.DEMO_INTAKE_DELIVERY !== 'off') loops.push(runOutbox(intake.dispatcher, background.signal));
       const maxUploads = Number(process.env.DEMO_INTAKE_MAX_UPLOADS ?? MAX_UPLOADS_IN_FLIGHT);
       if (!Number.isSafeInteger(maxUploads) || maxUploads < 1 || maxUploads > 64)
         throw new Error('DEMO_INTAKE_MAX_UPLOADS must be 1..64');
       return {
-        handler: createIntakeHandler(intake.routes, { pageOrigins: tournamentOrigins, maxUploads }),
+        handler: createIntakeHandler(intake.routes, {
+          pageOrigins: tournamentOrigins,
+          maxUploads,
+          internal: intake.internal,
+        }),
         stop: async () => {
-          outbox.abort();
-          await delivery;
+          background.abort();
+          await Promise.all(loops);
         },
       };
     },

@@ -8,8 +8,9 @@ export const SHEET_REJECT_REASONS = [
   'photo-conflict',
 ] as const;
 export type SheetRejectReason = (typeof SHEET_REJECT_REASONS)[number];
-export const PHOTO_STATES = ['pending', 'accepted', 'rejected'] as const;
+export const PHOTO_STATES = ['pending', 'stalled', 'accepted', 'rejected'] as const;
 export type PhotoState = (typeof PHOTO_STATES)[number];
+export type SettledPhotoState = Extract<PhotoState, 'accepted' | 'rejected'>;
 
 export const MAX_SHEET_PHOTO_BYTES = 3 * 1024 * 1024;
 export const SHEET_TOKEN_AUDIENCE = 'sapientum-intake';
@@ -58,4 +59,22 @@ export interface UploadedPhotoDto {
   readonly photoId: string;
   readonly sheetId: string;
   readonly state: PhotoState;
+}
+
+export interface StalledDeliveryDto {
+  readonly photoId: string;
+  readonly sheetId: string;
+  readonly uploadedAt: string;
+  readonly stalledAt: string;
+  readonly error: string;
+}
+
+export interface DeliverySummary {
+  readonly waiting: number;
+  readonly stalled: number;
+  readonly items: readonly StalledDeliveryDto[];
+}
+
+export interface TournamentClockResponse {
+  readonly now: string;
 }

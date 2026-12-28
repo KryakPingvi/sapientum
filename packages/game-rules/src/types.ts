@@ -19,6 +19,11 @@ export type RejectReason =
   | 'consecutive_attempt'
   | 'wrong_attempt_blank';
 
+export interface PrintedBlank {
+  readonly blankCode: string;
+  readonly taskCode: string | null;
+}
+
 export type Acceptance = { readonly ok: true } | { readonly ok: false; readonly reason: RejectReason };
 
 export interface TaskScore {
@@ -45,6 +50,7 @@ export interface GameConfig {
 export interface GameRules {
   taskCodes(): readonly string[];
   blankCodes(config: GameConfig): readonly string[];
+  printedBlanks(config: GameConfig): readonly PrintedBlank[];
   accept(previous: readonly Sheet[], next: SheetDraft): Acceptance;
   score(config: GameConfig, sheets: readonly Sheet[]): readonly TaskScore[];
   extra?(sheets: readonly Sheet[]): number;

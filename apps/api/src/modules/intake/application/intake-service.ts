@@ -1,12 +1,14 @@
 import { IntakeError } from '../domain/intake-error.js';
 import { requireJpeg, requirePhotoId } from '../domain/sheet-photo.js';
-import type { IntakeRuntime, IntakeTokens, PhotoRepository, SavedPhoto } from './ports.js';
+import type { UploadedPhotoDto } from '@sapientum/contracts/sheets';
+import type { IntakeRuntime, IntakeTokens, PhotoRepository, SavedPhoto, UploadClock } from './ports.js';
 
 export class IntakeService {
   constructor(
     private readonly photos: PhotoRepository,
     private readonly tokens: IntakeTokens,
     private readonly runtime: IntakeRuntime,
+    private readonly uploadClock: UploadClock,
   ) {}
 
   async upload(input: {
@@ -14,16 +16,21 @@ export class IntakeService {
     sheetId: string;
     body: () => Promise<Uint8Array>;
   }): Promise<SavedPhoto> {
-    requirePhotoId(input.sheetId, 'sheetId');
+    this.uploadClock.requireInSync();
     const now = this.runtime.now();
-    if (input.ticket === null || (await this.tokens.verifyUpload(input.ticket, now)) !== input.sheetId) {
-      throw new IntakeError('INVALID_TICKET', 'Upload ticket is missing or belongs to another sheet.');
-    }
+    await this.requireTicket(input, now);
     const existing = await this.photos.findBySheet(input.sheetId);
     if (existing) return { ...existing, created: false };
     const bytes = await input.body();
     requireJpeg(bytes);
     return this.photos.save({ id: this.runtime.newId(), sheetId: input.sheetId, bytes, at: now });
+  }
+
+  async state(input: { ticket: string | null; sheetId: string }): Promise<UploadedPhotoDto> {
+    await this.requireTicket(input, this.runtime.now());
+    const photo = await this.photos.findBySheet(input.sheetId);
+    if (!photo) throw new IntakeError('NOT_FOUND', 'No photo is stored for this sheet.');
+    return photo;
   }
 
   async read(input: { photoId: string; access: string | null }): Promise<Uint8Array> {
@@ -34,5 +41,12 @@ export class IntakeService {
     const bytes = await this.photos.read(input.photoId);
     if (!bytes) throw new IntakeError('NOT_FOUND', 'Photo does not exist.');
     return bytes;
+  }
+
+  private async requireTicket(input: { ticket: string | null; sheetId: string }, now: Date): Promise<void> {
+    requirePhotoId(input.sheetId, 'sheetId');
+    if (input.ticket === null || (await this.tokens.verifyUpload(input.ticket, now)) !== input.sheetId) {
+      throw new IntakeError('INVALID_TICKET', 'Upload ticket is missing or belongs to another sheet.');
+    }
   }
 }

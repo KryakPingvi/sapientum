@@ -6,7 +6,7 @@ import { requirePostgresStaffPermission } from '../../staff/index.js';
 import { MAX_TEAM_SHEETS, PostgresSheetHistory } from '../../submissions/index.js';
 import { listPostgresPlayingTeams } from '../../teams/index.js';
 import { readPostgresTournamentVisible } from '../../tournaments/index.js';
-import type { ResultsContext, ResultsTransaction, ScoreRepository } from '../application/ports.js';
+import type { ResultsContext, ResultsTransaction, ResultsVersions, ScoreRepository } from '../application/ports.js';
 import { TeamScoring } from '../application/team-scoring.js';
 import type { StoredScore } from '../domain/standings.js';
 
@@ -55,6 +55,14 @@ class PostgresScoreRepository implements ScoreRepository {
   }
 }
 
+async function readResultsVersion(sql: SqlClient, tournamentId: string): Promise<number> {
+  const { rows } = await sql.query<{ version: number }>(
+    'SELECT version FROM results_versions WHERE tournament_id = $1',
+    [tournamentId],
+  );
+  return rows[0]?.version ?? 0;
+}
+
 function postgresResultsContext(sql: SqlClient): ResultsContext {
   const verdicts = new PostgresReviewVerdicts(sql);
   return {
@@ -67,7 +75,7 @@ function postgresResultsContext(sql: SqlClient): ResultsContext {
       reserved: ({ tournamentId, activityId, teamId }) =>
         new PostgresSheetHistory(sql, verdicts).list(tournamentId, activityId, teamId, MAX_TEAM_SHEETS),
     },
-    visible: (tournamentId, viewerId) => readPostgresTournamentVisible(sql, tournamentId, viewerId),
+    version: (tournamentId) => readResultsVersion(sql, tournamentId),
     requireJury: (tournamentId, actorId) => requirePostgresStaffPermission(sql, tournamentId, actorId, 'reviews.check'),
   };
 }
@@ -76,8 +84,14 @@ export function postgresTeamScoring(sql: SqlClient): TeamScoring {
   return new TeamScoring(postgresResultsContext(sql));
 }
 
-export class PostgresResultsStore implements ResultsTransaction {
+export class PostgresResultsStore implements ResultsTransaction, ResultsVersions {
   constructor(private readonly database: PostgresDatabase) {}
+
+  visibleVersion(tournamentId: string, viewerId: string | null): Promise<number | null> {
+    return this.database.read(async (sql) =>
+      (await readPostgresTournamentVisible(sql, tournamentId, viewerId)) ? readResultsVersion(sql, tournamentId) : null,
+    );
+  }
 
   run<T>(operation: (context: ResultsContext) => Promise<T>): Promise<T> {
     return this.database.transaction(async (sql) => {

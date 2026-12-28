@@ -42,10 +42,14 @@ export interface ResultsContext {
   activities: ResultsActivityDirectory;
   teams: ResultsTeamDirectory;
   sheets: ResultsSheetReader;
-  visible(tournamentId: string, viewerId: string | null): Promise<boolean>;
+  version(tournamentId: string): Promise<number>;
   requireJury(tournamentId: string, actorId: string): Promise<void>;
 }
 
 export interface ResultsTransaction {
   run<T>(operation: (context: ResultsContext) => Promise<T>): Promise<T>;
+}
+
+export interface ResultsVersions {
+  visibleVersion(tournamentId: string, viewerId: string | null): Promise<number | null>;
 }

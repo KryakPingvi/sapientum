@@ -1,24 +1,14 @@
-import type { ActivityType, PublicActivityDto } from '@sapientum/contracts/activities';
+import type { PublicActivityDto } from '@sapientum/contracts/activities';
 import type { PrintedBlankDto } from '@sapientum/contracts/printing';
 import type { PlayingTeamDto } from '@sapientum/contracts/teams';
-import { blankCodes, dominoAttempts, taskCodes, type GameConfig } from '@sapientum/game-rules';
-
-function blankSet(type: ActivityType, config: GameConfig) {
-  const codes = blankCodes(type, config);
-  if (type === 'bonuses') return codes.map((blankCode) => ({ blankCode, taskCode: null }));
-  return taskCodes(type).flatMap((taskCode) => {
-    const attempts = type === 'domino' ? dominoAttempts(taskCode) : codes;
-    return attempts.map((blankCode) => ({ blankCode, taskCode }));
-  });
-}
+import type { PrintedBlank } from '@sapientum/game-rules';
 
 export function teamBlanks(
   tournamentId: string,
   activity: PublicActivityDto,
-  config: GameConfig,
+  set: readonly PrintedBlank[],
   teams: readonly PlayingTeamDto[],
 ): PrintedBlankDto[] {
-  const set = blankSet(activity.type, config);
   return teams.flatMap(({ id: teamId, name: teamName }) =>
     set.map(({ blankCode, taskCode }, index) => {
       const number = index + 1;

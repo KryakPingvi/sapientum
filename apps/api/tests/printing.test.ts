@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { test, type TestContext } from 'node:test';
-import type { PrintDocument, PrintedTaskDto } from '@sapientum/contracts/printing';
+import { PRINT_BATCH_SHEETS, type PrintDocument, type PrintedTaskDto } from '@sapientum/contracts/printing';
 import { taskCodes } from '@sapientum/game-rules';
 import { ActivityService, PostgresActivityStore, demoTaskBank } from '../src/modules/activities/index.js';
 import {
@@ -16,7 +16,7 @@ import { AppointFirstAdministrator, PostgresStaffStore, StaffService } from '../
 import { readPostgresTournamentStatus, readPostgresTournamentVisible } from '../src/modules/tournaments/index.js';
 import { testSchema } from './database.js';
 import { seedPlay, sheetMigrations } from './playing-world.js';
-import { cut } from './print-sheets.js';
+import { cut, everyBatch } from './print-sheets.js';
 
 const tournamentId = 'print';
 const actorId = 'organizer';
@@ -57,7 +57,8 @@ test('cutting the stack gives complete task sets in game order without answers, 
   const { activities, routes, store } = await fixture(t);
   const game = await activities.create({ actorId, tournamentId, name: 'Лабиринт', type: 'labyrinth' });
   const target = { actorId: author.userId, tournamentId, activityId: game.id };
-  const print = (copies: number) => routes({ ...request, url: path(game.id), body: { copies } });
+  const print = (copies: number, after?: string) =>
+    routes({ ...request, url: path(game.id), body: after === undefined ? { copies } : { copies, after } });
   assert.equal((await print(2)).status, 409);
   const expected = taskCodes('labyrinth').map((code) => ({ code, statement: `Условие ${code}` }));
   for (const task of expected)
@@ -75,10 +76,22 @@ test('cutting the stack gives complete task sets in game order without answers, 
   const jobs: PrintJob[] = [];
   const stub = new PrintService(store, { print: (job) => jobs.push(job) });
   await stub.tasks({ ...target, copies: 1 });
-  assert.deepEqual(jobs, [{ activity: planned, cards: expected, perPage: 4 }]);
+  const batch = { from: 1, to: 1, total: 1, next: null };
+  assert.deepEqual(jobs, [{ activity: planned, batch, cards: expected, perPage: 4 }]);
   await activities.changeStatus({ ...target, actorId, status: 'running' });
-  const many = await print(200);
-  assert.equal((many.body as PrintDocument).pages.length, 1250);
+  const batches = await everyBatch<PrintedTaskDto>(async (after) => {
+    const response = await print(200, after);
+    assert.equal(response.status, 200);
+    return response.body as PrintDocument<PrintedTaskDto>;
+  });
+  assert.deepEqual(
+    batches.map(({ batch }) => [batch.from, batch.to, batch.total]),
+    Array.from({ length: 25 }, (_, index) => [index * 8 + 1, index * 8 + 8, 200]),
+  );
+  assert.ok(batches.every((batch) => batch.pages.length <= PRINT_BATCH_SHEETS));
+  const stack = batches.flatMap((batch) => cut(batch, 4));
+  assert.deepEqual(stack, Array.from({ length: 200 }, () => expected).flat());
+  for (const after of ['0', '200', '-1', '1.5', 'next', '']) assert.equal((await print(200, after)).status, 400);
   await activities.changeStatus({ ...target, actorId, status: 'finished' });
   await assert.rejects(stub.tasks({ ...target, copies: 1 }), { code: 'ACTIVITY_NOT_PRINTABLE' });
   assert.equal(jobs.length, 1);

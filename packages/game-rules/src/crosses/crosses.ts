@@ -1,5 +1,6 @@
 import { accepted, rejected, type GameRules } from '../types.js';
 
+const ANSWER_BLANK = 'answer';
 const CELLS = Object.freeze(
   [...'ABCDE'].flatMap((row) => Array.from({ length: 5 }, (_, index) => `${row}${index + 1}`)),
 );
@@ -7,7 +8,9 @@ const CELLS = Object.freeze(
 export const crosses: GameRules = {
   taskCodes: () => CELLS,
 
-  blankCodes: () => ['answer'],
+  blankCodes: () => [ANSWER_BLANK],
+
+  printedBlanks: () => CELLS.map((taskCode) => ({ blankCode: ANSWER_BLANK, taskCode })),
 
   accept(previous, next) {
     if (previous.some((sheet) => sheet.taskCode === next.taskCode)) return rejected('task_already_submitted');

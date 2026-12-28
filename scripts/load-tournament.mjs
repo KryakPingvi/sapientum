@@ -60,7 +60,7 @@ try {
   let cursor = 0,
     failures = 0;
   const monitor = new pg.Client({
-    connectionString: 'postgres://postgres:postgres@127.0.0.1:55434/sapientum_identity',
+    connectionString: 'postgres://postgres:postgres@127.0.0.1:15434/sapientum_identity',
   });
   await monitor.connect();
   const metrics = async () =>

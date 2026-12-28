@@ -26,6 +26,7 @@ const TEXT = {
   INVALID_TICKET: 'Время на съёмку вышло. Нажмите «Отправить» ещё раз.',
   TOO_LARGE: 'Фото больше 3 МБ. Снимите бланк ещё раз.',
   NOT_JPEG: 'Это не фото JPEG. Снимите бланк камерой.',
+  CLOCK_SKEW: 'Сервер фото не принимает снимки: у него сбились часы. Позовите организатора, фото не удаляйте.',
   INTAKE_BUSY: 'Сервер фото сейчас занят. Нажмите «Отправить» ещё раз через пару секунд.',
   SERVICE_UNAVAILABLE: 'Сервер входа недоступен. Повторите чуть позже.',
 };
@@ -46,7 +47,11 @@ const TAKEN = {
 };
 const STATES = {
   'awaiting-photo': (sheet) =>
-    sent.has(sheet.id) ? 'Фото отправлено, ждёт подтверждения' : `Ждёт фото до ${time(sheet.expiresAt)}`,
+    stalled.has(sheet.id)
+      ? 'Фото сохранено, но до жюри не дошло. Снимать заново не нужно, позовите организатора'
+      : sent.has(sheet.id)
+        ? 'Фото отправлено, ждёт подтверждения'
+        : `Ждёт фото до ${time(sheet.expiresAt)}`,
   submitted: (sheet) => `Сдан в ${time(sheet.submittedAt)}`,
   rejected: (sheet) =>
     ({
@@ -58,7 +63,8 @@ const STATES = {
     })[sheet.rejectReason] ?? 'Отклонён',
 };
 const $ = (id) => document.getElementById(id);
-const sent = new Set();
+const sent = new Map();
+const stalled = new Set();
 const activities = new Map();
 const teams = new Map();
 
@@ -352,8 +358,28 @@ function clearCodes() {
 }
 async function loadSheets() {
   mySheets = (await call(`/tournaments/${encodeURIComponent(tournamentId)}/sheets/mine?limit=100`)).items;
+  await checkDelivery();
   renderSheets();
   markDone();
+}
+async function checkDelivery() {
+  stalled.clear();
+  const waiting = mySheets.filter((sheet) => sheet.state === 'awaiting-photo' && sent.has(sheet.id));
+  await Promise.all(
+    waiting.map(async ({ id }) => {
+      for (const url of intakeUrls) {
+        const photo = await fetch(`${url}/sheets/${encodeURIComponent(id)}/photo`, {
+          headers: { Authorization: 'Bearer ' + sent.get(id) },
+          signal: AbortSignal.timeout(CONNECT_MS),
+        })
+          .then((response) => (response.ok ? response.json() : null))
+          .catch(() => null);
+        if (!photo) continue;
+        if (photo.state === 'stalled') stalled.add(id);
+        return;
+      }
+    }),
+  );
 }
 function renderSheets() {
   const filter = $('all-sheets');
@@ -629,7 +655,7 @@ $('sheet').onsubmit = guard('sheet-message', async () => {
     if (response.status === 401 || response.status === 404) pending = null;
     throw problem(response.status, data?.code);
   }
-  sent.add(pending.sheet.id);
+  sent.set(pending.sheet.id, pending.ticket);
   const sheet = pending.sheet;
   const done = `${describe(mode, sheet.blankCode, sheet.taskCode)} · фото отправлено`;
   pending = null;

@@ -12,3 +12,12 @@ export function cut<Card>({ pages }: PrintDocument<Card>, perPage: number): Card
   }
   return result;
 }
+
+export async function everyBatch<Card>(
+  print: (after?: string) => Promise<PrintDocument<Card>>,
+): Promise<PrintDocument<Card>[]> {
+  const batches = [await print()];
+  for (let next = batches[0]!.batch.next; next !== null; next = batches.at(-1)!.batch.next)
+    batches.push(await print(next));
+  return batches;
+}

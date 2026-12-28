@@ -36,8 +36,9 @@ import {
   ResultsService,
   createResultsRoutes,
   postgresTeamScoring,
-  type ResultsTransaction,
 } from '../src/modules/results/index.js';
+import type { ResultsContext } from '../src/modules/results/application/ports.js';
+import { SnapshotCache, type Snapshot } from '../src/modules/results/application/snapshot-cache.js';
 import type { PostgresDatabase } from '../src/infrastructure/postgres.js';
 import { gate, testSchema, waitsForLock } from './database.js';
 
@@ -53,6 +54,7 @@ const migrations = [
   '012-activity-finish-bonuses.sql',
   '015-labyrinth.sql',
   '013-results.sql',
+  '019-results-version.sql',
   '014-sheet-activity-finished.sql',
   '016-sheet-photo-conflict.sql',
   '017-task-bank.sql',
@@ -640,7 +642,8 @@ test('HTTP adapter publishes tables and results and keeps bonus balance for the 
   assert.equal((await get(`${base}/activities/%XX/results`)).status, 400);
   assert.equal((await get(`${base}/other`)).status, 404);
   assert.equal((await routes({ method: 'POST', url: `${base}/results`, principal: null })).status, 405);
-  const broken: ResultsTransaction = {
+  const broken = {
+    visibleVersion: async () => 1,
     run: async () => {
       throw new Error('database unavailable');
     },
@@ -649,7 +652,8 @@ test('HTTP adapter publishes tables and results and keeps bonus balance for the 
     createResultsRoutes(new ResultsService(broken))({ method: 'GET', url: `${base}/results`, principal: null }),
     /database unavailable/,
   );
-  const badStaff: ResultsTransaction = {
+  const badStaff = {
+    visibleVersion: async () => 1,
     run: async () => {
       throw new StaffError('INVALID_INPUT', 'broken integration');
     },
@@ -716,4 +720,149 @@ test('bonus balance is shown only to the juror holding the sheet and counts rese
     results.bonusBalance({ actorId: 'jury', tournamentId, sheetId: sheet }),
     isError('LEASE_NOT_HELD'),
   );
+});
+
+class CountedResultsStore extends PostgresResultsStore {
+  builds = 0;
+  afterRead: () => Promise<void> = async () => {};
+
+  override run<T>(operation: (context: ResultsContext) => Promise<T>): Promise<T> {
+    this.builds++;
+    return super.run(async (context) => {
+      const built = await operation(context);
+      await this.afterRead();
+      return built;
+    });
+  }
+}
+
+test('viewers share one build of the table and the totals until the data changes, and every change is seen by the next request', async (t) => {
+  const { database, tournamentId, teams, pending, teamService, activities, runningActivity, submit, judge, finish } =
+    await fixture(t);
+  const activityId = await runningActivity('crosses');
+  const draft = await activities.create({ actorId: 'admin', tournamentId, name: 'Черновик', type: 'bonuses' });
+  await submit(activityId, teams.a, 'answer', 'A1');
+  const store = new CountedResultsStore(database);
+  const service = new ResultsService(store);
+  const table = () => service.activityTable({ tournamentId, activityId, viewerId: null });
+  const totals = () => service.tournamentResults({ tournamentId, viewerId: null });
+  const views = await Promise.all(Array.from({ length: 30 }, () => Promise.all([table(), totals()])));
+  assert.equal(store.builds, 2);
+  assert.equal(new Set(views.map((view) => JSON.stringify(view))).size, 1);
+
+  const member = { actorId: 'admin', tournamentId, teamId: teams.b };
+  const names = async () => (await table()).items.map((item) => item.name).sort();
+  const changes: [() => Promise<unknown>, () => Promise<void>][] = [
+    [
+      () => judge(teams.a, 'A1', 'correct'),
+      async () => assert.equal((await table()).items.find((item) => item.teamId === teams.a)!.points, 1),
+    ],
+    [
+      () => teamService.block({ ...member, reason: 'gadget' }),
+      async () => assert.deepEqual(await names(), ['Альфа', 'Гамма']),
+    ],
+    [() => teamService.unblock(member), async () => assert.deepEqual(await names(), ['Альфа', 'Бета', 'Гамма'])],
+    [
+      () => teamService.confirm({ ...member, teamId: pending }),
+      async () => assert.deepEqual(await names(), ['Альфа', 'Бета', 'Гамма', 'Заявка']),
+    ],
+    [() => finish(activityId), async () => assert.equal((await table()).items[0]!.rating, 100)],
+    [
+      () => database.transaction((sql) => sql.query('DELETE FROM teams WHERE id = $1', [pending])),
+      async () => assert.deepEqual(await names(), ['Альфа', 'Бета', 'Гамма']),
+    ],
+  ];
+  for (const [change, seen] of changes) {
+    const before: number = store.builds;
+    await change();
+    await seen();
+    await Promise.all([table(), totals(), table(), totals()]);
+    assert.equal(store.builds, before + 2);
+  }
+  const settled = store.builds;
+  await activities.setBonuses({
+    actorId: 'author',
+    tournamentId,
+    activityId: draft.id,
+    bonuses: [{ operation: 'add', value: 5, count: 1 }],
+  });
+  await assert.rejects(
+    database.transaction(async (sql) => {
+      await sql.query('UPDATE team_scores SET points = 99');
+      throw new Error('rolled back');
+    }),
+    /rolled back/,
+  );
+  await Promise.all([table(), totals()]);
+  assert.equal(store.builds, settled);
+  await assert.rejects(
+    service.activityTable({ tournamentId, activityId: 'missing', viewerId: null }),
+    isError('NOT_FOUND'),
+  );
+  const empty = `empty-${randomUUID()}`;
+  await new TournamentService(new PostgresTournamentStore(database, tournamentActivities), runtime).createDraft({
+    id: empty,
+    name: 'Пустой',
+  });
+  await database.transaction((sql) => sql.query("UPDATE tournaments SET status = 'started' WHERE id = $1", [empty]));
+  assert.deepEqual(await service.tournamentResults({ tournamentId: empty, viewerId: null }), { items: [] });
+});
+
+test('a verdict committed while the table is being built is not hidden by that older snapshot', async (t) => {
+  const { database, tournamentId, teams, runningActivity, submit, judge } = await fixture(t);
+  const activityId = await runningActivity('crosses');
+  await submit(activityId, teams.a, 'answer', 'A1');
+  const store = new CountedResultsStore(database);
+  const service = new ResultsService(store);
+  const points = async () =>
+    (await service.activityTable({ tournamentId, activityId, viewerId: null })).items.find(
+      (item) => item.teamId === teams.a,
+    )!.points;
+  const read = gate();
+  const release = gate();
+  store.afterRead = async () => {
+    read.open();
+    await release.opened;
+  };
+  const early = points();
+  await read.opened;
+  store.afterRead = async () => {};
+  await judge(teams.a, 'A1', 'correct');
+  assert.equal(await points(), 1);
+  release.open();
+  assert.equal(await early, 0);
+  assert.equal(await points(), 1);
+  assert.equal(store.builds, 2);
+});
+
+test('a snapshot cache keeps the most recently read tables only, serves a newer build and forgets a failed one', async () => {
+  const cache = new SnapshotCache<string>(2);
+  const built: string[] = [];
+  const read = (key: string, version: number, actual = version) =>
+    cache.get(key, version, async (): Promise<Snapshot<string>> => {
+      built.push(key + version);
+      return { version: actual, value: `${key}@${actual}` };
+    });
+  assert.equal(await read('a', 1, 3), 'a@3');
+  assert.equal(await read('a', 2), 'a@3');
+  assert.equal(await read('a', 3), 'a@3');
+  await read('b', 1);
+  await read('a', 3);
+  await read('c', 1);
+  await read('a', 3);
+  await read('b', 1);
+  assert.deepEqual(built, ['a1', 'b1', 'c1', 'b1']);
+  const failing = () => cache.get('d', 1, () => Promise.reject(new Error('database unavailable')));
+  await assert.rejects(failing(), /database unavailable/);
+  assert.equal(await read('d', 1), 'd@1');
+  const first = gate();
+  const stale = cache.get('d', 2, async () => {
+    await first.opened;
+    throw new Error('late failure');
+  });
+  assert.equal(await read('d', 3), 'd@3');
+  first.open();
+  await assert.rejects(stale, /late failure/);
+  assert.equal(await read('d', 3), 'd@3');
+  assert.deepEqual(built.slice(4), ['d1', 'd3']);
 });

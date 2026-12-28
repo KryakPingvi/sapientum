@@ -8,8 +8,7 @@ export type SubmissionErrorCode =
   | 'SHEET_LIMIT_REACHED'
   | 'SHEET_NOT_FOUND'
   | 'SHEET_CHANGED'
-  | 'PHOTO_CONFLICT'
-  | 'CLOCK_SKEW';
+  | 'PHOTO_CONFLICT';
 
 export class SubmissionError extends Error {
   constructor(

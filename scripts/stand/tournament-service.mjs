@@ -36,6 +36,7 @@ import {
   PostgresSheetHistory,
   PostgresSubmissionStore,
   SubmissionService,
+  createInternalClockRoute,
   createInternalSheetRoutes,
   createSubmissionRoutes,
 } from '../../apps/api/dist/src/modules/submissions/index.js';
@@ -182,7 +183,10 @@ function sheetsModule(database, sheets) {
     routes: [
       [/^\/tournaments\/[^/]+\/(?:activities\/[^/]+\/sheets|sheets\/mine)$/, createSubmissionRoutes(submissions)],
     ],
-    internal: [[/^\/internal\/sheets\//, createInternalSheetRoutes(submissions, sheets.intakeServiceKey)]],
+    internal: [
+      [/^\/internal\/sheets\//, createInternalSheetRoutes(submissions, sheets.intakeServiceKey)],
+      [/^\/internal\/clock$/, createInternalClockRoute(() => new Date(), sheets.intakeServiceKey)],
+    ],
   };
 }
 
@@ -209,7 +213,7 @@ function printingModule(database) {
 
 function resultsModule(database) {
   return {
-    migrations: ['013-results.sql'],
+    migrations: ['013-results.sql', '019-results-version.sql'],
     routes: [
       [
         /^\/tournaments\/[^/]+\/(?:results(?:\/|$)|activities\/[^/]+\/results$)/,
@@ -328,10 +332,7 @@ export async function createTournamentService(database, identity, sheets, games 
     activities,
     reviewsModule(database, runtime, sheets),
   ];
-  await migrate(
-    database,
-    modules.flatMap((module) => module.migrations),
-  );
+  await migrate(database, modules.flatMap((module) => module.migrations).sort());
   for (const module of modules) await module.setup?.();
   for (const [game, title] of games)
     await seedGame(game, title, runtime, {

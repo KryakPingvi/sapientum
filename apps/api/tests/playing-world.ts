@@ -77,6 +77,17 @@ export async function blockTeam(database: PostgresDatabase, teamId: string): Pro
   );
 }
 
+export async function finishActivity(database: PostgresDatabase, activityId: string, at: Date): Promise<void> {
+  await database.transaction(async (sql) => {
+    await sql.query("UPDATE activities SET status = 'finished' WHERE id = $1", [activityId]);
+    await sql.query(
+      `INSERT INTO activity_journal (activity_id, actor_id, at, from_status, to_status)
+       VALUES ($1, 'admin', $2, 'running', 'finished')`,
+      [activityId, at],
+    );
+  });
+}
+
 export async function checkSheet(database: PostgresDatabase, sheetId: string, verdict: Verdict): Promise<void> {
   await database.transaction((sql) =>
     sql.query("UPDATE review_items SET reviewer_id = 'jury', verdict = $2, checked_at = now() WHERE sheet_id = $1", [

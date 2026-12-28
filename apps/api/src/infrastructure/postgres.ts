@@ -29,6 +29,10 @@ export class PostgresDatabase {
     return result;
   }
 
+  read<T>(operation: (client: SqlClient) => Promise<T>): Promise<T> {
+    return operation(this.pool);
+  }
+
   close(): Promise<void> {
     return this.pool.end();
   }

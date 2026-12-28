@@ -1,4 +1,5 @@
-export type IntakeErrorCode = 'INVALID_INPUT' | 'INVALID_TICKET' | 'NOT_FOUND' | 'TOO_LARGE' | 'NOT_JPEG';
+export type IntakeErrorCode =
+  'INVALID_INPUT' | 'INVALID_TICKET' | 'NOT_FOUND' | 'TOO_LARGE' | 'NOT_JPEG' | 'CLOCK_SKEW';
 
 export class IntakeError extends Error {
   constructor(

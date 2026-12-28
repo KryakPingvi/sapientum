@@ -1,4 +1,4 @@
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { serviceKeyCheck } from '../../../infrastructure/service-key.js';
 import type { SubmissionService } from '../application/submission-service.js';
 import { SubmissionError } from '../domain/submission-error.js';
 import { SUBMISSION_ERROR_STATUS, type SubmissionHttpResponse } from './submission-routes.js';
@@ -12,13 +12,10 @@ export interface InternalSheetRequest {
 
 const INTERNAL_STATUS: Partial<Record<SubmissionError['code'], number>> = { SHEET_NOT_FOUND: 409, SHEET_CHANGED: 503 };
 
-const digest = (value: string) => createHash('sha256').update(value).digest();
-
 export function createInternalSheetRoutes(service: SubmissionService, serviceKey: string) {
-  if (serviceKey.length < 32) throw new Error('Service key must have at least 32 characters.');
-  const expected = digest(serviceKey);
+  const allowed = serviceKeyCheck(serviceKey);
   return async (request: InternalSheetRequest): Promise<SubmissionHttpResponse> => {
-    if (request.serviceKey === null || !timingSafeEqual(digest(request.serviceKey), expected)) {
+    if (!allowed(request.serviceKey)) {
       return { status: 403, body: { code: 'SERVICE_AUTH_REQUIRED' } };
     }
     try {
@@ -34,7 +31,6 @@ export function createInternalSheetRoutes(service: SubmissionService, serviceKey
         sheetId: decodeURIComponent(match[1]!),
         photoId: fields.photoId,
         uploadedAt: fields.uploadedAt,
-        sentAt: fields.sentAt,
       });
       if (sheet.state === 'submitted') return { status: 200, body: { sheetId: sheet.id, state: sheet.state } };
       return { status: 409, body: { code: 'SHEET_REJECTED', reason: sheet.rejectReason } };

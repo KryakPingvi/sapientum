@@ -1,3 +1,5 @@
+import type { SettledPhotoState } from '@sapientum/contracts/sheets';
+import { DeliveryRefused } from '../domain/delivery-refused.js';
 import type { DeliveryPolicy, OutboxEntry, PhotoOutbox, TournamentSheets } from './ports.js';
 
 export const DEFAULT_DELIVERY_POLICY: DeliveryPolicy = {
@@ -11,6 +13,7 @@ export interface DispatchReport {
   accepted: number;
   rejected: number;
   failed: number;
+  stalled: number;
   errors: string[];
 }
 
@@ -32,14 +35,24 @@ export class OutboxDispatcher {
     const count = (outcome: string) =>
       outcomes.filter((settled) => (settled.status === 'fulfilled' ? settled.value : 'failed') === outcome).length;
     const errors = outcomes.flatMap((settled) => (settled.status === 'rejected' ? [describe(settled.reason)] : []));
-    return { accepted: count('accepted'), rejected: count('rejected'), failed: count('failed'), errors };
+    return {
+      accepted: count('accepted'),
+      rejected: count('rejected'),
+      failed: count('failed'),
+      stalled: count('stalled'),
+      errors,
+    };
   }
 
-  private async deliver(entry: OutboxEntry): Promise<'accepted' | 'rejected' | 'failed'> {
-    let outcome: 'accepted' | 'rejected';
+  private async deliver(entry: OutboxEntry): Promise<SettledPhotoState | 'failed' | 'stalled'> {
+    let outcome: SettledPhotoState;
     try {
-      outcome = await this.tournament.photoReady(entry.sheetId, entry.photoId, entry.uploadedAt, this.clock());
+      outcome = await this.tournament.photoReady(entry.sheetId, entry.photoId, entry.uploadedAt);
     } catch (error) {
+      if (error instanceof DeliveryRefused) {
+        await this.outbox.stall(entry.photoId, describe(error), this.clock());
+        return 'stalled';
+      }
       await this.outbox.postpone(entry.photoId, describe(error));
       return 'failed';
     }
