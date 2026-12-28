@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import pg from 'pg';
-import { request as httpRequest } from 'node:http';
+import { createServer, request as httpRequest } from 'node:http';
 import { serviceEnv } from './stand/service-env.mjs';
 
 const env = {
@@ -16,10 +16,10 @@ const env = {
   DEMO_CHECK_RUN: `check-run-${randomBytes(4).toString('hex')}`,
 };
 const identityUrl = 'http://127.0.0.1:3001/internal/account';
-const tournamentDatabase = 'postgres://postgres:postgres@127.0.0.1:55435/sapientum_tournament';
+const tournamentDatabase = 'postgres://postgres:postgres@127.0.0.1:15435/sapientum_tournament';
 const origins = ['http://127.0.0.1:3000', 'http://127.0.0.1:3002'];
 const intakeOrigins = ['http://127.0.0.1:3003', 'http://127.0.0.1:3004'];
-const intakeDatabase = 'postgres://postgres:postgres@127.0.0.1:55436/sapientum_intake';
+const intakeDatabase = 'postgres://postgres:postgres@127.0.0.1:15436/sapientum_intake';
 const tournamentReplicas = [];
 const intakes = [];
 const contexts = [];
@@ -1027,14 +1027,7 @@ async function delayedPhotosAroundFinish(rep, author, shiftMs) {
       [before.sheet.id],
     );
     if (shiftMs > 0) await delay(shiftMs + 1);
-    const finished = await call(
-      1,
-      `${RUN}/activities/${activityId}/status`,
-      'POST',
-      { status: 'finished' },
-      stand.adminToken,
-    );
-    assert.equal(finished.status, 200, JSON.stringify(finished.body));
+    await finishRunActivity(activityId);
     if (shiftMs < 0) await delay(-shiftMs + 1);
     assert.equal((await upload(1, after, jpeg(2048))).status, 201);
     const [{ uploaded_at: lateAt }] = await intakeRows('SELECT uploaded_at FROM intake_photos WHERE sheet_id = $1', [
@@ -1062,33 +1055,181 @@ async function delayedPhotosAroundFinish(rep, author, shiftMs) {
   }
 }
 
-async function finishCutoffUsesUploadTimeAndSkewedIntakeClockIsRefused(rep, author) {
+async function finishCutoffUsesUploadTimeAndSkewedCopyStopsTakingPhotos(rep, author) {
   for (const shiftMs of [-250, 250]) await delayedPhotosAroundFinish(rep, author, shiftMs);
   const running = await runningGameActivity(author, null, RUN);
-  const skewed = await reserve(0, rep, running, RUN_TEAMS[2], 2, RUN);
-  await stop(intakes[1].child);
+  const granted = await reserve(0, rep, running, RUN_TEAMS[2], 2, RUN);
   await stop(intakes[0].child);
   await startIntake(0, 8, { DEMO_INTAKE_CLOCK_SHIFT_MS: '3000' });
   try {
-    assert.equal((await upload(0, skewed, jpeg(2048))).status, 201);
-    let outbox;
-    for (let i = 0; i < 50; i++) {
-      [outbox] = await intakeRows('SELECT attempts, last_error FROM intake_outbox WHERE sheet_id = $1', [
-        skewed.sheet.id,
-      ]);
-      if (outbox.attempts >= 2) break;
-      await delay(200);
-    }
-    assert.ok(outbox.attempts >= 2 && /answered 503/.test(outbox.last_error), JSON.stringify(outbox));
-    const { rows } = await withTournamentClient((client) =>
-      client.query('SELECT state FROM answer_sheets WHERE id = $1', [skewed.sheet.id]),
+    const refused = await upload(0, granted, jpeg(2048));
+    assert.deepEqual([refused.status, refused.body.code], [503, 'CLOCK_SKEW']);
+    assert.equal((await intakeInternal(0, 'GET', '/internal/deliveries')).body.clock.inSync, false);
+    assert.equal((await intakeInternal(1, 'GET', '/internal/deliveries')).body.clock.inSync, true);
+    assert.equal((await upload(1, granted, jpeg(2048))).status, 201);
+    const settled = await sheetState(
+      0,
+      rep,
+      granted.sheet.id,
+      (sheet) => sheet?.state !== 'awaiting-photo',
+      30000,
+      RUN,
     );
-    assert.deepEqual(rows, [{ state: 'awaiting-photo' }]);
+    assert.equal(settled.state, 'submitted');
   } finally {
     await stop(intakes[0].child);
-    await intakeRows('DELETE FROM intake_outbox WHERE sheet_id = $1', [skewed.sheet.id]);
-    await Promise.all([startIntake(0), startIntake(1)]);
+    await startIntake(0);
   }
+}
+
+async function intakeInternal(copy, method, path) {
+  const response = await fetch(intakeOrigins[copy] + path, {
+    method,
+    headers: { 'X-Service-Key': env.DEMO_INTAKE_SERVICE_KEY },
+    signal: AbortSignal.timeout(5000),
+  });
+  return { status: response.status, body: await response.json() };
+}
+
+async function slowTournament(origin, waits) {
+  const forwarded = [];
+  const server = createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const wait = request.url.startsWith('/internal/sheets/') ? waits : { before: 550, after: 550 };
+    await delay(wait.before);
+    const answer = await fetch(origin + request.url, {
+      method: request.method,
+      headers: { 'Content-Type': 'application/json', 'X-Service-Key': request.headers['x-service-key'] },
+      ...(chunks.length ? { body: Buffer.concat(chunks) } : {}),
+    });
+    const body = await answer.text();
+    if (request.method === 'POST') forwarded.push({ url: request.url, status: answer.status });
+    await delay(wait.after);
+    response.writeHead(answer.status, { 'Content-Type': 'application/json' }).end(body);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const close = () => {
+    server.closeAllConnections();
+    return new Promise((resolve) => server.close(resolve));
+  };
+  return { url: `http://127.0.0.1:${server.address().port}`, forwarded, close };
+}
+
+async function reviewRows(sheetId) {
+  const { rows } = await withTournamentClient((client) =>
+    client.query('SELECT submitted_at FROM review_items WHERE sheet_id = $1', [sheetId]),
+  );
+  return rows;
+}
+
+async function slowNetworkNeitherLosesNorRepeatsATimelyPhoto(rep, author) {
+  const activityId = await runningGameActivity(author, null, RUN);
+  const granted = [];
+  for (const [index, team] of RUN_TEAMS.entries()) granted.push(await reserve(0, rep, activityId, team, index, RUN));
+  await restartIntakes({ DEMO_INTAKE_DELIVERY: 'off' });
+  const uploadedAt = [];
+  for (const item of granted) {
+    assert.equal((await upload(0, item, jpeg(2048))).status, 201);
+    const [row] = await intakeRows('SELECT uploaded_at FROM intake_photos WHERE sheet_id = $1', [item.sheet.id]);
+    uploadedAt.push(row.uploaded_at.toISOString());
+  }
+  const [late, ...others] = granted;
+  await finishRunActivity(activityId);
+  const hold = (items) =>
+    intakeRows("UPDATE intake_outbox SET next_attempt_at = now() + interval '1 hour' WHERE sheet_id = ANY($1)", [
+      items.map((item) => item.sheet.id),
+    ]);
+  const release = (item) =>
+    intakeRows('UPDATE intake_outbox SET next_attempt_at = now() WHERE sheet_id = $1', [item.sheet.id]);
+  await hold(others);
+  const proxies = [];
+  const through = async (waits) => {
+    const proxy = await slowTournament(origins[0], waits);
+    proxies.push(proxy);
+    return proxy;
+  };
+  const accepted = async (item) => {
+    const sheet = await sheetState(1, rep, item.sheet.id, (found) => found?.state !== 'awaiting-photo', 30000, RUN);
+    assert.equal(sheet.state, 'submitted', JSON.stringify(sheet));
+    for (let i = 0; i < 40; i++) {
+      const [photo] = await intakeRows('SELECT state FROM intake_photos WHERE sheet_id = $1', [item.sheet.id]);
+      if (photo.state === 'accepted') return;
+      await delay(100);
+    }
+    assert.fail('the photo stayed pending');
+  };
+  try {
+    const slow = await through({ before: 1100, after: 0 });
+    await restartIntakes({ DEMO_TOURNAMENT_URLS: slow.url });
+    await accepted(late);
+    assert.deepEqual(
+      slow.forwarded.map((call) => call.status),
+      [200],
+    );
+    for (const [index, waits] of [
+      { before: 0, after: 3000 },
+      { before: 3000, after: 0 },
+    ].entries()) {
+      const first = await through(waits);
+      await restartIntakes({ DEMO_TOURNAMENT_URLS: `${first.url},${origins[1]}` });
+      await release(others[index]);
+      await accepted(others[index]);
+      for (let i = 0; i < 60 && first.forwarded.length === 0; i++) await delay(100);
+      assert.deepEqual(
+        first.forwarded.map((call) => call.status),
+        [200],
+      );
+    }
+    for (const [index, item] of granted.entries())
+      assert.deepEqual(
+        (await reviewRows(item.sheet.id)).map((row) => row.submitted_at.toISOString()),
+        [new Date(Math.max(Date.parse(uploadedAt[index]), Date.parse(item.sheet.reservedAt))).toISOString()],
+      );
+  } finally {
+    await restartIntakes();
+    await Promise.all(proxies.map((proxy) => proxy.close()));
+  }
+}
+
+async function lastingRefusalStopsDeliveryUntilResumed(rep, author) {
+  const activityId = await runningGameActivity(author, null, RUN);
+  const granted = await reserve(1, rep, activityId, RUN_TEAMS[0], 0, RUN);
+  const stalled = async () =>
+    (await intakeInternal(1, 'GET', '/internal/deliveries')).body.items.find(
+      (item) => item.sheetId === granted.sheet.id,
+    );
+  const state = async () => {
+    const response = await fetch(`${intakeOrigins[1]}/sheets/${granted.sheet.id}/photo`, {
+      headers: { Origin: origins[0], Authorization: 'Bearer ' + granted.ticket },
+    });
+    return (await response.json()).state;
+  };
+  await restartIntakes({ DEMO_INTAKE_SERVICE_KEY: randomBytes(32).toString('hex') });
+  let uploadedAt;
+  try {
+    assert.equal((await upload(0, granted, jpeg(2048))).status, 201);
+    for (let i = 0; i < 50 && (await state()) === 'pending'; i++) await delay(100);
+    assert.equal(await state(), 'stalled');
+    [{ uploaded_at: uploadedAt }] = await intakeRows('SELECT uploaded_at FROM intake_photos WHERE sheet_id = $1', [
+      granted.sheet.id,
+    ]);
+  } finally {
+    await restartIntakes();
+  }
+  const kept = await stalled();
+  assert.equal(kept.error, 'Tournament service answered 403 SERVICE_AUTH_REQUIRED.');
+  assert.equal(kept.uploadedAt, uploadedAt.toISOString());
+  await delay(1500);
+  assert.equal(await state(), 'stalled');
+  assert.deepEqual(await intakeInternal(0, 'POST', '/internal/deliveries/resume'), {
+    status: 200,
+    body: { resumed: 1 },
+  });
+  const sheet = await sheetState(0, rep, granted.sheet.id, (found) => found?.state !== 'awaiting-photo', 30000, RUN);
+  assert.equal(sheet.state, 'submitted');
+  assert.equal((await reviewRows(granted.sheet.id)).length, 1);
+  assert.equal(await stalled(), undefined);
 }
 
 async function photoReachesTheOtherReplicaWhileOneIsStopped(rep) {
@@ -1530,11 +1671,19 @@ const scenarios = [
     },
   ],
   [
-    'with delayed delivery a photo uploaded before the finish counts and one after it is refused, and an intake clock 3 s ahead gets deliveries refused while the photo waits',
+    'with delayed delivery a photo uploaded before the finish counts and one after it is refused, and an intake copy whose clock is 3 s ahead takes no photos while the other copy does',
     () =>
       withSignedIn(['author'], (author) =>
-        finishCutoffUsesUploadTimeAndSkewedIntakeClockIsRefused(stand.adminToken, author),
+        finishCutoffUsesUploadTimeAndSkewedCopyStopsTakingPhotos(stand.adminToken, author),
       ),
+  ],
+  [
+    'with equal clocks a timely photo reaches the jury once through a network 1.1 s slow and after the first replica times out',
+    () => withSignedIn(['author'], (author) => slowNetworkNeitherLosesNorRepeatsATimelyPhoto(stand.adminToken, author)),
+  ],
+  [
+    'a lasting 403 from the tournament stops the delivery, keeps the photo and shows the reason until an operator resumes it',
+    () => withSignedIn(['author'], (author) => lastingRefusalStopsDeliveryUntilResumed(stand.adminToken, author)),
   ],
   [
     'with tournament replica 0 stopped intake delivers the photo to replica 1 on the first attempt',

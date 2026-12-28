@@ -328,14 +328,11 @@ export async function createTournamentService(database, identity, sheets, games 
     teams,
     sheetsModule(database, sheets),
     printingModule(database),
+    resultsModule(database),
     activities,
     reviewsModule(database, runtime, sheets),
-    resultsModule(database),
   ];
-  await migrate(
-    database,
-    modules.flatMap((module) => module.migrations),
-  );
+  await migrate(database, modules.flatMap((module) => module.migrations).sort());
   for (const module of modules) await module.setup?.();
   for (const [game, title] of games)
     await seedGame(game, title, runtime, {
