@@ -30,7 +30,7 @@ const games = checkRun ? [...GAMES, [checkRun, 'Прогон межпроцес�
 const services = {
   auth: {
     ports: [3001],
-    database: 'postgres://postgres:postgres@127.0.0.1:55434/sapientum_identity',
+    database: 'postgres://postgres:postgres@127.0.0.1:15434/sapientum_identity',
     start: async (database) => {
       const jwtKey = process.env.DEMO_JWT_KEY_BASE64
         ? Buffer.from(process.env.DEMO_JWT_KEY_BASE64, 'base64')
@@ -45,7 +45,7 @@ const services = {
   },
   tournament: {
     ports: [3000, 3002],
-    database: 'postgres://postgres:postgres@127.0.0.1:55435/sapientum_tournament',
+    database: 'postgres://postgres:postgres@127.0.0.1:15435/sapientum_tournament',
     start: async (database, port) => {
       const identity = createIdentityClient({ origin: identityOrigin, serviceKey: requireKey('DEMO_SERVICE_KEY') });
       const tournament = await createTournamentService(
@@ -62,7 +62,7 @@ const services = {
   },
   intake: {
     ports: [3003, 3004],
-    database: 'postgres://postgres:postgres@127.0.0.1:55436/sapientum_intake',
+    database: 'postgres://postgres:postgres@127.0.0.1:15436/sapientum_intake',
     start: async (database) => {
       const intake = await createIntakeService(database, {
         sheetKey: sheetKey(),

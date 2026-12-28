@@ -5,7 +5,7 @@ services:
       POSTGRES_PASSWORD: postgres
       POSTGRES_DB: sapientum_tournament
     ports:
-      - 127.0.0.1:55435:5432
+      - 127.0.0.1:15435:5432
     volumes:
       - tournament-postgres:/var/lib/postgresql/data
     healthcheck:
@@ -19,7 +19,7 @@ services:
       POSTGRES_PASSWORD: postgres
       POSTGRES_DB: sapientum_identity
     ports:
-      - 127.0.0.1:55434:5432
+      - 127.0.0.1:15434:5432
     volumes:
       - identity-postgres:/var/lib/postgresql/data
     healthcheck:
@@ -33,7 +33,7 @@ services:
       POSTGRES_PASSWORD: postgres
       POSTGRES_DB: sapientum_intake
     ports:
-      - 127.0.0.1:55436:5432
+      - 127.0.0.1:15436:5432
     volumes:
       - intake-postgres:/var/lib/postgresql/data
     healthcheck:
