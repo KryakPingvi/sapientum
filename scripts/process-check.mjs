@@ -584,6 +584,8 @@ async function pointsReachTheTableAndTheRatingAfterFinish(rep, jury, author) {
   const refused = await call(1, sheets, 'POST', { teamId: GAME_TEAMS[2], taskCode: '5-1', blankCode: '+2/2' }, rep);
   assert.equal(refused.status, 409);
   assert.equal(refused.body.code, 'ACTIVITY_NOT_RUNNING');
+  // A photo within the clock probe's round trip can still count. Wait a full probe timeout.
+  await delay(1500);
   assert.equal((await upload(1, late, jpeg(4096))).status, 201);
   const rejected = await sheetState(0, rep, late.sheet.id, (sheet) => sheet.state !== 'awaiting-photo');
   assert.deepEqual([rejected.state, rejected.rejectReason], ['rejected', 'activity-finished']);
