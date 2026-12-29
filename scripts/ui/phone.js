@@ -105,6 +105,10 @@ async function send(url, init) {
     throw new Problem(TEXT.offline);
   }
 }
+function savedPhoto(data, sheetId) {
+  const known = ['pending', 'accepted', 'rejected', 'stalled'].includes(data?.state);
+  return known && data.sheetId === sheetId && typeof data.photoId === 'string' ? data : null;
+}
 async function upload(sheet) {
   let failure = new Problem(TEXT.offline);
   for (const [index, url] of intakeUrls.entries()) {
@@ -115,11 +119,13 @@ async function upload(sheet) {
         body: photo.blob,
         signal: AbortSignal.timeout(CONNECT_MS + Math.ceil(photo.blob.size / SLOWEST_BYTES_PER_MS)),
       });
-      if (response.status < 500) {
+      const data = await response.json().catch(() => null);
+      const saved = response.ok && savedPhoto(data, sheet.sheet.id) !== null;
+      if (saved || (data?.code && response.status >= 400 && response.status < 500)) {
         if (index > 0) intakeUrls = [...intakeUrls.slice(index), ...intakeUrls.slice(0, index)];
-        return response;
+        return { saved, status: response.status, code: data?.code };
       }
-      failure = problem(response.status, (await response.json().catch(() => null))?.code);
+      failure = problem(response.status < 500 ? 502 : response.status, data?.code);
     } catch (error) {
       failure = error;
     }
@@ -268,10 +274,7 @@ function liveSheets() {
     (sheet) =>
       sheet.activityId === $('activity').value &&
       sheet.teamId === $('team').value &&
-      (sheet.state === 'submitted' ||
-        (sheet.state === 'awaiting-photo' &&
-          sheet.id !== pending?.sheet.id &&
-          (sent.has(sheet.id) || Date.parse(sheet.expiresAt) > Date.now()))),
+      (sheet.state === 'submitted' || (sheet.state === 'awaiting-photo' && sent.has(sheet.id))),
   );
 }
 function markDone() {
@@ -372,7 +375,7 @@ async function checkDelivery() {
           headers: { Authorization: 'Bearer ' + sent.get(id) },
           signal: AbortSignal.timeout(CONNECT_MS),
         })
-          .then((response) => (response.ok ? response.json() : null))
+          .then(async (response) => (response.ok ? savedPhoto(await response.json(), id) : null))
           .catch(() => null);
         if (!photo) continue;
         if (photo.state === 'stalled') stalled.add(id);
@@ -649,11 +652,10 @@ $('sheet').onsubmit = guard('sheet-message', async () => {
     pending = { key, ...granted };
   }
   say('sheet-message', 'Отправляем фото…');
-  const response = await upload(pending);
-  const data = await response.json().catch(() => null);
-  if (!response.ok) {
-    if (response.status === 401 || response.status === 404) pending = null;
-    throw problem(response.status, data?.code);
+  const { saved, status, code } = await upload(pending);
+  if (!saved) {
+    if (status === 401 || status === 404) pending = null;
+    throw problem(status, code);
   }
   sent.set(pending.sheet.id, pending.ticket);
   const sheet = pending.sheet;

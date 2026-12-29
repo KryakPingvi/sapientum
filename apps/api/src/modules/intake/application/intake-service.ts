@@ -16,14 +16,14 @@ export class IntakeService {
     sheetId: string;
     body: () => Promise<Uint8Array>;
   }): Promise<SavedPhoto> {
-    this.uploadClock.requireInSync();
     const now = this.runtime.now();
+    const earliestAt = this.uploadClock.earliest(now);
     await this.requireTicket(input, now);
     const existing = await this.photos.findBySheet(input.sheetId);
     if (existing) return { ...existing, created: false };
     const bytes = await input.body();
     requireJpeg(bytes);
-    return this.photos.save({ id: this.runtime.newId(), sheetId: input.sheetId, bytes, at: now });
+    return this.photos.save({ id: this.runtime.newId(), sheetId: input.sheetId, bytes, at: now, earliestAt });
   }
 
   async state(input: { ticket: string | null; sheetId: string }): Promise<UploadedPhotoDto> {

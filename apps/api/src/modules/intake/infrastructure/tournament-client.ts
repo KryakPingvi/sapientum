@@ -1,5 +1,6 @@
 export class TournamentClient {
   readonly baseUrls: readonly string[];
+  readonly budgetMs: number;
 
   constructor(
     baseUrls: readonly string[],
@@ -9,6 +10,7 @@ export class TournamentClient {
     if (serviceKey.length < 32) throw new Error('Service key must have at least 32 characters.');
     if (baseUrls.length === 0) throw new Error('At least one tournament address is required.');
     this.baseUrls = baseUrls.map((url) => new URL(url).href.replace(/\/+$/, ''));
+    this.budgetMs = baseUrls.length * timeoutMs;
   }
 
   async request(url: string, method: 'GET' | 'POST', body?: unknown): Promise<{ status: number; body: unknown }> {

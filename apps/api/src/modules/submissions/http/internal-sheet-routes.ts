@@ -10,8 +10,6 @@ export interface InternalSheetRequest {
   serviceKey: string | null;
 }
 
-const INTERNAL_STATUS: Partial<Record<SubmissionError['code'], number>> = { SHEET_NOT_FOUND: 409, SHEET_CHANGED: 503 };
-
 export function createInternalSheetRoutes(service: SubmissionService, serviceKey: string) {
   const allowed = serviceKeyCheck(serviceKey);
   return async (request: InternalSheetRequest): Promise<SubmissionHttpResponse> => {
@@ -31,12 +29,13 @@ export function createInternalSheetRoutes(service: SubmissionService, serviceKey
         sheetId: decodeURIComponent(match[1]!),
         photoId: fields.photoId,
         uploadedAt: fields.uploadedAt,
+        earliestUploadedAt: fields.earliestUploadedAt,
       });
       if (sheet.state === 'submitted') return { status: 200, body: { sheetId: sheet.id, state: sheet.state } };
-      return { status: 409, body: { code: 'SHEET_REJECTED', reason: sheet.rejectReason } };
+      return { status: 409, body: { code: 'SHEET_REJECTED', sheetId: sheet.id, reason: sheet.rejectReason } };
     } catch (error) {
       if (error instanceof SubmissionError) {
-        const status = INTERNAL_STATUS[error.code] ?? SUBMISSION_ERROR_STATUS[error.code];
+        const status = error.code === 'SHEET_CHANGED' ? 503 : SUBMISSION_ERROR_STATUS[error.code];
         return { status, body: { code: error.code, message: error.message } };
       }
       if (error instanceof URIError) return { status: 400, body: { code: 'INVALID_INPUT' } };

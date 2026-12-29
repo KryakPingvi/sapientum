@@ -4,16 +4,13 @@ import type { PhotoDeliveries } from './ports.js';
 export const STALLED_SHOWN = 100;
 
 export class DeliveryControl {
-  constructor(
-    private readonly deliveries: PhotoDeliveries,
-    private readonly clock: () => Date,
-  ) {}
+  constructor(private readonly deliveries: PhotoDeliveries) {}
 
   summary(): Promise<DeliverySummary> {
     return this.deliveries.summary(STALLED_SHOWN);
   }
 
   async resume(): Promise<{ resumed: number }> {
-    return { resumed: await this.deliveries.resume(this.clock()) };
+    return { resumed: await this.deliveries.resume() };
   }
 }

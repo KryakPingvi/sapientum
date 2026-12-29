@@ -3,7 +3,7 @@ import { bonusBalance, taskCodes } from '@sapientum/game-rules';
 import { ResultsError, requireResultsId } from '../domain/results-error.js';
 import { activityStandings, tournamentStandings, type PlayingTeam, type StoredScore } from '../domain/standings.js';
 import type { ActivityGame, ResultsContext, ResultsTransaction, ResultsVersions } from './ports.js';
-import { SnapshotCache, type Snapshot } from './snapshot-cache.js';
+import { SnapshotCache } from './snapshot-cache.js';
 
 const TEAM_BATCH = 500;
 const ACTIVITY_BATCH = 100;
@@ -26,18 +26,26 @@ export class ResultsService {
     requireResultsId(input.activityId);
     const version = await this.visibleVersion(input.tournamentId, input.viewerId);
     const key = JSON.stringify([input.tournamentId, input.activityId]);
-    return this.tables.get(key, version, () => this.buildTable(input.tournamentId, input.activityId));
+    return this.tables.get(key, version, (versionRead) =>
+      this.buildTable(input.tournamentId, input.activityId, versionRead),
+    );
   }
 
   async tournamentResults(input: { tournamentId: string; viewerId: string | null }): Promise<TournamentResults> {
     requireResultsId(input.tournamentId);
     const version = await this.visibleVersion(input.tournamentId, input.viewerId);
-    return this.totals.get(input.tournamentId, version, () => this.buildTotals(input.tournamentId));
+    return this.totals.get(input.tournamentId, version, (versionRead) =>
+      this.buildTotals(input.tournamentId, versionRead),
+    );
   }
 
-  private buildTable(tournamentId: string, activityId: string): Promise<Snapshot<ActivityTable>> {
+  private buildTable(
+    tournamentId: string,
+    activityId: string,
+    versionRead: (version: number) => void,
+  ): Promise<ActivityTable> {
     return this.transactions.run(async (context) => {
-      const version = await context.version(tournamentId);
+      versionRead(await context.version(tournamentId));
       const activity = await this.activity(context, tournamentId, activityId);
       const teams = await this.playingTeams(context, tournamentId);
       const scores = await context.scores.forActivities(
@@ -46,21 +54,18 @@ export class ResultsService {
       );
       const standings = activityStandings(teams, { ...activity, finished: activity.status === 'finished', scores });
       return {
-        version,
-        value: {
-          activityId: activity.id,
-          type: activity.type,
-          status: activity.status,
-          taskCodes: taskCodes(activity.type),
-          items: standings,
-        },
+        activityId: activity.id,
+        type: activity.type,
+        status: activity.status,
+        taskCodes: taskCodes(activity.type),
+        items: standings,
       };
     });
   }
 
-  private buildTotals(tournamentId: string): Promise<Snapshot<TournamentResults>> {
+  private buildTotals(tournamentId: string, versionRead: (version: number) => void): Promise<TournamentResults> {
     return this.transactions.run(async (context) => {
-      const version = await context.version(tournamentId);
+      versionRead(await context.version(tournamentId));
       const finished = (await this.activities(context, tournamentId)).filter(
         (activity) => activity.status === 'finished',
       );
@@ -76,7 +81,7 @@ export class ResultsService {
         finished: true,
         scores: byActivity.get(activity.id)!,
       }));
-      return { version, value: { items: tournamentStandings(teams, scored) } };
+      return { items: tournamentStandings(teams, scored) };
     });
   }
 
