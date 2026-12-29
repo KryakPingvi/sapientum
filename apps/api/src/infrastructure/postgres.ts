@@ -9,17 +9,21 @@ export async function databaseClock(sql: SqlClient): Promise<Date> {
 
 export class PostgresDatabase {
   private readonly pool: pg.Pool;
+  private readonly admission: pg.Pool;
 
   constructor(config: pg.PoolConfig) {
-    this.pool = new pg.Pool({ connectionTimeoutMillis: 3000, query_timeout: 5000, ...config });
+    const options = { connectionTimeoutMillis: 3000, query_timeout: 5000, ...config };
+    this.pool = new pg.Pool(options);
+    // pg opens connections on demand. Keep short admissions independent of bulk writes.
+    this.admission = new pg.Pool({ ...options, max: 2 });
   }
 
   async migrate(sql: string): Promise<void> {
     await this.pool.query(sql);
   }
 
-  async transaction<T>(operation: (client: SqlClient) => Promise<T>): Promise<T> {
-    const client = await this.pool.connect();
+  async transaction<T>(operation: (client: SqlClient) => Promise<T>, lane: 'pool' | 'admission' = 'pool'): Promise<T> {
+    const client = await this[lane].connect();
     let result: T;
     try {
       await client.query('BEGIN');
@@ -38,7 +42,7 @@ export class PostgresDatabase {
     return operation(this.pool);
   }
 
-  close(): Promise<void> {
-    return this.pool.end();
+  async close(): Promise<void> {
+    await Promise.all([this.pool.end(), this.admission.end()]);
   }
 }

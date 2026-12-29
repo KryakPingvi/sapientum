@@ -16,13 +16,19 @@ export class IntakeService {
     sheetId: string;
     body: () => Promise<Uint8Array>;
   }): Promise<SavedPhoto> {
-    const now = this.runtime.now();
-    const earliestAt = this.uploadClock.earliest(now);
-    await this.requireTicket(input, now);
+    const arrival = this.runtime.now();
+    // A skewed replica must return a retryable 503 before it can misclassify a valid ticket as expired.
+    this.uploadClock.earliest(arrival);
+    await this.requireTicket(input, arrival);
     const id = this.runtime.newId();
     const existing = await this.photos.beginUpload(id, input.sheetId);
     if (existing) return { ...existing, created: false };
     try {
+      // Only a registered PUT is visible to dispatchers on all replicas.
+      // The ticket may have expired while waiting for admission.
+      const now = this.runtime.now();
+      const earliestAt = this.uploadClock.earliest(now);
+      await this.requireTicket(input, now);
       const bytes = await input.body();
       requireJpeg(bytes);
       return await this.photos.save({ id, sheetId: input.sheetId, bytes, at: now, earliestAt });

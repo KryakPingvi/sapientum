@@ -43,11 +43,11 @@ export class PostgresIntakeStore implements PhotoRepository, PhotoOutbox, PhotoD
         expires,
       ]);
       return null;
-    });
+    }, 'admission');
   }
 
   async cancelUpload(id: string): Promise<void> {
-    await this.database.transaction((sql) => sql.query('DELETE FROM intake_uploads WHERE id = $1', [id]));
+    await this.database.transaction((sql) => sql.query('DELETE FROM intake_uploads WHERE id = $1', [id]), 'admission');
   }
 
   findBySheet(sheetId: string): Promise<UploadedPhotoDto | null> {
