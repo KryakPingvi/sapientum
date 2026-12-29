@@ -19,11 +19,17 @@ export class IntakeService {
     const now = this.runtime.now();
     const earliestAt = this.uploadClock.earliest(now);
     await this.requireTicket(input, now);
-    const existing = await this.photos.findBySheet(input.sheetId);
+    const id = this.runtime.newId();
+    const existing = await this.photos.beginUpload(id, input.sheetId);
     if (existing) return { ...existing, created: false };
-    const bytes = await input.body();
-    requireJpeg(bytes);
-    return this.photos.save({ id: this.runtime.newId(), sheetId: input.sheetId, bytes, at: now, earliestAt });
+    try {
+      const bytes = await input.body();
+      requireJpeg(bytes);
+      return await this.photos.save({ id, sheetId: input.sheetId, bytes, at: now, earliestAt });
+    } catch (error) {
+      await this.photos.cancelUpload(id);
+      throw error;
+    }
   }
 
   async state(input: { ticket: string | null; sheetId: string }): Promise<UploadedPhotoDto> {

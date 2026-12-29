@@ -17,6 +17,7 @@ import {
 import { gate, testSchema } from '../../apps/api/dist/tests/database.js';
 import { finishActivity, reviewItems } from '../../apps/api/dist/tests/playing-world.js';
 import { migrate } from './database.mjs';
+import { intakeMigrations } from './intake-service.mjs';
 import { createIntakeHandler } from './intake-http.mjs';
 import { SHEET_ISSUER, createTournamentService } from './tournament-service.mjs';
 
@@ -116,7 +117,7 @@ test('rollback closes uploads before waiting for a pending PUT and draining its 
   const tournament = await createTournamentService(database, identity, sheets, [['game', 'Game']]);
   const { sheet, ticket } = await reserve(tournament, 'game');
   const intake = (await testSchema(t)).database;
-  await migrate(intake, ['010-intake.sql', '018-intake-stalled.sql', '020-intake-claims.sql']);
+  await migrate(intake, intakeMigrations);
   const store = new PostgresIntakeStore(intake);
   const finish = new Date(Date.now() + 1000);
   const now = () => new Date(finish.getTime() + 20);
@@ -191,3 +192,114 @@ test('rollback closes uploads before waiting for a pending PUT and draining its 
     [sheet.id],
   );
 });
+
+for (const dispatchWhileReading of [false, true])
+  test(
+    'a faster retry after the finish preserves the first upload time ' +
+      (dispatchWhileReading ? 'with an active dispatcher' : 'before dispatch'),
+    async (t) => {
+      const { database } = await testSchema(t);
+      const tournament = await createTournamentService(database, identity, sheets, [['game', 'Game']]);
+      const { sheet, ticket } = await reserve(tournament, 'game');
+      const db = await testSchema(t);
+      await migrate(db.database, intakeMigrations);
+      const store = new PostgresIntakeStore(db.database);
+      const started = gate();
+      const release = gate();
+      const finish = new Date(Date.now() + 1000);
+      async function* pause(body) {
+        started.open();
+        await release.opened;
+        yield* body;
+      }
+      const server = async (database, delta, slow) => {
+        const intake = new IntakeService(
+          new PostgresIntakeStore(database),
+          new JoseIntakeTokens(sheets.sheetKey, SHEET_ISSUER),
+          { newId: randomUUID, now: () => new Date(finish.getTime() + delta) },
+          { earliest: (at) => at },
+        );
+        const routes = createIntakeRoutes(intake);
+        const host = createServer(
+          createIntakeHandler(slow ? (req) => routes({ ...req, body: pause(req.body) }) : routes, { pageOrigins: [] }),
+        );
+        await new Promise((resolve) => host.listen(0, '127.0.0.1', resolve));
+        t.after(() => {
+          host.closeAllConnections();
+          host.close();
+        });
+        return 'http://127.0.0.1:' + host.address().port + '/sheets/' + sheet.id + '/photo';
+      };
+      t.after(release.open);
+      const primary = await server(db.database, -100, true);
+      const secondary = await server(db.open(), 200, false);
+      const put = (url) =>
+        fetch(url, {
+          method: 'PUT',
+          headers: { Authorization: 'Bearer ' + ticket },
+          body: Buffer.from([0xff, 0xd8, 0xff, 1, 2, 3]),
+        }).then(async (r) => [r.status, await r.json()]);
+      const first = put(primary);
+      await Promise.race([
+        started.opened,
+        first.then(([status]) => assert.fail(`First PUT ended early with ${status}`)),
+      ]);
+      await finishActivity(database, 'game-bonuses', finish);
+      const second = await put(secondary);
+      assert.equal(second[0], 201);
+      const delivered = [];
+      const dispatcher = new OutboxDispatcher(store, {
+        budgetMs: 1500,
+        photoReady: async (p) => {
+          const answer = await notify(tournament, p);
+          delivered.push([p.uploadedAt - finish, p.earliestUploadedAt - finish, answer.status]);
+          return answer.status === 200 ? 'accepted' : 'rejected';
+        },
+      });
+      if (dispatchWhileReading) {
+        await dispatcher.dispatchOnce();
+        assert.deepEqual(delivered, []);
+        assert.equal((await store.summary(10)).waiting, 1);
+      }
+      release.open();
+      const original = await first;
+      assert.equal(original[0], 200);
+      assert.deepEqual(original[1], second[1]);
+      assert.equal((await dispatcher.dispatchOnce()).accepted, 1);
+      assert.deepEqual(delivered, [[-100, -100, 200]]);
+      assert.deepEqual(await store.summary(10), { waiting: 0, stalled: 0, items: [] });
+      const { rows } = await database.read((sql) =>
+        sql.query('SELECT state,reject_reason FROM answer_sheets WHERE id=$1', [sheet.id]),
+      );
+      assert.deepEqual(rows, [{ state: 'submitted', reject_reason: null }]);
+      assert.deepEqual(
+        (await reviewItems(database)).map((item) => item.sheetId),
+        [sheet.id],
+      );
+    },
+  );
+
+for (const [task, expected] of [
+  ['6-6', 201],
+  ['6-5', 409],
+])
+  test('Domino must check real reservation order for tile ' + task, async (t) => {
+    const { database, open } = await testSchema(t);
+    const one = await createTournamentService(database, identity, sheets, [['game', 'Game']]);
+    const two = await createTournamentService(open(), identity, sheets, []);
+    const reserveDomino = (server, taskCode, blankCode) =>
+      post(server, 'rep', '/tournaments/game/activities/game-domino/sheets', {
+        teamId: 'game-team-1',
+        taskCode,
+        blankCode,
+      });
+    const first = await reserveDomino(one, '6-6', 'attempt-1');
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() - 3000 });
+    const second = await reserveDomino(two, '6-5', 'attempt-1').finally(() => t.mock.timers.reset());
+    assert.equal(first.status, 201);
+    assert.equal(second.status, 201);
+    assert.ok(second.body.sheet.reservedAt < first.body.sheet.reservedAt);
+    const next = await reserveDomino(one, task, 'attempt-2');
+    assert.equal(next.status, expected);
+    if (expected === 409) assert.equal(next.body.message, 'consecutive_attempt');
+  });

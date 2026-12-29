@@ -21,6 +21,10 @@ function memoryPhotos() {
   const photos = new Map();
   return {
     photos,
+    beginUpload(_id, sheetId) {
+      return this.findBySheet(sheetId);
+    },
+    cancelUpload: async () => {},
     findBySheet: async (sheetId) => {
       const photo = photos.get(sheetId);
       return photo ? { photoId: photo.id, sheetId, state: 'pending' } : null;

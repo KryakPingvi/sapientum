@@ -98,6 +98,7 @@ async function intakeFixture(t: TestContext) {
     read('010-intake.sql'),
     read('018-intake-stalled.sql'),
     read('020-intake-claims.sql'),
+    read('021-intake-uploads.sql'),
   );
   const clock = { now: new Date('2026-12-03T10:00:00.000Z') };
   const tick = (ms = 1000) => {
@@ -184,6 +185,63 @@ test('upload stores one JPEG per ticket together with its outbox row, answers a 
   assert.equal((await query('SELECT * FROM intake_outbox')).length, 2);
 });
 
+test('only identical JPEGs share a timestamp and a crashed reader delays only its own sheet', async (t) => {
+  const { store, upload, tick, now, query } = await intakeFixture(t);
+  const earlier = now();
+  await store.beginUpload('slow', 'different');
+  await store.beginUpload('crashed', 'retry');
+  tick(200);
+  const later = now();
+  await upload('different', jpeg(64, 2));
+  await upload('retry');
+  await upload('unrelated');
+  const claim = () => store.claim(10, 600_000);
+  assert.deepEqual(
+    (await claim()).map((row) => row.sheetId),
+    ['unrelated'],
+  );
+  const duplicate = await store.save({
+    id: 'slow',
+    sheetId: 'different',
+    bytes: jpeg(64, 1),
+    at: earlier,
+    earliestAt: earlier,
+  });
+  assert.equal(duplicate.created, false);
+  const [different] = await claim();
+  assert.equal(different!.sheetId, 'different');
+  assert.deepEqual(different!.earliestUploadedAt, later);
+  assert.deepEqual(different!.uploadedAt, later);
+  assert.deepEqual(await store.read(duplicate.photoId), jpeg(64, 2));
+  tick(6 * 60_000 - 201);
+  assert.deepEqual(await claim(), []);
+  tick(1);
+  const [retry] = await claim();
+  assert.equal(retry!.sheetId, 'retry');
+  assert.deepEqual(retry!.earliestUploadedAt, later);
+  assert.deepEqual(await query('SELECT * FROM intake_uploads'), []);
+});
+
+test('aborting a body releases the pending retry without waiting for its lease', async (t) => {
+  const { service, ticketFor, upload, store, query } = await intakeFixture(t);
+  const sheetId = 'aborted';
+  const ticket = await ticketFor(sheetId);
+  await assert.rejects(
+    service.upload({
+      sheetId,
+      ticket,
+      body: async () => {
+        assert.equal((await upload(sheetId, jpeg(), ticket)).status, 201);
+        assert.deepEqual(await store.claim(1, 1000), []);
+        throw new Error('upload aborted');
+      },
+    }),
+    /upload aborted/,
+  );
+  assert.deepEqual(await query('SELECT * FROM intake_uploads'), []);
+  assert.equal((await store.claim(1, 1000)).length, 1);
+});
+
 test('upload refuses missing, foreign, expired and mistyped tickets before reading the body', async (t) => {
   const { routes, ticketFor, tick, query, clock } = await intakeFixture(t);
   const foreignKey = new JoseUploadTickets(randomBytes(32), issuer);
@@ -226,6 +284,7 @@ test('upload stops reading past 3 MB, accepts exactly 3 MB and checks the JPEG s
   assert.equal(oversized.seen.chunks, 13);
   assert.equal((await upload('limit', jpeg(MAX_SHEET_PHOTO_BYTES))).status, 201);
   assert.equal((await upload('over', jpeg(MAX_SHEET_PHOTO_BYTES + 1))).status, 413);
+  assert.deepEqual(await query('SELECT * FROM intake_uploads'), []);
   const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
   for (const bytes of [png, Buffer.alloc(0), Buffer.from([0xff, 0xd8]), Buffer.from([0xff, 0xd8, 0x00, 0x00])]) {
     const response = await upload('wrong', bytes);
@@ -292,6 +351,8 @@ test('intake HTTP adapter rejects unknown routes, methods, bad encoding and reth
     new IntakeService(
       {
         findBySheet: async () => null,
+        beginUpload: async () => null,
+        cancelUpload: async () => {},
         save: async () => {
           throw new Error('database unavailable');
         },
@@ -361,8 +422,10 @@ test('two dispatcher copies deliver every outbox row at least once and the tourn
 });
 
 test('a dispatcher skips an outbox row locked by another copy instead of waiting for it', async (t) => {
-  const { upload, open, now, query } = await intakeFixture(t);
+  const { upload, open, now, query, store, tick } = await intakeFixture(t);
+  await store.beginUpload('expired-reader', 'other-sheet');
   await upload('locked');
+  tick(6 * 60_000);
   await upload('free');
   const { calls, tournament } = recordingTournament(async () => 'accepted');
   const dispatcher = new OutboxDispatcher(new PostgresIntakeStore(open(), async () => now()), tournament);
@@ -370,6 +433,7 @@ test('a dispatcher skips an outbox row locked by another copy instead of waiting
   const locked = deferred();
   const release = deferred();
   const holding = holder.transaction(async (sql) => {
+    await sql.query("SELECT * FROM intake_uploads WHERE id = 'expired-reader' FOR UPDATE");
     await sql.query("SELECT * FROM intake_outbox WHERE sheet_id = 'locked' FOR UPDATE");
     locked.resolve();
     await release.promise;
@@ -390,6 +454,7 @@ test('a dispatcher skips an outbox row locked by another copy instead of waiting
   }
   assert.deepEqual(await dispatcher.dispatchOnce(), report({ accepted: 1 }));
   assert.deepEqual(calls, ['free', 'locked']);
+  assert.deepEqual(await query('SELECT * FROM intake_uploads'), []);
   assert.deepEqual(await query('SELECT * FROM intake_outbox'), []);
 });
 

@@ -6,6 +6,9 @@ export interface SavedPhoto extends UploadedPhotoDto {
 }
 
 export interface PhotoRepository {
+  /** Return the existing photo or register an upload until save, cancellation or expiry. */
+  beginUpload(id: string, sheetId: string): Promise<UploadedPhotoDto | null>;
+  cancelUpload(id: string): Promise<void>;
   findBySheet(sheetId: string): Promise<UploadedPhotoDto | null>;
   save(photo: { id: string; sheetId: string; bytes: Uint8Array; at: Date; earliestAt: Date }): Promise<SavedPhoto>;
   read(photoId: string): Promise<Uint8Array | null>;

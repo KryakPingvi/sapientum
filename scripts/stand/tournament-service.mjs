@@ -180,7 +180,12 @@ function sheetsModule(database, sheets) {
     { newId: randomUUID, now: () => new Date() },
   );
   return {
-    migrations: ['009-answer-sheets.sql', '014-sheet-activity-finished.sql', '016-sheet-photo-conflict.sql'],
+    migrations: [
+      '009-answer-sheets.sql',
+      '014-sheet-activity-finished.sql',
+      '016-sheet-photo-conflict.sql',
+      '022-reservation-order.sql',
+    ],
     routes: [
       [/^\/tournaments\/[^/]+\/(?:activities\/[^/]+\/sheets|sheets\/mine)$/, createSubmissionRoutes(submissions)],
     ],
