@@ -47,6 +47,7 @@ export interface RepresentativeSheetList {
 
 export interface PhotoReadyRequest {
   photoId: string;
+  /** Server time at successful PUT registration, before reading the JPEG. Matching retries keep the earliest time pair. */
   uploadedAt: string;
   earliestUploadedAt?: string;
   sentAt?: string;
