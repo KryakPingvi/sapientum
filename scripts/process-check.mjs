@@ -431,10 +431,10 @@ async function reserve(replica, token, activityId, teamId, n, game = GAME) {
   return granted.body;
 }
 
-async function upload(copy, granted, body) {
+async function upload(copy, granted, body, page = origins[0]) {
   const response = await fetch(`${intakeOrigins[copy]}/sheets/${encodeURIComponent(granted.sheet.id)}/photo`, {
     method: 'PUT',
-    headers: { Origin: origins[0], Authorization: 'Bearer ' + granted.ticket, 'Content-Type': 'image/jpeg' },
+    headers: { Origin: page, Authorization: 'Bearer ' + granted.ticket, 'Content-Type': 'image/jpeg' },
     body,
     signal: AbortSignal.timeout(10000),
   });
@@ -1033,19 +1033,9 @@ async function delayedPhotosAroundFinish(rep, author, shiftMs) {
       'SELECT uploaded_at FROM intake_photos WHERE sheet_id = $1',
       [before.sheet.id],
     );
-    if (shiftMs > 0) await delay(shiftMs + 1);
     await finishRunActivity(activityId);
-    if (shiftMs < 0) await delay(-shiftMs + 1);
+    await delay(200);
     assert.equal((await upload(1, after, jpeg(2048))).status, 201);
-    const [{ uploaded_at: lateAt }] = await intakeRows('SELECT uploaded_at FROM intake_photos WHERE sheet_id = $1', [
-      after.sheet.id,
-    ]);
-    const {
-      rows: [finish],
-    } = await withTournamentClient((client) =>
-      client.query("SELECT at FROM activity_journal WHERE activity_id = $1 AND to_status = 'finished'", [activityId]),
-    );
-    assert.ok(uploadedAt < finish.at && finish.at < lateAt);
     const pending = await intakeRows('SELECT attempts FROM intake_outbox WHERE sheet_id = ANY($1)', [
       [before.sheet.id, after.sheet.id],
     ]);
@@ -1071,8 +1061,8 @@ async function finishCutoffUsesUploadTimeAndSkewedCopyStopsTakingPhotos(rep, aut
   try {
     const refused = await upload(0, granted, jpeg(2048));
     assert.deepEqual([refused.status, refused.body.code], [503, 'CLOCK_SKEW']);
-    assert.equal((await intakeInternal(0, 'GET', '/internal/deliveries')).body.clock.inSync, false);
-    assert.equal((await intakeInternal(1, 'GET', '/internal/deliveries')).body.clock.inSync, true);
+    assert.equal((await intakeInternal(0, 'GET', '/internal/deliveries')).body.clock.state, 'skewed');
+    assert.equal((await intakeInternal(1, 'GET', '/internal/deliveries')).body.clock.state, 'confirmed');
     assert.equal((await upload(1, granted, jpeg(2048))).status, 201);
     const settled = await sheetState(
       0,
@@ -1196,6 +1186,73 @@ async function slowNetworkNeitherLosesNorRepeatsATimelyPhoto(rep, author) {
   } finally {
     await restartIntakes();
     await Promise.all(proxies.map((proxy) => proxy.close()));
+  }
+}
+
+async function skewHiddenBySlowNetworkDoesNotMoveTheFinish(rep, author) {
+  for (const [index, shiftMs] of [1200, -1200].entries()) {
+    const activityId = await runningGameActivity(author, null, RUN);
+    const before = await reserve(0, rep, activityId, RUN_TEAMS[0], index, RUN);
+    const after = await reserve(0, rep, activityId, RUN_TEAMS[1], index, RUN);
+    const slow = await slowTournament(origins[0], { before: 0, after: 0 });
+    try {
+      await restartIntakes({ DEMO_INTAKE_CLOCK_SHIFT_MS: String(shiftMs), DEMO_TOURNAMENT_URLS: slow.url });
+      const { clock } = (await intakeInternal(0, 'GET', '/internal/deliveries')).body;
+      assert.equal(clock.state, 'uncertain', JSON.stringify(clock));
+      const settled = (sheet) => sheet?.state !== 'awaiting-photo';
+      assert.equal((await upload(0, before, jpeg(2048), slow.url)).status, 201);
+      await finishRunActivity(activityId);
+      await delay(1000);
+      assert.equal((await upload(0, after, jpeg(2048), slow.url)).status, 201);
+      const counted = await sheetState(0, rep, before.sheet.id, settled, 30000, RUN);
+      assert.deepEqual([counted.state, counted.rejectReason], ['submitted', null]);
+      const refused = await sheetState(0, rep, after.sheet.id, settled, 30000, RUN);
+      assert.deepEqual([refused.state, refused.rejectReason], ['rejected', 'activity-finished']);
+    } finally {
+      await restartIntakes();
+      await slow.close();
+    }
+  }
+}
+
+async function answerWithoutDecisionDoesNotSettleAPhoto(rep, author) {
+  const activityId = await runningGameActivity(author, null, RUN);
+  const granted = await reserve(0, rep, activityId, RUN_TEAMS[0], 0, RUN);
+  let asked = 0;
+  const maintenance = createServer((request, response) => {
+    if (request.url.startsWith('/internal/sheets/')) asked++;
+    if (request.url === '/internal/clock') response.end(JSON.stringify({ now: new Date().toISOString() }));
+    else response.writeHead(200, { 'Content-Type': 'text/html' }).end('<title>Maintenance</title>');
+  });
+  await new Promise((resolve) => maintenance.listen(0, '127.0.0.1', resolve));
+  const url = `http://127.0.0.1:${maintenance.address().port}`;
+  const delivery = () =>
+    intakeRows(
+      `SELECT p.state, o.last_error, o.stalled_at FROM intake_photos p LEFT JOIN intake_outbox o ON o.photo_id = p.id
+       WHERE p.sheet_id = $1`,
+      [granted.sheet.id],
+    );
+  try {
+    await restartIntakes({ DEMO_TOURNAMENT_URLS: url });
+    assert.equal((await upload(0, granted, jpeg(2048), url)).status, 201);
+    for (let i = 0; i < 100 && asked < 2; i++) await delay(100);
+    assert.ok(asked >= 2);
+    assert.deepEqual(await delivery(), [
+      {
+        state: 'pending',
+        last_error: 'Tournament service answered 200 without a decision on this sheet.',
+        stalled_at: null,
+      },
+    ]);
+    assert.equal((await sheetState(1, rep, granted.sheet.id, () => true, 0, RUN)).state, 'awaiting-photo');
+    await restartIntakes({ DEMO_TOURNAMENT_URLS: `${url},${origins[1]}` });
+    const sheet = await sheetState(1, rep, granted.sheet.id, (found) => found?.state !== 'awaiting-photo', 30000, RUN);
+    assert.equal(sheet.state, 'submitted');
+    assert.equal((await reviewRows(granted.sheet.id)).length, 1);
+  } finally {
+    await restartIntakes();
+    maintenance.closeAllConnections();
+    await new Promise((resolve) => maintenance.close(resolve));
   }
 }
 
@@ -1687,6 +1744,14 @@ const scenarios = [
   [
     'with equal clocks a timely photo reaches the jury once through a network 1.1 s slow and after the first replica times out',
     () => withSignedIn(['author'], (author) => slowNetworkNeitherLosesNorRepeatsATimelyPhoto(stand.adminToken, author)),
+  ],
+  [
+    'with intake clocks 1.2 s off behind a network 1.1 s slow a photo taken just before the finish counts and one taken a second after it is refused',
+    () => withSignedIn(['author'], (author) => skewHiddenBySlowNetworkDoesNotMoveTheFinish(stand.adminToken, author)),
+  ],
+  [
+    'a maintenance page with status 200 does not settle a photo: it waits and goes to the other replica',
+    () => withSignedIn(['author'], (author) => answerWithoutDecisionDoesNotSettleAPhoto(stand.adminToken, author)),
   ],
   [
     'a lasting 403 from the tournament stops the delivery, keeps the photo and shows the reason until an operator resumes it',

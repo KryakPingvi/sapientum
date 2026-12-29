@@ -1,7 +1,7 @@
 import type { DeliverySummary, PhotoState, SettledPhotoState, UploadedPhotoDto } from '@sapientum/contracts/sheets';
 import type { PostgresDatabase } from '../../../infrastructure/postgres.js';
 import type {
-  DeliveryPolicy,
+  OutboxClaim,
   OutboxEntry,
   PhotoDeliveries,
   PhotoOutbox,
@@ -22,7 +22,7 @@ export class PostgresIntakeStore implements PhotoRepository, PhotoOutbox, PhotoD
     });
   }
 
-  save(photo: { id: string; sheetId: string; bytes: Uint8Array; at: Date }): Promise<SavedPhoto> {
+  save(photo: { id: string; sheetId: string; bytes: Uint8Array; at: Date; earliestAt: Date }): Promise<SavedPhoto> {
     return this.database.transaction(async (sql) => {
       const inserted = await sql.query(
         `INSERT INTO intake_photos (id, sheet_id, bytes, state, uploaded_at) VALUES ($1, $2, $3, 'pending', $4)
@@ -31,8 +31,9 @@ export class PostgresIntakeStore implements PhotoRepository, PhotoOutbox, PhotoD
       );
       if (inserted.rowCount === 1) {
         await sql.query(
-          'INSERT INTO intake_outbox (photo_id, sheet_id, uploaded_at, next_attempt_at) VALUES ($1, $2, $3, $3)',
-          [photo.id, photo.sheetId, photo.at],
+          `INSERT INTO intake_outbox (photo_id, sheet_id, uploaded_at, next_attempt_at, earliest_uploaded_at)
+           VALUES ($1, $2, $3, $3, $4)`,
+          [photo.id, photo.sheetId, photo.at, photo.earliestAt],
         );
         return { photoId: photo.id, sheetId: photo.sheetId, state: 'pending', created: true };
       }
@@ -48,53 +49,66 @@ export class PostgresIntakeStore implements PhotoRepository, PhotoOutbox, PhotoD
     });
   }
 
-  claim(now: Date, policy: DeliveryPolicy): Promise<readonly OutboxEntry[]> {
+  claim(now: Date, limit: number, leaseMs: number): Promise<readonly OutboxEntry[]> {
     return this.database.transaction(async (sql) => {
-      const { rows } = await sql.query<{ photo_id: string; sheet_id: string; uploaded_at: Date; attempts: number }>(
-        `UPDATE intake_outbox o SET attempts = o.attempts + 1,
-           next_attempt_at = $1::timestamptz
-             + least($3::float8, $4::float8 * power(2, least(o.attempts, 20)))
-               * (1 - $5::float8 * random()) * interval '1 millisecond'
+      const { rows } = await sql.query<{
+        photo_id: string;
+        sheet_id: string;
+        uploaded_at: Date;
+        earliest_uploaded_at: Date | null;
+        claim_id: string;
+        attempts: number;
+      }>(
+        `UPDATE intake_outbox o SET attempts = o.attempts + 1, claim_id = gen_random_uuid(), next_attempt_at = $2
          FROM (SELECT photo_id FROM intake_outbox WHERE stalled_at IS NULL AND next_attempt_at <= $1
-               ORDER BY next_attempt_at, photo_id LIMIT $2 FOR UPDATE SKIP LOCKED) due
+               ORDER BY next_attempt_at, photo_id LIMIT $3 FOR UPDATE SKIP LOCKED) due
          WHERE o.photo_id = due.photo_id
-         RETURNING o.photo_id, o.sheet_id, o.uploaded_at, o.attempts`,
-        [now, policy.batch, policy.maxRetryMs, policy.firstRetryMs, policy.jitter],
+         RETURNING o.photo_id, o.sheet_id, o.uploaded_at, o.earliest_uploaded_at, o.claim_id, o.attempts`,
+        [now, new Date(now.getTime() + leaseMs), limit],
       );
       return rows.map((row) => ({
         photoId: row.photo_id,
         sheetId: row.sheet_id,
         uploadedAt: row.uploaded_at,
+        earliestUploadedAt: row.earliest_uploaded_at,
+        claimId: row.claim_id,
         attempts: row.attempts,
       }));
     });
   }
 
-  settle(photoId: string, outcome: SettledPhotoState, at: Date): Promise<void> {
-    return this.database.transaction(async (sql) => {
-      await sql.query("UPDATE intake_photos SET state = $2, settled_at = $3 WHERE id = $1 AND state = 'pending'", [
-        photoId,
-        outcome,
-        at,
-      ]);
-      await sql.query('DELETE FROM intake_outbox WHERE photo_id = $1', [photoId]);
-    });
-  }
-
-  async postpone(photoId: string, error: string): Promise<void> {
-    await this.database.transaction((sql) =>
-      sql.query('UPDATE intake_outbox SET last_error = left($2, 500) WHERE photo_id = $1', [photoId, error]),
+  settle(claim: OutboxClaim, outcome: SettledPhotoState, at: Date): Promise<boolean> {
+    return this.closeClaim(
+      `WITH done AS (DELETE FROM intake_outbox WHERE photo_id = $1 AND claim_id = $2 RETURNING photo_id)
+       UPDATE intake_photos p SET state = $3, settled_at = $4 FROM done WHERE p.id = done.photo_id`,
+      claim,
+      [outcome, at],
     );
   }
 
-  async stall(photoId: string, error: string, at: Date): Promise<void> {
-    await this.database.transaction((sql) =>
-      sql.query('UPDATE intake_outbox SET stalled_at = $3, last_error = left($2, 500) WHERE photo_id = $1', [
-        photoId,
-        error,
-        at,
-      ]),
+  postpone(claim: OutboxClaim, error: string, retryAt: Date): Promise<boolean> {
+    return this.closeClaim(
+      `UPDATE intake_outbox SET claim_id = NULL, last_error = left($3, 500), next_attempt_at = $4
+       WHERE photo_id = $1 AND claim_id = $2`,
+      claim,
+      [error, retryAt],
     );
+  }
+
+  stall(claim: OutboxClaim, error: string, at: Date): Promise<boolean> {
+    return this.closeClaim(
+      `UPDATE intake_outbox SET claim_id = NULL, last_error = left($3, 500), stalled_at = $4
+       WHERE photo_id = $1 AND claim_id = $2`,
+      claim,
+      [error, at],
+    );
+  }
+
+  private async closeClaim(statement: string, claim: OutboxClaim, values: unknown[]): Promise<boolean> {
+    const { rowCount } = await this.database.transaction((sql) =>
+      sql.query(statement, [claim.photoId, claim.claimId, ...values]),
+    );
+    return rowCount === 1;
   }
 
   summary(limit: number): Promise<DeliverySummary> {

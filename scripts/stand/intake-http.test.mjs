@@ -46,7 +46,7 @@ async function serve(t, routes, options = {}) {
 function realRoutes() {
   const repository = memoryPhotos();
   const runtime = { newId: randomUUID, now: () => new Date() };
-  const service = new IntakeService(repository, new JoseIntakeTokens(key, issuer), runtime, { requireInSync() {} });
+  const service = new IntakeService(repository, new JoseIntakeTokens(key, issuer), runtime, { earliest: (at) => at });
   return { repository, routes: createIntakeRoutes(service) };
 }
 

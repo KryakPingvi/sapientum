@@ -48,12 +48,17 @@ export interface RepresentativeSheetList {
 export interface PhotoReadyRequest {
   photoId: string;
   uploadedAt: string;
+  earliestUploadedAt?: string;
+  sentAt?: string;
 }
 
 export interface PhotoReadyResponse {
   readonly sheetId: string;
   readonly state: 'submitted';
 }
+
+export const PHOTO_REFUSAL_CODES = ['SHEET_REJECTED', 'PHOTO_CONFLICT'] as const;
+export type PhotoRefusalCode = (typeof PHOTO_REFUSAL_CODES)[number];
 
 export interface UploadedPhotoDto {
   readonly photoId: string;

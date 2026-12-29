@@ -7,6 +7,7 @@ export const DEFAULT_DELIVERY_POLICY: DeliveryPolicy = {
   firstRetryMs: 2000,
   maxRetryMs: 60_000,
   jitter: 0.25,
+  settleMs: 10_000,
 };
 
 export interface DispatchReport {
@@ -14,8 +15,11 @@ export interface DispatchReport {
   rejected: number;
   failed: number;
   stalled: number;
+  superseded: number;
   errors: string[];
 }
+
+type DeliveryOutcome = SettledPhotoState | 'failed' | 'stalled' | 'superseded';
 
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -30,9 +34,10 @@ export class OutboxDispatcher {
   ) {}
 
   async dispatchOnce(): Promise<DispatchReport> {
-    const entries = await this.outbox.claim(this.clock(), this.policy);
+    const leaseMs = this.tournament.budgetMs + this.policy.settleMs;
+    const entries = await this.outbox.claim(this.clock(), this.policy.batch, leaseMs);
     const outcomes = await Promise.allSettled(entries.map((entry) => this.deliver(entry)));
-    const count = (outcome: string) =>
+    const count = (outcome: DeliveryOutcome) =>
       outcomes.filter((settled) => (settled.status === 'fulfilled' ? settled.value : 'failed') === outcome).length;
     const errors = outcomes.flatMap((settled) => (settled.status === 'rejected' ? [describe(settled.reason)] : []));
     return {
@@ -40,23 +45,29 @@ export class OutboxDispatcher {
       rejected: count('rejected'),
       failed: count('failed'),
       stalled: count('stalled'),
+      superseded: count('superseded'),
       errors,
     };
   }
 
-  private async deliver(entry: OutboxEntry): Promise<SettledPhotoState | 'failed' | 'stalled'> {
+  private async deliver(entry: OutboxEntry): Promise<DeliveryOutcome> {
     let outcome: SettledPhotoState;
     try {
-      outcome = await this.tournament.photoReady(entry.sheetId, entry.photoId, entry.uploadedAt);
+      outcome = await this.tournament.photoReady(entry);
     } catch (error) {
       if (error instanceof DeliveryRefused) {
-        await this.outbox.stall(entry.photoId, describe(error), this.clock());
-        return 'stalled';
+        return (await this.outbox.stall(entry, describe(error), this.clock())) ? 'stalled' : 'superseded';
       }
-      await this.outbox.postpone(entry.photoId, describe(error));
-      return 'failed';
+      return (await this.outbox.postpone(entry, describe(error), this.retryAt(entry.attempts)))
+        ? 'failed'
+        : 'superseded';
     }
-    await this.outbox.settle(entry.photoId, outcome, this.clock());
-    return outcome;
+    return (await this.outbox.settle(entry, outcome, this.clock())) ? outcome : 'superseded';
+  }
+
+  private retryAt(attempts: number): Date {
+    const { firstRetryMs, maxRetryMs, jitter } = this.policy;
+    const pause = Math.min(maxRetryMs, firstRetryMs * 2 ** (attempts - 1)) * (1 - jitter * Math.random());
+    return new Date(this.clock().getTime() + pause);
   }
 }

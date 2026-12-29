@@ -822,7 +822,7 @@ test('internal photo ready route requires the service key, is idempotent and ref
   assert.equal((await queued()).length, 1);
   assert.equal((await internal({ ...base, body: { ...base.body, photoId: 'p2' } })).status, 409);
   const missing = await internal({ ...base, url: '/internal/sheets/missing/photo' });
-  assert.equal(missing.status, 409);
+  assert.equal(missing.status, 404);
   assert.equal((missing.body as { code: string }).code, 'SHEET_NOT_FOUND');
   const other = await service.requestTicket({ ...request, teamId: 'team-b' });
   await blockTeam(database, 'team-b');
@@ -866,6 +866,7 @@ test('storage refuses stale updates and duplicate live blanks and keeps unrelate
   const submitted = stored.receivePhoto({
     photoId: 'p1',
     uploadedAt: runtime.now(),
+    earliestUploadedAt: runtime.now(),
     decidedAt: runtime.now(),
     teamCanPlay: true,
     activityFinishedAt: null,
@@ -890,6 +891,7 @@ test('storage refuses stale updates and duplicate live blanks and keeps unrelate
       stored.receivePhoto({
         photoId: '',
         uploadedAt: runtime.now(),
+        earliestUploadedAt: runtime.now(),
         decidedAt: runtime.now(),
         teamCanPlay: true,
         activityFinishedAt: null,
@@ -917,6 +919,7 @@ test('reservation rejects invalid identifiers and codes before writing anything'
     { sheetId: 's1', photoId: 'p1', uploadedAt: undefined },
     { sheetId: 's1', photoId: 'p1', uploadedAt: '2026-12-03 10:00:00' },
     { sheetId: 's1', photoId: 'p1', uploadedAt: '2026-13-45T10:00:00Z' },
+    { sheetId: 's1', photoId: 'p1', uploadedAt: '2026-12-03T10:00:00.000Z', earliestUploadedAt: null },
   ])
     await assert.rejects(service.photoReady(input), isError('INVALID_INPUT'));
   assert.deepEqual(await sheetRows(), []);

@@ -59,11 +59,20 @@ export class SubmissionService {
     });
   }
 
-  async photoReady(input: { sheetId: unknown; photoId: unknown; uploadedAt: unknown }): Promise<AnswerSheetSnapshot> {
+  async photoReady(input: {
+    sheetId: unknown;
+    photoId: unknown;
+    uploadedAt: unknown;
+    earliestUploadedAt?: unknown;
+  }): Promise<AnswerSheetSnapshot> {
     const { sheetId, photoId } = input;
     requireSheetId(sheetId, 'sheetId');
     requireSheetId(photoId, 'photoId');
     const uploadedAt = requireInstant(input.uploadedAt, 'uploadedAt');
+    const earliestUploadedAt =
+      input.earliestUploadedAt === undefined
+        ? uploadedAt
+        : requireInstant(input.earliestUploadedAt, 'earliestUploadedAt');
     return this.transactions.run(async (context) => {
       const found = await context.sheets.find(sheetId);
       if (!found) throw new SubmissionError('SHEET_NOT_FOUND', 'Sheet does not exist.');
@@ -90,6 +99,7 @@ export class SubmissionService {
       const { sheet, changed } = current.receivePhoto({
         photoId,
         uploadedAt,
+        earliestUploadedAt,
         decidedAt,
         teamCanPlay: canPlay,
         activityFinishedAt,

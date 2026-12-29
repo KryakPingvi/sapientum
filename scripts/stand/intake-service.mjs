@@ -19,7 +19,7 @@ export async function createIntakeService(
   database,
   { sheetKey, issuer, tournamentUrls, serviceKey, clockShiftMs = 0 },
 ) {
-  await migrate(database, ['010-intake.sql', '018-intake-stalled.sql']);
+  await migrate(database, ['010-intake.sql', '018-intake-stalled.sql', '020-intake-claims.sql']);
   const store = new PostgresIntakeStore(database);
   const now = () => new Date(Date.now() + clockShiftMs);
   const client = new TournamentClient(tournamentUrls, serviceKey);
@@ -29,7 +29,7 @@ export async function createIntakeService(
   return {
     routes: createIntakeRoutes(intake),
     internal: createInternalDeliveryRoutes(new DeliveryControl(store, now), clocks, serviceKey),
-    dispatcher: new OutboxDispatcher(store, new HttpTournamentSheets(client), now),
+    dispatcher: new OutboxDispatcher(store, new HttpTournamentSheets(client, now), now),
     clocks,
   };
 }
@@ -39,7 +39,7 @@ export async function runOutbox(dispatcher, signal, pollMs = 500) {
     let claimed = 0;
     try {
       const report = await dispatcher.dispatchOnce();
-      claimed = report.accepted + report.rejected + report.failed + report.stalled;
+      claimed = report.accepted + report.rejected + report.failed + report.stalled + report.superseded;
       if (claimed > 0) console.log(`intake outbox ${JSON.stringify(report)}`);
     } catch (error) {
       console.error('Intake outbox failed:', error.message);
@@ -54,7 +54,7 @@ export async function runClockWatch(clocks, signal, { everyMs = 10_000, untilFir
     await delay(known.readings.length > 0 ? everyMs : untilFirstMs, undefined, { signal }).catch(() => {});
     if (signal.aborted) return;
     const status = await clocks.check();
-    if (status.inSync !== known.inSync) console.warn(`intake clock ${JSON.stringify(status)}`);
+    if (status.state !== known.state) console.warn(`intake clock ${JSON.stringify(status)}`);
     known = status;
   }
 }

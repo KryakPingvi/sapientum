@@ -7,14 +7,23 @@ export interface SavedPhoto extends UploadedPhotoDto {
 
 export interface PhotoRepository {
   findBySheet(sheetId: string): Promise<UploadedPhotoDto | null>;
-  save(photo: { id: string; sheetId: string; bytes: Uint8Array; at: Date }): Promise<SavedPhoto>;
+  save(photo: { id: string; sheetId: string; bytes: Uint8Array; at: Date; earliestAt: Date }): Promise<SavedPhoto>;
   read(photoId: string): Promise<Uint8Array | null>;
 }
 
-export interface OutboxEntry {
+export interface ReadyPhoto {
   readonly photoId: string;
   readonly sheetId: string;
   readonly uploadedAt: Date;
+  readonly earliestUploadedAt: Date | null;
+}
+
+export interface OutboxClaim {
+  readonly photoId: string;
+  readonly claimId: string;
+}
+
+export interface OutboxEntry extends ReadyPhoto, OutboxClaim {
   readonly attempts: number;
 }
 
@@ -23,13 +32,14 @@ export interface DeliveryPolicy {
   readonly firstRetryMs: number;
   readonly maxRetryMs: number;
   readonly jitter: number;
+  readonly settleMs: number;
 }
 
 export interface PhotoOutbox {
-  claim(now: Date, policy: DeliveryPolicy): Promise<readonly OutboxEntry[]>;
-  settle(photoId: string, outcome: SettledPhotoState, at: Date): Promise<void>;
-  postpone(photoId: string, error: string): Promise<void>;
-  stall(photoId: string, error: string, at: Date): Promise<void>;
+  claim(now: Date, limit: number, leaseMs: number): Promise<readonly OutboxEntry[]>;
+  settle(claim: OutboxClaim, outcome: SettledPhotoState, at: Date): Promise<boolean>;
+  postpone(claim: OutboxClaim, error: string, retryAt: Date): Promise<boolean>;
+  stall(claim: OutboxClaim, error: string, at: Date): Promise<boolean>;
 }
 
 export interface PhotoDeliveries {
@@ -38,7 +48,8 @@ export interface PhotoDeliveries {
 }
 
 export interface TournamentSheets {
-  photoReady(sheetId: string, photoId: string, uploadedAt: Date): Promise<SettledPhotoState>;
+  readonly budgetMs: number;
+  photoReady(photo: ReadyPhoto): Promise<SettledPhotoState>;
 }
 
 export interface TournamentClocks {
@@ -46,7 +57,7 @@ export interface TournamentClocks {
 }
 
 export interface UploadClock {
-  requireInSync(): void;
+  earliest(at: Date): Date;
 }
 
 export interface IntakeTokens {

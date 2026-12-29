@@ -143,6 +143,7 @@ export class AnswerSheet {
   receivePhoto(photo: {
     photoId: string;
     uploadedAt: Date;
+    earliestUploadedAt: Date;
     decidedAt: Date;
     teamCanPlay: boolean;
     activityFinishedAt: Date | null;
@@ -163,7 +164,7 @@ export class AnswerSheet {
       return { sheet: this.reject('upload-outside-reservation', decidedAt, photoId), changed: true };
     }
     const finishedAt = photo.activityFinishedAt;
-    if (finishedAt !== null && uploadedAt.getTime() >= finishedAt.getTime()) {
+    if (finishedAt !== null && photo.earliestUploadedAt.getTime() >= finishedAt.getTime()) {
       return { sheet: this.reject('activity-finished', decidedAt, photoId), changed: true };
     }
     if (!photo.teamCanPlay) return { sheet: this.reject('team-not-eligible', decidedAt, photoId), changed: true };
