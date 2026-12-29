@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { databaseClock } from '../../apps/api/dist/src/infrastructure/postgres.js';
 import { migrate } from './database.mjs';
 import { withSessionAuthentication } from '../../apps/api/dist/src/modules/auth/index.js';
 import {
@@ -185,7 +186,7 @@ function sheetsModule(database, sheets) {
     ],
     internal: [
       [/^\/internal\/sheets\//, createInternalSheetRoutes(submissions, sheets.intakeServiceKey)],
-      [/^\/internal\/clock$/, createInternalClockRoute(() => new Date(), sheets.intakeServiceKey)],
+      [/^\/internal\/clock$/, createInternalClockRoute(() => database.read(databaseClock), sheets.intakeServiceKey)],
     ],
   };
 }

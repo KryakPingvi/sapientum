@@ -16,6 +16,7 @@ export class TournamentClient {
   async request(url: string, method: 'GET' | 'POST', body?: unknown): Promise<{ status: number; body: unknown }> {
     const response = await fetch(url, {
       method,
+      redirect: 'manual',
       headers: { 'Content-Type': 'application/json', 'X-Service-Key': this.serviceKey },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       signal: AbortSignal.timeout(this.timeoutMs),

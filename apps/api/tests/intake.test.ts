@@ -760,7 +760,7 @@ test('a lasting 403 stops the delivery, keeps the photo, shows the reason and re
   const clocks = new ClockWatch({ read: async () => [] }, now);
   const operator = createInternalDeliveryRoutes(new DeliveryControl(store), clocks, serviceKey);
   const ask = (method: string, url: string, key: string | null = serviceKey) =>
-    operator({ method, url, serviceKey: key });
+    operator({ method, url, serviceKey: key, drainUploads: () => 1 });
   assert.deepEqual(await ask('GET', '/internal/deliveries'), {
     status: 200,
     body: {
@@ -796,6 +796,9 @@ test('a lasting 403 stops the delivery, keeps the photo, shows the reason and re
   assert.equal((await ask('POST', '/internal/deliveries/resume', 'x'.repeat(40))).status, 403);
   assert.equal((await ask('GET', '/internal/deliveries/resume')).status, 405);
   assert.equal((await ask('GET', '/internal/other')).status, 404);
+  assert.equal((await ask('POST', '/internal/uploads/drain', null)).status, 403);
+  assert.equal((await ask('GET', '/internal/uploads/drain')).status, 405);
+  assert.deepEqual(await ask('POST', '/internal/uploads/drain'), { status: 200, body: { activeUploads: 1 } });
   assert.deepEqual(await ask('POST', '/internal/deliveries/resume'), { status: 200, body: { resumed: 1 } });
   assert.deepEqual(await ask('POST', '/internal/deliveries/resume'), { status: 200, body: { resumed: 0 } });
   const fixed = new OutboxDispatcher(store, sheetsVia([tournament.url]));
@@ -809,6 +812,41 @@ test('a lasting 403 stops the delivery, keeps the photo, shows the reason and re
     status: 200,
     body: { photoId: uploaded.photoId, sheetId: sheet.id, state: 'accepted' },
   });
+});
+
+test('redirects are never followed and retry automatically until a replica accepts the photo', async (t) => {
+  const { upload, store, tick, reserve, replica, tournamentDb } = await deliveryWorld(t);
+  const { sheet, ticket } = await reserve('team-a', '+2/1');
+  await upload(sheet.id, jpeg(), ticket);
+  let redirects = 0;
+  let followed = 0;
+  const redirect = async (status: number) => {
+    const server = await serve((request, response) => {
+      if (request.url === '/maintenance') {
+        followed++;
+        response.writeHead(404).end();
+        return;
+      }
+      redirects++;
+      response.writeHead(status, { Location: '/maintenance' }).end();
+    });
+    t.after(server.close);
+    return server.url;
+  };
+  const first = await redirect(302);
+  const second = await redirect(307);
+  assert.deepEqual(await dispatch(store, sheetsVia([first, second])), report({ failed: 1 }));
+  assert.deepEqual(await store.summary(10), { waiting: 1, stalled: 0, items: [] });
+  assert.equal(redirects, 2);
+  tick(DEFAULT_DELIVERY_POLICY.firstRetryMs);
+  const healthy = await replica();
+  assert.deepEqual(await dispatch(store, sheetsVia([first, healthy.url])), report({ accepted: 1 }));
+  assert.equal(redirects, 3);
+  assert.equal(followed, 0);
+  assert.deepEqual(
+    (await reviewItems(tournamentDb.database)).map((item) => item.sheetId),
+    [sheet.id],
+  );
 });
 
 test('only a refusal of every replica stops the delivery, and a working or restarting replica still gets the photo', async (t) => {

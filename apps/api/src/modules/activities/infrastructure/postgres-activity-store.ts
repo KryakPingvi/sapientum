@@ -165,10 +165,12 @@ interface JournalRow {
 class PostgresActivityJournal implements ActivityJournal {
   constructor(private readonly sql: SqlClient) {}
 
-  async append(activityId: string, entry: ActivityTransitionDto): Promise<void> {
+  async append(activityId: string, entry: Omit<ActivityTransitionDto, 'at'>): Promise<void> {
     await this.sql.query(
-      'INSERT INTO activity_journal (activity_id, actor_id, at, from_status, to_status) VALUES ($1, $2, $3, $4, $5)',
-      [activityId, entry.actorId, entry.at, entry.from, entry.to],
+      // Use the same clock as /internal/clock, after acquiring the activity lock.
+      `INSERT INTO activity_journal (activity_id, actor_id, at, from_status, to_status)
+       VALUES ($1, $2, clock_timestamp(), $3, $4)`,
+      [activityId, entry.actorId, entry.from, entry.to],
     );
   }
 

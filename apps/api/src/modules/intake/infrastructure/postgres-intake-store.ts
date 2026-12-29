@@ -1,5 +1,5 @@
 import type { DeliverySummary, PhotoState, SettledPhotoState, UploadedPhotoDto } from '@sapientum/contracts/sheets';
-import type { PostgresDatabase, SqlClient } from '../../../infrastructure/postgres.js';
+import { databaseClock, type PostgresDatabase, type SqlClient } from '../../../infrastructure/postgres.js';
 import type {
   OutboxClaim,
   OutboxEntry,
@@ -11,11 +11,6 @@ import type {
 
 const PHOTO_BY_SHEET = `SELECT p.id, CASE WHEN o.stalled_at IS NULL THEN p.state ELSE 'stalled' END AS state
   FROM intake_photos p LEFT JOIN intake_outbox o ON o.photo_id = p.id WHERE p.sheet_id = $1`;
-
-async function databaseClock(sql: SqlClient): Promise<Date> {
-  const { rows } = await sql.query<{ now: Date }>('SELECT clock_timestamp() AS now');
-  return rows[0]!.now;
-}
 
 export class PostgresIntakeStore implements PhotoRepository, PhotoOutbox, PhotoDeliveries {
   constructor(

@@ -2,6 +2,11 @@ import pg from 'pg';
 
 export type SqlClient = Pick<pg.PoolClient, 'query'>;
 
+export async function databaseClock(sql: SqlClient): Promise<Date> {
+  const { rows } = await sql.query<{ now: Date }>('SELECT clock_timestamp() AS now');
+  return rows[0]!.now;
+}
+
 export class PostgresDatabase {
   private readonly pool: pg.Pool;
 
