@@ -28,8 +28,8 @@ export async function createIntakeService(
   const intake = new IntakeService(store, new JoseIntakeTokens(sheetKey, issuer), { newId: randomUUID, now }, clocks);
   return {
     routes: createIntakeRoutes(intake),
-    internal: createInternalDeliveryRoutes(new DeliveryControl(store, now), clocks, serviceKey),
-    dispatcher: new OutboxDispatcher(store, new HttpTournamentSheets(client, now), now),
+    internal: createInternalDeliveryRoutes(new DeliveryControl(store), clocks, serviceKey),
+    dispatcher: new OutboxDispatcher(store, new HttpTournamentSheets(client, now)),
     clocks,
   };
 }

@@ -828,7 +828,7 @@ test('internal photo ready route requires the service key, is idempotent and ref
   await blockTeam(database, 'team-b');
   assert.deepEqual(await internal({ ...base, url: `/internal/sheets/${other.sheet.id}/photo` }), {
     status: 409,
-    body: { code: 'SHEET_REJECTED', reason: 'team-not-eligible' },
+    body: { code: 'SHEET_REJECTED', sheetId: other.sheet.id, reason: 'team-not-eligible' },
   });
   for (const body of [undefined, null, [], {}, { photoId: '' }, { photoId: 5 }])
     assert.equal((await internal({ ...base, body })).status, 400);

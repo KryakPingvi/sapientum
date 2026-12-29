@@ -36,15 +36,15 @@ export interface DeliveryPolicy {
 }
 
 export interface PhotoOutbox {
-  claim(now: Date, limit: number, leaseMs: number): Promise<readonly OutboxEntry[]>;
-  settle(claim: OutboxClaim, outcome: SettledPhotoState, at: Date): Promise<boolean>;
-  postpone(claim: OutboxClaim, error: string, retryAt: Date): Promise<boolean>;
-  stall(claim: OutboxClaim, error: string, at: Date): Promise<boolean>;
+  claim(limit: number, leaseMs: number): Promise<readonly OutboxEntry[]>;
+  settle(claim: OutboxClaim, outcome: SettledPhotoState): Promise<boolean>;
+  postpone(claim: OutboxClaim, error: string, pauseMs: number): Promise<boolean>;
+  stall(claim: OutboxClaim, error: string): Promise<boolean>;
 }
 
 export interface PhotoDeliveries {
   summary(limit: number): Promise<DeliverySummary>;
-  resume(at: Date): Promise<number>;
+  resume(): Promise<number>;
 }
 
 export interface TournamentSheets {

@@ -3,6 +3,7 @@ export type SnapshotBuild<T> = (versionRead: (version: number) => void) => Promi
 class SnapshotEntry<T> {
   readonly value: Promise<T>;
   versionKnown: Promise<void> | null;
+  ready = false;
 
   constructor(
     public version: number,
@@ -18,10 +19,13 @@ class SnapshotEntry<T> {
       this.versionKnown = null;
       release();
     });
-    this.value.catch(() => {
-      forget(this);
-      release();
-    });
+    this.value.then(
+      () => (this.ready = true),
+      () => {
+        forget(this);
+        release();
+      },
+    );
   }
 }
 
@@ -43,7 +47,15 @@ export class SnapshotCache<T> {
     }
     this.entries.delete(key);
     this.entries.set(key, entry);
-    if (this.entries.size > this.limit) this.entries.delete(this.entries.keys().next().value!);
-    return entry.value;
+    const result = await entry.value;
+    this.evict();
+    return result;
+  }
+
+  private evict(): void {
+    for (const [key, { ready }] of this.entries) {
+      if (this.entries.size <= this.limit) return;
+      if (ready) this.entries.delete(key);
+    }
   }
 }

@@ -29,13 +29,12 @@ export class OutboxDispatcher {
   constructor(
     private readonly outbox: PhotoOutbox,
     private readonly tournament: TournamentSheets,
-    private readonly clock: () => Date,
     private readonly policy: DeliveryPolicy = DEFAULT_DELIVERY_POLICY,
   ) {}
 
   async dispatchOnce(): Promise<DispatchReport> {
     const leaseMs = this.tournament.budgetMs + this.policy.settleMs;
-    const entries = await this.outbox.claim(this.clock(), this.policy.batch, leaseMs);
+    const entries = await this.outbox.claim(this.policy.batch, leaseMs);
     const outcomes = await Promise.allSettled(entries.map((entry) => this.deliver(entry)));
     const count = (outcome: DeliveryOutcome) =>
       outcomes.filter((settled) => (settled.status === 'fulfilled' ? settled.value : 'failed') === outcome).length;
@@ -56,18 +55,17 @@ export class OutboxDispatcher {
       outcome = await this.tournament.photoReady(entry);
     } catch (error) {
       if (error instanceof DeliveryRefused) {
-        return (await this.outbox.stall(entry, describe(error), this.clock())) ? 'stalled' : 'superseded';
+        return (await this.outbox.stall(entry, describe(error))) ? 'stalled' : 'superseded';
       }
-      return (await this.outbox.postpone(entry, describe(error), this.retryAt(entry.attempts)))
+      return (await this.outbox.postpone(entry, describe(error), this.pauseMs(entry.attempts)))
         ? 'failed'
         : 'superseded';
     }
-    return (await this.outbox.settle(entry, outcome, this.clock())) ? outcome : 'superseded';
+    return (await this.outbox.settle(entry, outcome)) ? outcome : 'superseded';
   }
 
-  private retryAt(attempts: number): Date {
+  private pauseMs(attempts: number): number {
     const { firstRetryMs, maxRetryMs, jitter } = this.policy;
-    const pause = Math.min(maxRetryMs, firstRetryMs * 2 ** (attempts - 1)) * (1 - jitter * Math.random());
-    return new Date(this.clock().getTime() + pause);
+    return Math.min(maxRetryMs, firstRetryMs * 2 ** (attempts - 1)) * (1 - jitter * Math.random());
   }
 }

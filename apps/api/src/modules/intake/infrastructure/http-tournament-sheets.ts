@@ -52,7 +52,7 @@ export class HttpTournamentSheets implements TournamentSheets {
     const outcome = decision(answer, photo.sheetId);
     if (outcome) return outcome;
     const message = `Tournament service answered ${[answer.status, errorCode(answer.body)].filter(Boolean).join(' ')}`;
-    if (answer.status === 200 || answer.status === 409) throw new Error(`${message} without a decision on this sheet.`);
+    if (answer.status < 400 || answer.status === 409) throw new Error(`${message} without a decision on this sheet.`);
     if (answer.status >= 500 || TEMPORARY.includes(answer.status)) throw new Error(`${message}.`);
     throw new DeliveryRefused(`${message}.`);
   }
@@ -61,7 +61,8 @@ export class HttpTournamentSheets implements TournamentSheets {
 function decision({ status, body }: Answer, sheetId: string): SettledPhotoState | null {
   const { sheetId: answered, state } = (body ?? {}) as Partial<PhotoReadyResponse>;
   if (status === 200 && answered === sheetId && state === 'submitted') return 'accepted';
-  if (status === 409 && PHOTO_REFUSAL_CODES.includes(errorCode(body) as PhotoRefusalCode)) return 'rejected';
+  const refused = status === 409 && PHOTO_REFUSAL_CODES.includes(errorCode(body) as PhotoRefusalCode);
+  if (refused && (answered === undefined || answered === sheetId)) return 'rejected';
   return null;
 }
 

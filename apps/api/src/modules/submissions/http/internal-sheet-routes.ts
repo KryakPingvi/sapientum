@@ -32,7 +32,7 @@ export function createInternalSheetRoutes(service: SubmissionService, serviceKey
         earliestUploadedAt: fields.earliestUploadedAt,
       });
       if (sheet.state === 'submitted') return { status: 200, body: { sheetId: sheet.id, state: sheet.state } };
-      return { status: 409, body: { code: 'SHEET_REJECTED', reason: sheet.rejectReason } };
+      return { status: 409, body: { code: 'SHEET_REJECTED', sheetId: sheet.id, reason: sheet.rejectReason } };
     } catch (error) {
       if (error instanceof SubmissionError) {
         const status = error.code === 'SHEET_CHANGED' ? 503 : SUBMISSION_ERROR_STATUS[error.code];

@@ -913,6 +913,27 @@ test('a snapshot cache keeps the most recently read tables only, serves a newer 
   assert.deepEqual(built.slice(4), ['d1', 'd3']);
 });
 
+test('a table still being built is not pushed out of the cache by other tables', async () => {
+  const cache = new SnapshotCache<string>(1);
+  const slow = gate();
+  let builds = 0;
+  const table = () =>
+    cache.get('table', 1, async (versionRead) => {
+      builds++;
+      versionRead(1);
+      await slow.opened;
+      return 'table';
+    });
+  const other = (key: string) => cache.get(key, 1, async () => key);
+  const first = table();
+  await other('b');
+  await other('c');
+  const second = table();
+  slow.open();
+  assert.deepEqual(await Promise.all([first, second]), ['table', 'table']);
+  assert.equal(builds, 1);
+});
+
 test('requests for a newer version wait for the running build to name its version, then share it or start one build together', async () => {
   const cache = new SnapshotCache<string>();
   const builds: { name: (version: number) => void; finish: (value: string) => void; fail: () => void }[] = [];

@@ -23,7 +23,7 @@ export class ClockWatch implements UploadClock {
 
   async check(): Promise<ClockStatus> {
     const readings = await this.tournament.read(this.clock);
-    if (readings.length > 0) this.readings = readings;
+    if (readings.length > 0 || clockState(this.readings) !== 'skewed') this.readings = readings;
     return this.status();
   }
 

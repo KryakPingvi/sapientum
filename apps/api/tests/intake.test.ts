@@ -71,8 +71,8 @@ const report = (counts: Partial<DispatchReport> = {}): DispatchReport => ({
   errors: [],
   ...counts,
 });
-const dispatch = (outbox: PhotoOutbox, tournament: TournamentSheets, now: () => Date) =>
-  new OutboxDispatcher(outbox, tournament, now).dispatchOnce();
+const dispatch = (outbox: PhotoOutbox, tournament: TournamentSheets) =>
+  new OutboxDispatcher(outbox, tournament).dispatchOnce();
 const isError = (code: IntakeError['code']) => (error: unknown) => error instanceof IntakeError && error.code === code;
 
 async function* chunks(bytes: Uint8Array, size = 64 * 1024) {
@@ -106,7 +106,7 @@ async function intakeFixture(t: TestContext) {
   const now = () => new Date(clock.now);
   const runtime = { newId: randomUUID, now };
   const tokens = new JoseIntakeTokens(key, issuer);
-  const store = new PostgresIntakeStore(database);
+  const store = new PostgresIntakeStore(database, async () => now());
   const service = new IntakeService(store, tokens, runtime, inSync);
   const routes = createIntakeRoutes(service);
   const tickets = new JoseUploadTickets(key, issuer);
@@ -165,7 +165,7 @@ test('upload stores one JPEG per ticket together with its outbox row, answers a 
     { photo_id: photo.photoId, sheet_id: 'sheet-1', attempts: 0 },
   ]);
   const copies = [0, 1].map(() =>
-    createIntakeRoutes(new IntakeService(new PostgresIntakeStore(open()), tokens, runtime, inSync)),
+    createIntakeRoutes(new IntakeService(new PostgresIntakeStore(open(), async () => now()), tokens, runtime, inSync)),
   );
   const ticket = await ticketFor('sheet-2');
   const both = await Promise.all(
@@ -341,7 +341,10 @@ test('two dispatcher copies deliver every outbox row at least once and the tourn
   });
   const copies = [0, 1].map(
     () =>
-      new OutboxDispatcher(new PostgresIntakeStore(open()), tournament, now, { ...DEFAULT_DELIVERY_POLICY, batch: 8 }),
+      new OutboxDispatcher(new PostgresIntakeStore(open(), async () => now()), tournament, {
+        ...DEFAULT_DELIVERY_POLICY,
+        batch: 8,
+      }),
   );
   const reports = [];
   for (let round = 0; round < 3; round++)
@@ -362,7 +365,7 @@ test('a dispatcher skips an outbox row locked by another copy instead of waiting
   await upload('locked');
   await upload('free');
   const { calls, tournament } = recordingTournament(async () => 'accepted');
-  const dispatcher = new OutboxDispatcher(new PostgresIntakeStore(open()), tournament, now);
+  const dispatcher = new OutboxDispatcher(new PostgresIntakeStore(open(), async () => now()), tournament);
   const holder = open({ max: 1 });
   const locked = deferred();
   const release = deferred();
@@ -398,7 +401,7 @@ test('tournament outage keeps the photo and retries it with a growing, capped de
     if (down) throw new Error('connect ECONNREFUSED');
     return 'accepted';
   });
-  const dispatcher = new OutboxDispatcher(store, tournament, now, { ...DEFAULT_DELIVERY_POLICY, jitter: 0 });
+  const dispatcher = new OutboxDispatcher(store, tournament, { ...DEFAULT_DELIVERY_POLICY, jitter: 0 });
   const due = async () =>
     (await query<{ attempts: number; next_attempt_at: Date; last_error: string }>('SELECT * FROM intake_outbox'))[0]!;
   const delays: number[] = [];
@@ -424,7 +427,7 @@ test('tournament outage keeps the photo and retries it with a growing, capped de
     },
   };
   tick(60_000);
-  await new OutboxDispatcher(store, nonError, now).dispatchOnce();
+  await new OutboxDispatcher(store, nonError).dispatchOnce();
   assert.equal((await due()).last_error, 'socket hang up');
   assert.deepEqual(await query<{ state: string }>('SELECT state FROM intake_photos'), [{ state: 'pending' }]);
   down = false;
@@ -443,7 +446,7 @@ test('retry delays are spread below the capped exponential delay, also after tho
   const { tournament } = recordingTournament(async () => {
     throw new Error('connect ECONNREFUSED');
   });
-  const dispatcher = new OutboxDispatcher(store, tournament, now, { ...DEFAULT_DELIVERY_POLICY, batch: 40 });
+  const dispatcher = new OutboxDispatcher(store, tournament, { ...DEFAULT_DELIVERY_POLICY, batch: 40 });
   const delays = async () =>
     (await query<{ next_attempt_at: Date }>('SELECT next_attempt_at FROM intake_outbox')).map(
       (row) => row.next_attempt_at.getTime() - clock.now.getTime(),
@@ -475,13 +478,13 @@ test('one failing settlement does not abort the other deliveries of the batch', 
     claim: store.claim.bind(store),
     postpone: store.postpone.bind(store),
     stall: store.stall.bind(store),
-    settle: async (claim: OutboxClaim, outcome: 'accepted' | 'rejected', at: Date) => {
+    settle: async (claim: OutboxClaim, outcome: 'accepted' | 'rejected') => {
       if (claim.photoId === ids.broken) throw new Error('connection terminated');
-      return store.settle(claim, outcome, at);
+      return store.settle(claim, outcome);
     },
   };
   assert.deepEqual(
-    await new OutboxDispatcher(outbox, tournament, now).dispatchOnce(),
+    await new OutboxDispatcher(outbox, tournament).dispatchOnce(),
     report({ accepted: 1, failed: 1, errors: ['connection terminated'] }),
   );
   assert.deepEqual(
@@ -494,14 +497,14 @@ test('a tournament refusal marks the photo rejected, stops retrying and keeps th
   const { upload, store, now, query, tick } = await intakeFixture(t);
   await upload('refused');
   const { calls, tournament } = recordingTournament(async () => 'rejected');
-  const dispatcher = new OutboxDispatcher(store, tournament, now);
+  const dispatcher = new OutboxDispatcher(store, tournament);
   assert.deepEqual(await dispatcher.dispatchOnce(), report({ rejected: 1 }));
   tick(120_000);
   assert.deepEqual(await dispatcher.dispatchOnce(), report());
   assert.equal(calls.length, 1);
   assert.deepEqual(await query<{ state: string }>('SELECT state FROM intake_photos'), [{ state: 'rejected' }]);
   const [{ id: photoId }] = (await query<{ id: string }>('SELECT id FROM intake_photos')) as [{ id: string }];
-  assert.equal(await store.settle({ photoId, claimId: randomUUID() }, 'accepted', now()), false);
+  assert.equal(await store.settle({ photoId, claimId: randomUUID() }, 'accepted'), false);
   assert.deepEqual(await query<{ state: string }>('SELECT state FROM intake_photos'), [{ state: 'rejected' }]);
 });
 
@@ -622,7 +625,7 @@ test('photo delivery reaches the tournament over HTTP, moves to the next replica
   assert.equal((await upload(accepted.sheet.id, jpeg(), accepted.ticket)).status, 201);
   assert.equal((await upload(refused.sheet.id, jpeg(), refused.ticket)).status, 201);
 
-  const deliver = (client: TournamentSheets) => new OutboxDispatcher(store, client, now).dispatchOnce();
+  const deliver = (client: TournamentSheets) => new OutboxDispatcher(store, client).dispatchOnce();
   const retryNow = () => query('UPDATE intake_outbox SET next_attempt_at = $1', [now()]);
   const down = await serve(() => {});
   await down.close();
@@ -696,7 +699,7 @@ test('with equal clocks a photo taken before the finish counts once when the tou
   await finishActivity(tournamentDb.database, 'a1', now());
   tick(60_000);
   const slow = await world.replica({ before: 1100 });
-  const sent = await new OutboxDispatcher(store, sheetsVia([slow.url]), now).dispatchOnce();
+  const sent = await new OutboxDispatcher(store, sheetsVia([slow.url])).dispatchOnce();
   assert.deepEqual(sent, report({ accepted: 2 }));
   assert.deepEqual(
     (await reviewItems(tournamentDb.database)).map((item) => [item.sheetId, item.submittedAt]).sort(),
@@ -713,7 +716,7 @@ test('a photo is queued for the jury once when the first replica times out befor
     const { sheet, ticket } = await reserve('team-a', `+2/${index + 1}`, `3-${index + 1}`);
     await upload(sheet.id, jpeg(), ticket);
     const first = await world.replica(slowness);
-    const sent = await new OutboxDispatcher(store, sheetsVia([first.url, healthy.url], 300), now).dispatchOnce();
+    const sent = await new OutboxDispatcher(store, sheetsVia([first.url, healthy.url], 300)).dispatchOnce();
     assert.deepEqual(sent, report({ accepted: 1 }));
     assert.equal(first.answered.length, 1);
     await Promise.all(first.answered);
@@ -730,7 +733,7 @@ test('a tournament that answers 503 and then 200 gets the photo without anyone s
     response.writeHead(answers.shift()!).end(submitted('sheet-1'));
   });
   t.after(server.close);
-  const dispatcher = new OutboxDispatcher(store, sheetsVia([server.url]), now);
+  const dispatcher = new OutboxDispatcher(store, sheetsVia([server.url]));
   assert.equal((await dispatcher.dispatchOnce()).failed, 1);
   assert.deepEqual(await store.summary(10), { waiting: 1, stalled: 0, items: [] });
   tick(2000);
@@ -747,7 +750,7 @@ test('a lasting 403 stops the delivery, keeps the photo, shows the reason and re
   const uploadedAt = now().toISOString();
   tick();
   const tournament = await world.replica();
-  const wrongKey = new OutboxDispatcher(store, sheetsVia([tournament.url], 1500, 'w'.repeat(40)), now);
+  const wrongKey = new OutboxDispatcher(store, sheetsVia([tournament.url], 1500, 'w'.repeat(40)));
   assert.deepEqual(await wrongKey.dispatchOnce(), report({ stalled: 1 }));
   const stalledAt = now().toISOString();
   tick(24 * 60 * 60 * 1000);
@@ -755,7 +758,7 @@ test('a lasting 403 stops the delivery, keeps the photo, shows the reason and re
   assert.equal(tournament.answered.length, 1);
 
   const clocks = new ClockWatch({ read: async () => [] }, now);
-  const operator = createInternalDeliveryRoutes(new DeliveryControl(store, now), clocks, serviceKey);
+  const operator = createInternalDeliveryRoutes(new DeliveryControl(store), clocks, serviceKey);
   const ask = (method: string, url: string, key: string | null = serviceKey) =>
     operator({ method, url, serviceKey: key });
   assert.deepEqual(await ask('GET', '/internal/deliveries'), {
@@ -795,7 +798,7 @@ test('a lasting 403 stops the delivery, keeps the photo, shows the reason and re
   assert.equal((await ask('GET', '/internal/other')).status, 404);
   assert.deepEqual(await ask('POST', '/internal/deliveries/resume'), { status: 200, body: { resumed: 1 } });
   assert.deepEqual(await ask('POST', '/internal/deliveries/resume'), { status: 200, body: { resumed: 0 } });
-  const fixed = new OutboxDispatcher(store, sheetsVia([tournament.url]), now);
+  const fixed = new OutboxDispatcher(store, sheetsVia([tournament.url]));
   assert.equal((await fixed.dispatchOnce()).accepted, 1);
   assert.deepEqual(await query('SELECT * FROM intake_outbox'), []);
   assert.deepEqual(
@@ -819,10 +822,10 @@ test('only a refusal of every replica stops the delivery, and a working or resta
   const down = await serve(() => {});
   await down.close();
   const send = (...urls: string[]) => sheetsVia(urls).photoReady(ready('sheet-1'));
-  for (const status of [408, 429, 500, 503])
+  for (const status of [204, 408, 429, 500, 503])
     await assert.rejects(send(await replica(status)), (error) => !(error instanceof DeliveryRefused));
-  for (const status of [204, 400, 401, 403, 404, 405])
-    await assert.rejects(send(await replica(status, status === 204 ? '' : '{"code":7}')), {
+  for (const status of [400, 401, 403, 404, 405])
+    await assert.rejects(send(await replica(status, '{"code":7}')), {
       name: 'DeliveryRefused',
       message: `Tournament service answered ${status}.`,
     });
@@ -898,7 +901,9 @@ test('the clock check runs apart from deliveries and is not misled by a slow net
   assert.equal(unread.seen.chunks, 0);
   expect({}, { status: 503 });
   assert.equal((await copy.check()).state, 'confirmed');
-  assert.equal((await copy.check()).state, 'confirmed');
+  assert.deepEqual(copy.earliest(now()), now());
+  assert.equal((await copy.check()).state, 'uncertain');
+  assert.deepEqual(copy.earliest(now()), new Date(now().getTime() - 1000));
   assert.equal((await put()).status, 201);
 });
 
@@ -931,12 +936,18 @@ test('a 200 or 409 without a decision on this sheet leaves the photo in the queu
     { status: 200, body: JSON.stringify({ sheetId, state: 'rejected' }) },
     { status: 409, body: page },
     { status: 409, body: JSON.stringify({ code: 'CONFLICT' }) },
+    { status: 409, body: JSON.stringify({ code: 'SHEET_REJECTED', sheetId: 'another-sheet' }) },
+    { status: 409, body: JSON.stringify({ code: 'PHOTO_CONFLICT', sheetId: 'another-sheet' }) },
+    { status: 202, body: submitted(sheetId) },
+    { status: 204, body: '' },
   ];
-  for (let index = 0; index < cases('').length; index++) {
-    const { sheet, ticket } = await reserve('team-a', index < 6 ? `+2/${index + 1}` : '+3/1', `3-${index + 1}`);
+  const blanks = ['+2/1', '+2/2', '+2/3', '+2/4', '+2/5', '+2/6', '+3/1', '+3/2', '+3/3', '+3/4', '+4/1'];
+  assert.equal(blanks.length, cases('').length);
+  for (const [index, blank] of blanks.entries()) {
+    const { sheet, ticket } = await reserve('team-a', blank, index < 8 ? `3-${index + 1}` : `4-${index - 7}`);
     answer = cases(sheet.id)[index]!;
     await upload(sheet.id, jpeg(), ticket);
-    assert.deepEqual(await dispatch(store, sheetsVia([broken.url]), now), report({ failed: 1 }));
+    assert.deepEqual(await dispatch(store, sheetsVia([broken.url])), report({ failed: 1 }));
     const [row] = await query<{ last_error: string; stalled_at: Date | null; state: string }>(
       'SELECT o.last_error, o.stalled_at, p.state FROM intake_outbox o JOIN intake_photos p ON p.id = o.photo_id',
     );
@@ -947,7 +958,7 @@ test('a 200 or 409 without a decision on this sheet leaves the photo in the queu
       [],
     );
     tick(2000);
-    assert.deepEqual(await dispatch(store, sheetsVia([broken.url, tournament.url]), now), report({ accepted: 1 }));
+    assert.deepEqual(await dispatch(store, sheetsVia([broken.url, tournament.url])), report({ accepted: 1 }));
     assert.equal((await reviewItems(tournamentDb.database)).filter((item) => item.sheetId === sheet.id).length, 1);
   }
 });
@@ -964,12 +975,12 @@ test('only a decision on the sheet settles the photo: another photo on it is a r
     name: 'DeliveryRefused',
     message: 'Tournament service answered 404 SHEET_NOT_FOUND.',
   });
-  assert.deepEqual(await dispatch(store, sheetsVia([foreign.url]), now), report({ stalled: 1 }));
+  assert.deepEqual(await dispatch(store, sheetsVia([foreign.url])), report({ stalled: 1 }));
   assert.deepEqual(await query('SELECT state FROM intake_photos'), [{ state: 'pending' }]);
-  await store.resume(now());
+  await store.resume();
   tick();
   const both = sheetsVia([foreign.url, tournament.url]);
-  assert.deepEqual(await dispatch(store, both, now), report({ accepted: 1 }));
+  assert.deepEqual(await dispatch(store, both), report({ accepted: 1 }));
   assert.equal(await both.photoReady(ready(sheet.id, 'another-photo', now())), 'rejected');
 });
 
@@ -992,12 +1003,12 @@ test('an attempt that ends after a newer one changes nothing, and the photo arri
         return finish();
       },
     };
-    const first = dispatch(new PostgresIntakeStore(open({ max: 1 })), slow, now);
+    const first = dispatch(new PostgresIntakeStore(open({ max: 1 }), async () => now()), slow);
     await started.promise;
     tick(3000 + DEFAULT_DELIVERY_POLICY.settleMs);
-    const second = new PostgresIntakeStore(open({ max: 1 }));
+    const second = new PostgresIntakeStore(open({ max: 1 }), async () => now());
     const busy = recordingTournament(() => Promise.reject(new Error('Tournament service answered 503.')));
-    assert.deepEqual(await dispatch(second, busy.tournament, now), report({ failed: 1 }));
+    assert.deepEqual(await dispatch(second, busy.tournament), report({ failed: 1 }));
     const row = () => query('SELECT * FROM intake_outbox');
     const waiting = await row();
     release.resolve();
@@ -1006,7 +1017,7 @@ test('an attempt that ends after a newer one changes nothing, and the photo arri
     assert.deepEqual(await second.summary(10), { waiting: 1, stalled: 0, items: [] });
     tick(4000);
     const { tournament } = recordingTournament(async () => 'accepted');
-    assert.deepEqual(await dispatch(second, tournament, now), report({ accepted: 1 }));
+    assert.deepEqual(await dispatch(second, tournament), report({ accepted: 1 }));
     assert.deepEqual(await query('SELECT state FROM intake_photos WHERE sheet_id = $1', [name]), [
       { state: 'accepted' },
     ]);
@@ -1037,19 +1048,38 @@ test('no other copy takes a photo while an attempt may still be running, and a c
       return entries;
     },
   };
-  void dispatch(outbox, hanging, now);
+  void dispatch(outbox, hanging);
   await started.promise;
-  const other = new PostgresIntakeStore(open());
+  const other = new PostgresIntakeStore(open(), async () => now());
   tick(budgetMs + DEFAULT_DELIVERY_POLICY.settleMs - 1);
-  assert.deepEqual(await other.claim(now(), 4, 1000), []);
+  assert.deepEqual(await other.claim(4, 1000), []);
   tick(1);
-  const [taken] = await other.claim(now(), 4, 1000);
+  const [taken] = await other.claim(4, 1000);
   assert.equal(taken!.photoId, crashed[0]!.photoId);
-  assert.equal(await store.stall(crashed[0]!, 'late', now()), false);
-  assert.equal(await store.postpone(crashed[0]!, 'late', now()), false);
-  assert.equal(await store.settle(crashed[0]!, 'rejected', now()), false);
-  assert.equal(await other.settle(taken!, 'accepted', now()), true);
+  assert.equal(await store.stall(crashed[0]!, 'late'), false);
+  assert.equal(await store.postpone(crashed[0]!, 'late', 0), false);
+  assert.equal(await store.settle(crashed[0]!, 'rejected'), false);
+  assert.equal(await other.settle(taken!, 'accepted'), true);
   assert.deepEqual(await query('SELECT state FROM intake_photos'), [{ state: 'accepted' }]);
+});
+
+test('the queue runs on the clock of its database, whatever the clocks of the intake copies show', async (t) => {
+  const { open, query } = await intakeFixture(t);
+  const store = new PostgresIntakeStore(open());
+  const ahead = new Date(Date.now() + 15 * 60_000);
+  await store.save({ id: 'photo-1', sheetId: 'sheet-1', bytes: jpeg(), at: ahead, earliestAt: ahead });
+  const due = async () =>
+    (
+      await query<{ ms: number }>(
+        'SELECT extract(epoch FROM next_attempt_at - clock_timestamp())::float8 * 1000 AS ms FROM intake_outbox',
+      )
+    )[0]!.ms;
+  const [first] = await store.claim(4, 60_000);
+  assert.equal(first!.photoId, 'photo-1');
+  assert.ok((await due()) > 50_000 && (await due()) <= 60_000);
+  assert.deepEqual(await new PostgresIntakeStore(open()).claim(4, 60_000), []);
+  assert.equal(await store.postpone(first!, 'busy', 30_000), true);
+  assert.ok((await due()) > 20_000 && (await due()) <= 30_000);
 });
 
 test('near the finish a photo is refused only when it started after the finish for sure, whatever the clock skew and the delay', async (t) => {
@@ -1111,7 +1141,7 @@ test('near the finish a photo is refused only when it started after the finish f
   clock.now = new Date(finishAt.getTime() + 10_000);
   const tournament = await world.replica();
   while ((await query('SELECT 1 FROM intake_outbox')).length > 0)
-    assert.equal((await dispatch(store, sheetsVia([tournament.url]), now)).failed, 0);
+    assert.equal((await dispatch(store, sheetsVia([tournament.url]))).failed, 0);
   const { rows } = await tournamentDb.database.transaction((sql) =>
     sql.query<{ id: string; state: string; reject_reason: string | null }>(
       'SELECT id, state, reject_reason FROM answer_sheets',
@@ -1166,7 +1196,7 @@ test('a photo saved before the update is delivered to the tournament of the prev
   });
   t.after(previous.close);
   assert.deepEqual(
-    await dispatch(store, sheetsVia([previous.url], undefined, serviceKey, now), now),
+    await dispatch(store, sheetsVia([previous.url], undefined, serviceKey, now)),
     report({ accepted: 1 }),
   );
   assert.deepEqual(seen, [{ photoId: first, uploadedAt: uploadedAt.toISOString(), sentAt: now().toISOString() }]);

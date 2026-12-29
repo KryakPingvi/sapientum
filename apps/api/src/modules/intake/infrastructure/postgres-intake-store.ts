@@ -1,5 +1,5 @@
 import type { DeliverySummary, PhotoState, SettledPhotoState, UploadedPhotoDto } from '@sapientum/contracts/sheets';
-import type { PostgresDatabase } from '../../../infrastructure/postgres.js';
+import type { PostgresDatabase, SqlClient } from '../../../infrastructure/postgres.js';
 import type {
   OutboxClaim,
   OutboxEntry,
@@ -12,8 +12,16 @@ import type {
 const PHOTO_BY_SHEET = `SELECT p.id, CASE WHEN o.stalled_at IS NULL THEN p.state ELSE 'stalled' END AS state
   FROM intake_photos p LEFT JOIN intake_outbox o ON o.photo_id = p.id WHERE p.sheet_id = $1`;
 
+async function databaseClock(sql: SqlClient): Promise<Date> {
+  const { rows } = await sql.query<{ now: Date }>('SELECT clock_timestamp() AS now');
+  return rows[0]!.now;
+}
+
 export class PostgresIntakeStore implements PhotoRepository, PhotoOutbox, PhotoDeliveries {
-  constructor(private readonly database: PostgresDatabase) {}
+  constructor(
+    private readonly database: PostgresDatabase,
+    private readonly clock: (sql: SqlClient) => Promise<Date> = databaseClock,
+  ) {}
 
   findBySheet(sheetId: string): Promise<UploadedPhotoDto | null> {
     return this.database.transaction(async (sql) => {
@@ -32,8 +40,8 @@ export class PostgresIntakeStore implements PhotoRepository, PhotoOutbox, PhotoD
       if (inserted.rowCount === 1) {
         await sql.query(
           `INSERT INTO intake_outbox (photo_id, sheet_id, uploaded_at, next_attempt_at, earliest_uploaded_at)
-           VALUES ($1, $2, $3, $3, $4)`,
-          [photo.id, photo.sheetId, photo.at, photo.earliestAt],
+           VALUES ($1, $2, $3, $4, $5)`,
+          [photo.id, photo.sheetId, photo.at, await this.clock(sql), photo.earliestAt],
         );
         return { photoId: photo.id, sheetId: photo.sheetId, state: 'pending', created: true };
       }
@@ -49,8 +57,9 @@ export class PostgresIntakeStore implements PhotoRepository, PhotoOutbox, PhotoD
     });
   }
 
-  claim(now: Date, limit: number, leaseMs: number): Promise<readonly OutboxEntry[]> {
+  claim(limit: number, leaseMs: number): Promise<readonly OutboxEntry[]> {
     return this.database.transaction(async (sql) => {
+      const now = await this.clock(sql);
       const { rows } = await sql.query<{
         photo_id: string;
         sheet_id: string;
@@ -77,38 +86,40 @@ export class PostgresIntakeStore implements PhotoRepository, PhotoOutbox, PhotoD
     });
   }
 
-  settle(claim: OutboxClaim, outcome: SettledPhotoState, at: Date): Promise<boolean> {
+  settle(claim: OutboxClaim, outcome: SettledPhotoState): Promise<boolean> {
     return this.closeClaim(
       `WITH done AS (DELETE FROM intake_outbox WHERE photo_id = $1 AND claim_id = $2 RETURNING photo_id)
-       UPDATE intake_photos p SET state = $3, settled_at = $4 FROM done WHERE p.id = done.photo_id`,
+       UPDATE intake_photos p SET state = $4, settled_at = $3 FROM done WHERE p.id = done.photo_id`,
       claim,
-      [outcome, at],
+      [outcome],
     );
   }
 
-  postpone(claim: OutboxClaim, error: string, retryAt: Date): Promise<boolean> {
+  postpone(claim: OutboxClaim, error: string, pauseMs: number): Promise<boolean> {
     return this.closeClaim(
-      `UPDATE intake_outbox SET claim_id = NULL, last_error = left($3, 500), next_attempt_at = $4
+      `UPDATE intake_outbox SET claim_id = NULL, last_error = left($4, 500), next_attempt_at = $3
        WHERE photo_id = $1 AND claim_id = $2`,
       claim,
-      [error, retryAt],
+      [error],
+      pauseMs,
     );
   }
 
-  stall(claim: OutboxClaim, error: string, at: Date): Promise<boolean> {
+  stall(claim: OutboxClaim, error: string): Promise<boolean> {
     return this.closeClaim(
-      `UPDATE intake_outbox SET claim_id = NULL, last_error = left($3, 500), stalled_at = $4
+      `UPDATE intake_outbox SET claim_id = NULL, last_error = left($4, 500), stalled_at = $3
        WHERE photo_id = $1 AND claim_id = $2`,
       claim,
-      [error, at],
+      [error],
     );
   }
 
-  private async closeClaim(statement: string, claim: OutboxClaim, values: unknown[]): Promise<boolean> {
-    const { rowCount } = await this.database.transaction((sql) =>
-      sql.query(statement, [claim.photoId, claim.claimId, ...values]),
-    );
-    return rowCount === 1;
+  private closeClaim(statement: string, claim: OutboxClaim, values: unknown[], afterMs = 0): Promise<boolean> {
+    return this.database.transaction(async (sql) => {
+      const at = new Date((await this.clock(sql)).getTime() + afterMs);
+      const { rowCount } = await sql.query(statement, [claim.photoId, claim.claimId, at, ...values]);
+      return rowCount === 1;
+    });
   }
 
   summary(limit: number): Promise<DeliverySummary> {
@@ -141,13 +152,13 @@ export class PostgresIntakeStore implements PhotoRepository, PhotoOutbox, PhotoD
     });
   }
 
-  async resume(at: Date): Promise<number> {
-    const { rowCount } = await this.database.transaction((sql) =>
-      sql.query(
+  resume(): Promise<number> {
+    return this.database.transaction(async (sql) => {
+      const { rowCount } = await sql.query(
         'UPDATE intake_outbox SET stalled_at = NULL, attempts = 0, next_attempt_at = $1 WHERE stalled_at IS NOT NULL',
-        [at],
-      ),
-    );
-    return rowCount!;
+        [await this.clock(sql)],
+      );
+      return rowCount!;
+    });
   }
 }
