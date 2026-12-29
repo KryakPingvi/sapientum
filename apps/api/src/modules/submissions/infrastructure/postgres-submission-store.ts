@@ -145,7 +145,7 @@ export class PostgresSheetHistory implements SheetHistory {
     const { rows } = await this.sql.query<{ id: string; blank_code: string; task_code: string }>(
       `SELECT id, blank_code, task_code FROM answer_sheets
        WHERE tournament_id = $1 AND activity_id = $2 AND team_id = $3 AND state <> 'rejected'
-       ORDER BY reserved_at, id LIMIT $4`,
+       ORDER BY reservation_seq NULLS FIRST, reserved_at, id LIMIT $4`,
       [tournamentId, activityId, teamId, limit],
     );
     if (rows.length === 0) return [];

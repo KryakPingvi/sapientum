@@ -1,5 +1,6 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { PostgresDatabase } from '../src/infrastructure/postgres.js';
@@ -8,6 +9,7 @@ import {
   AnswerSheet,
   JoseUploadTickets,
   MAX_TEAM_SHEETS,
+  PostgresSheetHistory,
   PostgresSubmissionStore,
   RESERVATION_MS,
   SubmissionError,
@@ -558,6 +560,34 @@ test('game rules see the activity game, the default bonus set and the live sheet
   await service.requestTicket({ ...request, blankCode: 'x4/2', taskCode: '5-8' });
   assert.equal((await sheetRows()).filter((row) => row.id === expired.sheet.id && row.state === 'rejected').length, 1);
   assert.equal((await sheetRows()).length, 6);
+});
+
+test('reservation order survives migration, identical timestamps and a clock moving backwards', async (t) => {
+  const migration = (name: string) => readFileSync(new URL(`../../migrations/${name}`, import.meta.url), 'utf8');
+  const { database } = await testSchema(t, migration('009-answer-sheets.sql'));
+  const insert = (id: string, minute: number) =>
+    database.transaction((sql) =>
+      sql.query(
+        `INSERT INTO answer_sheets (id, tournament_id, activity_id, team_id, blank_code, task_code, requested_by,
+           state, reserved_at, expires_at)
+         VALUES ($1, 't', 'a', 'team', 'attempt-1', $1, 'rep', 'awaiting-photo',
+           timestamptz '2026-12-03 10:00:00Z' + $2 * interval '1 minute', timestamptz '2026-12-03 10:15:00Z')`,
+        [id, minute],
+      ),
+    );
+  await insert('old-b', 2);
+  await insert('old-a', 1);
+  await database.migrate(migration('022-reservation-order.sql'));
+  await insert('new-z', 0);
+  await insert('new-a', 0);
+  await insert('new-b', -1);
+  const history = await database.read((sql) =>
+    new PostgresSheetHistory(sql, { forTeam: async () => [] }).list('t', 'a', 'team', 5),
+  );
+  assert.deepEqual(
+    history.map((sheet) => sheet.taskCode),
+    ['old-a', 'old-b', 'new-z', 'new-a', 'new-b'],
+  );
 });
 
 test('game rules see jury verdicts of the team sheets, so a solved domino tile takes no second attempt', async (t) => {

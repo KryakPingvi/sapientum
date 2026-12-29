@@ -15,11 +15,18 @@ import {
   createInternalDeliveryRoutes,
 } from '../../apps/api/dist/src/modules/intake/index.js';
 
+export const intakeMigrations = [
+  '010-intake.sql',
+  '018-intake-stalled.sql',
+  '020-intake-claims.sql',
+  '021-intake-uploads.sql',
+];
+
 export async function createIntakeService(
   database,
   { sheetKey, issuer, tournamentUrls, serviceKey, clockShiftMs = 0 },
 ) {
-  await migrate(database, ['010-intake.sql', '018-intake-stalled.sql', '020-intake-claims.sql']);
+  await migrate(database, intakeMigrations);
   const store = new PostgresIntakeStore(database);
   const now = () => new Date(Date.now() + clockShiftMs);
   const client = new TournamentClient(tournamentUrls, serviceKey);

@@ -29,7 +29,7 @@ export interface ActivityRepository {
 }
 
 export interface ActivityJournal {
-  append(activityId: string, entry: ActivityTransitionDto): Promise<void>;
+  append(activityId: string, entry: Omit<ActivityTransitionDto, 'at'>): Promise<void>;
   list(
     activityId: string,
     limit: number,

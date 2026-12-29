@@ -190,7 +190,7 @@ export class ActivityService {
       const after = before.moveTo(to, { incompleteTasks, tournamentStarted });
       const from = before.snapshot().status;
       await context.activities.updateStatus(after, from);
-      await context.journal.append(input.activityId, { from, to, actorId: input.actorId, at: this.runtime.now() });
+      await context.journal.append(input.activityId, { from, to, actorId: input.actorId });
       return after.publicView();
     });
   }

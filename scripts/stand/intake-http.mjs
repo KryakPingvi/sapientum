@@ -32,6 +32,11 @@ export function createIntakeHandler(
   { pageOrigins, maxUploads = MAX_UPLOADS_IN_FLIGHT, lingerMs = LINGER_MS, internal },
 ) {
   let uploads = 0;
+  let draining = false;
+  const drainUploads = () => {
+    draining = true;
+    return uploads;
+  };
   const closeUnreadUpload = (request, response, status, bytes) => {
     if (request.method !== 'PUT' || request.readableEnded) return;
     console.warn(`intake: ${status} stopped reading the upload after ${bytes} bytes`);
@@ -55,10 +60,10 @@ export function createIntakeHandler(
       }
       if (internal && request.url.startsWith('/internal/')) {
         const serviceKey = request.headers['x-service-key'] ?? null;
-        const result = await internal({ method: request.method, url: request.url, serviceKey });
+        const result = await internal({ method: request.method, url: request.url, serviceKey, drainUploads });
         return sendJson(response, result.status, result.body);
       }
-      if (request.method === 'PUT' && uploads >= maxUploads) {
+      if (request.method === 'PUT' && (draining || uploads >= maxUploads)) {
         closeUnreadUpload(request, response, 503, 0);
         response.setHeader('Retry-After', '2');
         return sendJson(response, 503, { code: 'INTAKE_BUSY' });

@@ -58,6 +58,7 @@ const migrations = [
   '019-results-version.sql',
   '014-sheet-activity-finished.sql',
   '016-sheet-photo-conflict.sql',
+  '022-reservation-order.sql',
   '017-task-bank.sql',
 ].map((name) => readFileSync(new URL(`../../migrations/${name}`, import.meta.url), 'utf8'));
 const tournamentActivities = (sql: SqlClient) => ({ activities: new PostgresTournamentActivities(sql) });
