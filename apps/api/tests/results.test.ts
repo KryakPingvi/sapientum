@@ -1,6 +1,7 @@
 import type { SqlClient } from '../src/infrastructure/postgres.js';
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
+import { setTimeout as delay } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import type { ActivityStandingDto } from '@sapientum/contracts/results';
@@ -38,7 +39,7 @@ import {
   postgresTeamScoring,
 } from '../src/modules/results/index.js';
 import type { ResultsContext } from '../src/modules/results/application/ports.js';
-import { SnapshotCache, type Snapshot } from '../src/modules/results/application/snapshot-cache.js';
+import { SnapshotCache } from '../src/modules/results/application/snapshot-cache.js';
 import type { PostgresDatabase } from '../src/infrastructure/postgres.js';
 import { gate, testSchema, waitsForLock } from './database.js';
 
@@ -724,10 +725,12 @@ test('bonus balance is shown only to the juror holding the sheet and counts rese
 
 class CountedResultsStore extends PostgresResultsStore {
   builds = 0;
+  beforeRead: () => Promise<void> = async () => {};
   afterRead: () => Promise<void> = async () => {};
 
-  override run<T>(operation: (context: ResultsContext) => Promise<T>): Promise<T> {
+  override async run<T>(operation: (context: ResultsContext) => Promise<T>): Promise<T> {
     this.builds++;
+    await this.beforeRead();
     return super.run(async (context) => {
       const built = await operation(context);
       await this.afterRead();
@@ -835,13 +838,55 @@ test('a verdict committed while the table is being built is not hidden by that o
   assert.equal(store.builds, 2);
 });
 
+test('a verdict committed between reading the version and building the table is built once and seen by both viewers', async (t) => {
+  const { database, tournamentId, teams, runningActivity, submit, judge } = await fixture(t);
+  const activityId = await runningActivity('crosses');
+  for (const [held, taskCode, expected] of [
+    ['afterRead', 'A1', 1],
+    ['beforeRead', 'B2', 2],
+  ] as const) {
+    await submit(activityId, teams.a, 'answer', taskCode);
+    const store = new CountedResultsStore(database);
+    const service = new ResultsService(store);
+    const points = async () =>
+      (await service.activityTable({ tournamentId, activityId, viewerId: null })).items.find(
+        (item) => item.teamId === teams.a,
+      )!.points;
+    const versionRead = gate();
+    const committed = gate();
+    const building = gate();
+    const release = gate();
+    store.beforeRead = async () => {
+      versionRead.open();
+      await committed.opened;
+      if (held === 'beforeRead') await release.opened;
+    };
+    store.afterRead = async () => {
+      building.open();
+      if (held === 'afterRead') await release.opened;
+    };
+    const first = points();
+    await versionRead.opened;
+    await judge(teams.a, taskCode, 'correct');
+    committed.open();
+    if (held === 'afterRead') await building.opened;
+    const second = points();
+    await store.visibleVersion(tournamentId, null);
+    await delay(100);
+    release.open();
+    assert.deepEqual(await Promise.all([first, second]), [expected, expected]);
+    assert.equal(store.builds, 1);
+  }
+});
+
 test('a snapshot cache keeps the most recently read tables only, serves a newer build and forgets a failed one', async () => {
   const cache = new SnapshotCache<string>(2);
   const built: string[] = [];
   const read = (key: string, version: number, actual = version) =>
-    cache.get(key, version, async (): Promise<Snapshot<string>> => {
+    cache.get(key, version, async (versionRead) => {
       built.push(key + version);
-      return { version: actual, value: `${key}@${actual}` };
+      versionRead(actual);
+      return `${key}@${actual}`;
     });
   assert.equal(await read('a', 1, 3), 'a@3');
   assert.equal(await read('a', 2), 'a@3');
@@ -856,7 +901,8 @@ test('a snapshot cache keeps the most recently read tables only, serves a newer 
   await assert.rejects(failing(), /database unavailable/);
   assert.equal(await read('d', 1), 'd@1');
   const first = gate();
-  const stale = cache.get('d', 2, async () => {
+  const stale = cache.get('d', 2, async (versionRead) => {
+    versionRead(2);
     await first.opened;
     throw new Error('late failure');
   });
@@ -865,4 +911,45 @@ test('a snapshot cache keeps the most recently read tables only, serves a newer 
   await assert.rejects(stale, /late failure/);
   assert.equal(await read('d', 3), 'd@3');
   assert.deepEqual(built.slice(4), ['d1', 'd3']);
+});
+
+test('requests for a newer version wait for the running build to name its version, then share it or start one build together', async () => {
+  const cache = new SnapshotCache<string>();
+  const builds: { name: (version: number) => void; finish: (value: string) => void; fail: () => void }[] = [];
+  const read = (version: number) =>
+    cache.get(
+      'table',
+      version,
+      (name) =>
+        new Promise((finish, reject) => {
+          builds.push({ name, finish, fail: () => reject(new Error('database unavailable')) });
+        }),
+    );
+  const oldest = read(1);
+  const newer = [read(2), read(2), read(2)];
+  await delay(0);
+  assert.equal(builds.length, 1);
+  builds[0]!.name(1);
+  await delay(0);
+  assert.equal(builds.length, 2);
+  builds[1]!.name(3);
+  newer.push(read(3));
+  builds[1]!.finish('three');
+  builds[0]!.finish('one');
+  assert.equal(await oldest, 'one');
+  assert.deepEqual(await Promise.all(newer), ['three', 'three', 'three', 'three']);
+  assert.equal(await read(3), 'three');
+  assert.equal(builds.length, 2);
+
+  const broken = read(4);
+  const waiting = [read(5), read(5)];
+  await delay(0);
+  assert.equal(builds.length, 3);
+  builds[2]!.fail();
+  await assert.rejects(broken, /database unavailable/);
+  await delay(0);
+  assert.equal(builds.length, 4);
+  builds[3]!.name(5);
+  builds[3]!.finish('five');
+  assert.deepEqual(await Promise.all(waiting), ['five', 'five']);
 });
